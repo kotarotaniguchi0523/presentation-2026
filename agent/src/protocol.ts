@@ -1,0 +1,360 @@
+import * as v from "valibot";
+
+const PROTOCOL_VERSION = 1 as const;
+export const MAX_WS_MESSAGE_BYTES = 256 * 1024;
+export const MAX_INPUT_CHARS = 32 * 1024;
+export const MAX_PENDING_INPUTS = 32;
+export const MAX_EVENT_BUFFER = 500;
+export const PREVIEW_CHANNEL = "suraido-preview" as const;
+
+const PositiveIntSchema = v.pipe(v.number(), v.integer(), v.minValue(1));
+const NonNegIntSchema = v.pipe(v.number(), v.integer(), v.minValue(0));
+const IntSchema = v.pipe(v.number(), v.integer());
+const NonEmptyIdSchema = v.pipe(v.string(), v.minLength(1), v.maxLength(128));
+const UrlSchema = v.pipe(v.string(), v.url());
+
+const ExecutionStatusSchema = v.picklist([
+  "idle",
+  "dispatching",
+  "running",
+  "finalizing",
+  "failed",
+  "cancelled",
+]);
+
+const ConnectionStatusSchema = v.picklist(["online", "offline"]);
+
+const AckStageSchema = v.picklist(["do_accepted", "runner_accepted", "model_accepted"]);
+export type AckStage = v.InferOutput<typeof AckStageSchema>;
+
+export const RunRefSchema = v.object({
+  repositoryId: NonEmptyIdSchema,
+  runId: PositiveIntSchema,
+  attempt: PositiveIntSchema,
+});
+export type RunRef = v.InferOutput<typeof RunRefSchema>;
+
+const SaveOutcomeSchema = v.picklist(["unknown", "saved", "failed"]);
+
+export const PersistenceStateSchema = v.object({
+  sessionSaved: SaveOutcomeSchema,
+  artifactSaved: SaveOutcomeSchema,
+  artifactUrl: v.nullable(UrlSchema),
+  artifactId: v.nullable(NonEmptyIdSchema),
+  artifactChecksum: v.nullable(NonEmptyIdSchema),
+  sourceArtifactUrl: v.nullable(UrlSchema),
+});
+export type PersistenceState = v.InferOutput<typeof PersistenceStateSchema>;
+
+const SessionStateSchema = v.object({
+  conversationId: v.pipe(v.string(), v.minLength(1), v.maxLength(200)),
+  repositoryId: NonEmptyIdSchema,
+  issueNumber: PositiveIntSchema,
+  issueUrl: v.nullable(UrlSchema),
+  title: v.pipe(v.string(), v.maxLength(256)),
+  targetRepos: v.pipe(
+    v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(200))),
+    v.maxLength(20),
+  ),
+  activeRun: v.nullable(RunRefSchema),
+  lastCheckpointRun: v.nullable(RunRefSchema),
+  status: ExecutionStatusSchema,
+  runnerConnection: ConnectionStatusSchema,
+  revision: NonNegIntSchema,
+  lastSeq: NonNegIntSchema,
+  persistence: PersistenceStateSchema,
+  updatedAt: v.pipe(v.string(), v.minLength(1)),
+});
+export type SessionState = v.InferOutput<typeof SessionStateSchema>;
+
+const ViewContextSchema = v.object({
+  slideIndex: NonNegIntSchema,
+  slideCount: NonNegIntSchema,
+  selectedNote: v.optional(v.pipe(v.string(), v.maxLength(512))),
+});
+export type ViewContext = v.InferOutput<typeof ViewContextSchema>;
+
+const ChatRecordSchema = v.object({
+  id: NonEmptyIdSchema,
+  role: v.picklist(["user", "assistant", "system"]),
+  text: v.string(),
+  ackStage: v.optional(AckStageSchema),
+  createdAt: v.pipe(v.string(), v.minLength(1)),
+});
+export type ChatRecord = v.InferOutput<typeof ChatRecordSchema>;
+
+const RunEventPayloadSchema = v.variant("type", [
+  v.object({
+    type: v.literal("text.delta"),
+    text: v.pipe(v.string(), v.maxLength(64 * 1024)),
+  }),
+  v.object({
+    type: v.literal("jsx.delta"),
+    text: v.pipe(v.string(), v.maxLength(64 * 1024)),
+  }),
+  v.object({
+    type: v.literal("jsx.reset"),
+    reason: v.optional(v.pipe(v.string(), v.maxLength(256))),
+  }),
+  v.object({
+    type: v.literal("run.status"),
+    status: ExecutionStatusSchema,
+    detail: v.optional(v.pipe(v.string(), v.maxLength(512))),
+  }),
+  v.object({
+    type: v.literal("input.ack"),
+    messageId: NonEmptyIdSchema,
+    stage: AckStageSchema,
+  }),
+  v.object({
+    type: v.literal("interrupt.result"),
+    commandId: NonEmptyIdSchema,
+    stopped: v.boolean(),
+    resumable: v.boolean(),
+    detail: v.optional(v.pipe(v.string(), v.maxLength(512))),
+  }),
+  v.object({
+    type: v.literal("persistence.update"),
+    persistence: v.partial(PersistenceStateSchema),
+    checkpointRun: v.optional(RunRefSchema),
+  }),
+  v.object({
+    type: v.literal("error"),
+    message: v.pipe(v.string(), v.maxLength(1024)),
+    code: v.optional(v.pipe(v.string(), v.maxLength(64))),
+  }),
+]);
+export type RunEventPayload = v.InferOutput<typeof RunEventPayloadSchema>;
+
+const RunEventSchema = v.object({
+  version: v.literal(PROTOCOL_VERSION),
+  runId: PositiveIntSchema,
+  attempt: PositiveIntSchema,
+  seq: PositiveIntSchema,
+  revision: NonNegIntSchema,
+  event: RunEventPayloadSchema,
+});
+export type RunEvent = v.InferOutput<typeof RunEventSchema>;
+
+export const ClientCommandSchema = v.variant("type", [
+  v.object({
+    type: v.literal("input"),
+    messageId: NonEmptyIdSchema,
+    text: v.pipe(v.string(), v.minLength(1), v.maxLength(MAX_INPUT_CHARS)),
+    viewContext: v.optional(ViewContextSchema),
+  }),
+  v.object({
+    type: v.literal("interrupt"),
+    commandId: NonEmptyIdSchema,
+  }),
+  v.object({
+    type: v.literal("resume"),
+    afterSeq: NonNegIntSchema,
+  }),
+]);
+export type ClientCommand = v.InferOutput<typeof ClientCommandSchema>;
+
+export const RunnerToDoMessageSchema = v.variant("type", [
+  v.object({
+    type: v.literal("runner.hello"),
+    runId: PositiveIntSchema,
+    attempt: PositiveIntSchema,
+    sessionId: v.optional(NonEmptyIdSchema),
+    resumed: v.boolean(),
+  }),
+  v.object({
+    type: v.literal("runner.event"),
+    eventId: NonEmptyIdSchema,
+    runId: PositiveIntSchema,
+    attempt: PositiveIntSchema,
+    revision: NonNegIntSchema,
+    payload: RunEventPayloadSchema,
+  }),
+  v.object({
+    type: v.literal("runner.input_ack"),
+    messageId: NonEmptyIdSchema,
+    stage: v.picklist(["runner_accepted", "model_accepted"]),
+  }),
+  v.object({
+    type: v.literal("runner.interrupt_ack"),
+    commandId: NonEmptyIdSchema,
+    stopped: v.boolean(),
+    resumable: v.boolean(),
+    detail: v.optional(v.pipe(v.string(), v.maxLength(512))),
+  }),
+  v.object({
+    type: v.literal("runner.complete"),
+    runId: PositiveIntSchema,
+    attempt: PositiveIntSchema,
+    exitCode: IntSchema,
+    sessionId: v.optional(NonEmptyIdSchema),
+    sessionSaved: v.boolean(),
+    finalJsx: v.optional(v.pipe(v.string(), v.maxLength(512 * 1024))),
+  }),
+]);
+export type RunnerToDoMessage = v.InferOutput<typeof RunnerToDoMessageSchema>;
+
+export const DoToRunnerMessageSchema = v.variant("type", [
+  v.object({
+    type: v.literal("do.ack"),
+    eventId: NonEmptyIdSchema,
+    seq: PositiveIntSchema,
+  }),
+  v.object({
+    type: v.literal("do.input"),
+    messageId: NonEmptyIdSchema,
+    text: v.pipe(v.string(), v.minLength(1), v.maxLength(MAX_INPUT_CHARS)),
+    viewContext: v.optional(ViewContextSchema),
+  }),
+  v.object({
+    type: v.literal("do.interrupt"),
+    commandId: NonEmptyIdSchema,
+  }),
+  v.object({
+    type: v.literal("do.reauth_required"),
+    reason: v.pipe(v.string(), v.maxLength(256)),
+  }),
+]);
+export type DoToRunnerMessage = v.InferOutput<typeof DoToRunnerMessageSchema>;
+
+export const DoToBrowserMessageSchema = v.variant("type", [
+  v.object({
+    type: v.literal("snapshot"),
+    fullReload: v.boolean(),
+    state: SessionStateSchema,
+    chatMessages: v.array(ChatRecordSchema),
+    jsxSnapshot: v.string(),
+    jsxFinalized: v.boolean(),
+    snapshotSeq: NonNegIntSchema,
+    events: v.array(RunEventSchema),
+    droppedGap: v.optional(
+      v.object({
+        fromSeq: PositiveIntSchema,
+        toSeq: PositiveIntSchema,
+      }),
+    ),
+  }),
+  v.object({
+    type: v.literal("chat.append"),
+    message: ChatRecordSchema,
+  }),
+  v.object({
+    type: v.literal("event"),
+    event: RunEventSchema,
+  }),
+  v.object({
+    type: v.literal("state"),
+    state: SessionStateSchema,
+  }),
+  v.object({
+    type: v.literal("error"),
+    message: v.pipe(v.string(), v.maxLength(1024)),
+    code: v.optional(v.pipe(v.string(), v.maxLength(64))),
+  }),
+]);
+export type DoToBrowserMessage = v.InferOutput<typeof DoToBrowserMessageSchema>;
+
+export const PreviewHostMessageSchema = v.variant("type", [
+  v.object({
+    channel: v.literal(PREVIEW_CHANNEL),
+    type: v.literal("reset"),
+    revision: NonNegIntSchema,
+  }),
+  v.object({
+    channel: v.literal(PREVIEW_CHANNEL),
+    type: v.literal("jsx.delta"),
+    revision: NonNegIntSchema,
+    text: v.pipe(v.string(), v.maxLength(128 * 1024)),
+  }),
+  v.object({
+    channel: v.literal(PREVIEW_CHANNEL),
+    type: v.literal("jsx.snapshot"),
+    revision: NonNegIntSchema,
+    text: v.pipe(v.string(), v.maxLength(512 * 1024)),
+    finalized: v.boolean(),
+  }),
+  v.object({
+    channel: v.literal(PREVIEW_CHANNEL),
+    type: v.literal("end"),
+    revision: NonNegIntSchema,
+  }),
+  v.object({
+    channel: v.literal(PREVIEW_CHANNEL),
+    type: v.literal("navigate"),
+    action: v.picklist(["prev", "next", "goto", "overview"]),
+    index: v.optional(NonNegIntSchema),
+  }),
+]);
+export type PreviewHostMessage = v.InferOutput<typeof PreviewHostMessageSchema>;
+
+export const PreviewFrameMessageSchema = v.variant("type", [
+  v.object({
+    channel: v.literal(PREVIEW_CHANNEL),
+    type: v.literal("ready"),
+  }),
+  v.object({
+    channel: v.literal(PREVIEW_CHANNEL),
+    type: v.literal("deck.state"),
+    revision: NonNegIntSchema,
+    index: NonNegIntSchema,
+    step: NonNegIntSchema,
+    steps: PositiveIntSchema,
+    total: NonNegIntSchema,
+    finalized: v.boolean(),
+    errorCount: NonNegIntSchema,
+    errors: v.pipe(v.array(v.pipe(v.string(), v.maxLength(512))), v.maxLength(20)),
+  }),
+]);
+export type PreviewFrameMessage = v.InferOutput<typeof PreviewFrameMessageSchema>;
+
+/** Positive decimal integer sent as a string (no leading zero), e.g. GitHub `run_id` or a route param. */
+export const PositiveNumericStringSchema = v.pipe(
+  v.string(),
+  v.digits(),
+  v.check((s) => !s.startsWith("0"), "Must not start with 0"),
+  v.toNumber(),
+  v.safeInteger(),
+  v.minValue(1),
+);
+
+/** GitHub `owner/repo`, trimmed and lowercased (GitHub names are case-insensitive). */
+export const RepoFullNameSchema = v.pipe(
+  v.string(),
+  v.trim(),
+  v.toLowerCase(),
+  v.maxLength(200),
+  v.regex(/^[\w.-]+\/[\w.-]+$/, "Must be owner/repo"),
+);
+
+/** Repository ID (`repository_id` claim / `GITHUB_CENTRAL_REPO_ID`). */
+const RepositoryIdSchema = v.pipe(
+  v.string(),
+  v.minLength(1),
+  v.maxLength(128),
+  v.regex(/^[\w.-]+$/),
+);
+
+export function makeConversationId(repositoryId: string, issueNumber: number): string {
+  if (!v.safeParse(RepositoryIdSchema, repositoryId).success) {
+    throw new Error(`Invalid repositoryId: ${repositoryId}`);
+  }
+  if (!Number.isSafeInteger(issueNumber) || issueNumber <= 0) {
+    throw new Error(`Invalid issueNumber: ${issueNumber}`);
+  }
+  return `${repositoryId}:${issueNumber}`;
+}
+
+export function createInitialPersistence(): PersistenceState {
+  return {
+    sessionSaved: "unknown",
+    artifactSaved: "unknown",
+    artifactUrl: null,
+    artifactId: null,
+    artifactChecksum: null,
+    sourceArtifactUrl: null,
+  };
+}
+
+export function byteLengthUtf8(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
+}

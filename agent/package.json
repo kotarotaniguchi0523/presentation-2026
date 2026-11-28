@@ -1,0 +1,51 @@
+{
+  "name": "@presentation-2026/agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vp exec cf dev",
+    "dev:staging": "vp exec cf dev --mode staging",
+    "build": "vp exec cf build --mode production && vp pack",
+    "build:staging": "vp exec cf build --mode staging && vp pack",
+    "build:runner": "vp pack",
+    "deploy:staging": "vp exec cf deploy --mode staging",
+    "deploy:staging:dry": "vp exec cf deploy --dry-run --prebuilt --mode staging",
+    "deploy:production": "vp exec cf deploy --mode production",
+    "deploy:production:dry": "vp exec cf deploy --dry-run --prebuilt --mode production",
+    "deploy:preview": "vp exec cf previews deploy --mode staging",
+    "cf:types": "vp exec cf workers types",
+    "typecheck": "vp check --no-fmt --no-lint",
+    "test": "vp test run",
+    "test:watch": "vp test",
+    "mutate": "vp exec mutator",
+    "mutate:diff": "vp exec mutator --since origin/main"
+  },
+  "dependencies": {
+    "@hono/valibot-validator": "^0.6.2",
+    "@ingenui/incremental-jsx-parser": "0.0.3",
+    "hono": "4.13.23",
+    "ingenui": "0.0.3",
+    "jose": "^6.2.18",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "suraido.js": "0.5.0",
+    "valibot": "1.5.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "2.0.0-rc.6",
+    "@cloudflare/workers-types": "5.20261128.1",
+    "@mizchi/mutator": "0.5.5",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@types/ws": "^8.18.1",
+    "@vitejs/plugin-react": "^6.0.1",
+    "cf": "1.0.0-rc.6",
+    "happy-dom": "^20.10.6",
+    "playwright-core": "^1.65.1",
+    "vite": "catalog:",
+    "vite-plus": "catalog:",
+    "ws": "^8.19.0"
+  }
+}

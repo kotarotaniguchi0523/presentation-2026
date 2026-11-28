@@ -1,0 +1,561 @@
+import {
+  MAX_EVENT_BUFFER,
+  MAX_PENDING_INPUTS,
+  createInitialPersistence,
+  makeConversationId,
+  type AckStage,
+  type ChatRecord,
+  type PersistenceState,
+  type RunEvent,
+  type RunEventPayload,
+  type RunRef,
+  type SessionState,
+  type ViewContext,
+} from "../protocol";
+
+/**
+ * Minimal subset of Cloudflare's `SqlStorage` API so `ConversationStore` runs
+ * natively on SQLite-backed Durable Objects and against real SQLite in tests.
+ */
+interface SqlStorageCursorLike {
+  toArray(): Record<string, unknown>[];
+  one(): Record<string, unknown>;
+}
+
+export interface SqlStorageLike {
+  exec(query: string, ...bindings: unknown[]): SqlStorageCursorLike;
+}
+
+export interface PendingInputRecord {
+  messageId: string;
+  text: string;
+  viewContext?: ViewContext;
+  sentToRunner: boolean;
+  createdAt: string;
+}
+
+export interface ResumeBundle {
+  fullReload: boolean;
+  state: SessionState;
+  chatMessages: ChatRecord[];
+  jsxSnapshot: string;
+  jsxFinalized: boolean;
+  snapshotSeq: number;
+  events: RunEvent[];
+  droppedGap?: { fromSeq: number; toSeq: number };
+}
+
+const COMPACT_BATCH_SIZE = 100;
+
+export class ConversationStore {
+  private readonly sql: SqlStorageLike;
+
+  constructor(sql: SqlStorageLike) {
+    this.sql = sql;
+    this.initSchema();
+  }
+
+  private initSchema(): void {
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS session_meta (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        state_json TEXT NOT NULL,
+        jsx_snapshot TEXT NOT NULL DEFAULT '',
+        jsx_finalized INTEGER NOT NULL DEFAULT 0,
+        snapshot_seq INTEGER NOT NULL DEFAULT 0,
+        min_retained_seq INTEGER NOT NULL DEFAULT 1,
+        current_assistant_msg_id TEXT
+      )
+    `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS event_chunks (
+        seq INTEGER PRIMARY KEY,
+        event_id TEXT NOT NULL UNIQUE,
+        run_id INTEGER NOT NULL,
+        attempt INTEGER NOT NULL,
+        revision INTEGER NOT NULL,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )
+    `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS chat_messages (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        role TEXT NOT NULL,
+        text TEXT NOT NULL,
+        ack_stage TEXT,
+        created_at TEXT NOT NULL
+      )
+    `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS pending_inputs (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        message_id TEXT NOT NULL UNIQUE,
+        text TEXT NOT NULL,
+        view_context_json TEXT,
+        sent_to_runner INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      )
+    `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS idempotency_keys (
+        key TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL
+      )
+    `);
+  }
+
+  getState(): SessionState | null {
+    const rows = this.sql.exec("SELECT state_json FROM session_meta WHERE id = 1").toArray();
+    const row = rows[0];
+    if (!row || typeof row.state_json !== "string") return null;
+    return JSON.parse(row.state_json) as SessionState;
+  }
+
+  initConversation(params: {
+    repositoryId: string;
+    issueNumber: number;
+    issueUrl: string | null;
+    title: string;
+    targetRepos: string[];
+  }): SessionState {
+    const existing = this.getState();
+    if (existing) {
+      // Update metadata if issueUrl/title arrived
+      const updated: SessionState = {
+        ...existing,
+        issueUrl: params.issueUrl ?? existing.issueUrl,
+        title: params.title || existing.title,
+        targetRepos: params.targetRepos.length > 0 ? params.targetRepos : existing.targetRepos,
+        updatedAt: new Date().toISOString(),
+      };
+      this.saveState(updated);
+      return updated;
+    }
+
+    const now = new Date().toISOString();
+    const state: SessionState = {
+      conversationId: makeConversationId(params.repositoryId, params.issueNumber),
+      repositoryId: params.repositoryId,
+      issueNumber: params.issueNumber,
+      issueUrl: params.issueUrl,
+      title: params.title,
+      targetRepos: params.targetRepos,
+      activeRun: null,
+      lastCheckpointRun: null,
+      status: "idle",
+      runnerConnection: "offline",
+      revision: 0,
+      lastSeq: 0,
+      persistence: createInitialPersistence(),
+      updatedAt: now,
+    };
+
+    this.sql.exec(
+      `INSERT INTO session_meta (id, state_json, jsx_snapshot, jsx_finalized, snapshot_seq, min_retained_seq, current_assistant_msg_id)
+       VALUES (1, ?, '', 0, 0, 1, NULL)`,
+      JSON.stringify(state),
+    );
+    return state;
+  }
+
+  saveState(state: SessionState): void {
+    const stamped: SessionState = { ...state, updatedAt: new Date().toISOString() };
+    this.sql.exec("UPDATE session_meta SET state_json = ? WHERE id = 1", JSON.stringify(stamped));
+  }
+
+  hasIdempotencyKey(key: string): boolean {
+    const rows = this.sql.exec("SELECT key FROM idempotency_keys WHERE key = ?", key).toArray();
+    return rows.length > 0;
+  }
+
+  recordIdempotencyKey(key: string): boolean {
+    if (this.hasIdempotencyKey(key)) return false;
+    this.sql.exec(
+      "INSERT INTO idempotency_keys (key, created_at) VALUES (?, ?)",
+      key,
+      new Date().toISOString(),
+    );
+    return true;
+  }
+
+  addChatMessage(record: ChatRecord): void {
+    this.sql.exec(
+      `INSERT OR IGNORE INTO chat_messages (id, role, text, ack_stage, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      record.id,
+      record.role,
+      record.text,
+      record.ackStage ?? null,
+      record.createdAt,
+    );
+  }
+
+  updateChatAckStage(messageId: string, stage: AckStage): void {
+    const order: Record<AckStage, number> = {
+      do_accepted: 1,
+      runner_accepted: 2,
+      model_accepted: 3,
+    };
+    const rows = this.sql
+      .exec("SELECT ack_stage FROM chat_messages WHERE id = ?", messageId)
+      .toArray();
+    const current = rows[0]?.ack_stage as AckStage | null | undefined;
+    if (current && order[current] >= order[stage]) return;
+    this.sql.exec("UPDATE chat_messages SET ack_stage = ? WHERE id = ?", stage, messageId);
+  }
+
+  appendAssistantDelta(runId: number, attempt: number, delta: string): void {
+    if (!delta) return;
+    const meta = this.getMetaRow();
+    const expectedId = `assistant-${runId}-${attempt}`;
+    if (meta.current_assistant_msg_id !== expectedId) {
+      this.addChatMessage({
+        id: expectedId,
+        role: "assistant",
+        text: delta,
+        createdAt: new Date().toISOString(),
+      });
+      this.sql.exec(
+        "UPDATE session_meta SET current_assistant_msg_id = ? WHERE id = 1",
+        expectedId,
+      );
+      return;
+    }
+    this.sql.exec("UPDATE chat_messages SET text = text || ? WHERE id = ?", delta, expectedId);
+  }
+
+  listChatMessages(): ChatRecord[] {
+    const rows = this.sql
+      .exec("SELECT id, role, text, ack_stage, created_at FROM chat_messages ORDER BY seq ASC")
+      .toArray();
+    return rows.map((r) => ({
+      id: String(r.id),
+      role: r.role as ChatRecord["role"],
+      text: String(r.text),
+      ackStage: typeof r.ack_stage === "string" ? (r.ack_stage as AckStage) : undefined,
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  enqueuePendingInput(
+    messageId: string,
+    text: string,
+    viewContext?: ViewContext,
+  ): { ok: true } | { ok: false; reason: "duplicate" | "queue_full" } {
+    if (!this.recordIdempotencyKey(`input:${messageId}`)) {
+      return { ok: false, reason: "duplicate" };
+    }
+    const countRows = this.sql
+      .exec("SELECT COUNT(*) AS cnt FROM pending_inputs WHERE sent_to_runner = 0")
+      .toArray();
+    const pendingCount = Number(countRows[0]?.cnt ?? 0);
+    if (pendingCount >= MAX_PENDING_INPUTS) {
+      return { ok: false, reason: "queue_full" };
+    }
+
+    const now = new Date().toISOString();
+    this.addChatMessage({
+      id: messageId,
+      role: "user",
+      text,
+      ackStage: "do_accepted",
+      createdAt: now,
+    });
+    this.sql.exec(
+      `INSERT INTO pending_inputs (message_id, text, view_context_json, sent_to_runner, created_at)
+       VALUES (?, ?, ?, 0, ?)`,
+      messageId,
+      text,
+      viewContext ? JSON.stringify(viewContext) : null,
+      now,
+    );
+    return { ok: true };
+  }
+
+  getUnsentPendingInputs(): PendingInputRecord[] {
+    const rows = this.sql
+      .exec(
+        `SELECT message_id, text, view_context_json, sent_to_runner, created_at
+         FROM pending_inputs WHERE sent_to_runner = 0 ORDER BY seq ASC`,
+      )
+      .toArray();
+    return rows.map((r) => ({
+      messageId: String(r.message_id),
+      text: String(r.text),
+      viewContext:
+        typeof r.view_context_json === "string"
+          ? (JSON.parse(r.view_context_json) as ViewContext)
+          : undefined,
+      sentToRunner: Number(r.sent_to_runner) === 1,
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  markPendingInputSent(messageId: string): void {
+    this.sql.exec("UPDATE pending_inputs SET sent_to_runner = 1 WHERE message_id = ?", messageId);
+  }
+
+  /**
+   * Append an event chunk to SQLite without rewriting the full JSX snapshot on every token.
+   * Deduplicates by `eventId` so runner reconnects / retries never produce duplicate events.
+   */
+  appendRunEvent(params: {
+    eventId: string;
+    runId: number;
+    attempt: number;
+    revision: number;
+    payload: RunEventPayload;
+  }): { event: RunEvent; duplicate: boolean } {
+    const existing = this.sql
+      .exec(
+        "SELECT seq, run_id, attempt, revision, payload_json FROM event_chunks WHERE event_id = ?",
+        params.eventId,
+      )
+      .toArray();
+    if (existing[0]) {
+      const row = existing[0];
+      return {
+        duplicate: true,
+        event: {
+          version: 1,
+          runId: Number(row.run_id),
+          attempt: Number(row.attempt),
+          seq: Number(row.seq),
+          revision: Number(row.revision),
+          event: JSON.parse(String(row.payload_json)) as RunEventPayload,
+        },
+      };
+    }
+
+    const state = this.getState();
+    if (!state) {
+      throw new Error("Conversation not initialized");
+    }
+
+    const nextSeq = state.lastSeq + 1;
+    let nextRevision = state.revision;
+    if (params.payload.type === "jsx.reset") {
+      nextRevision = Math.max(state.revision + 1, params.revision);
+      this.sql.exec(
+        "UPDATE session_meta SET jsx_snapshot = '', jsx_finalized = 0, snapshot_seq = ? WHERE id = 1",
+        nextSeq,
+      );
+    } else if (params.revision > nextRevision) {
+      nextRevision = params.revision;
+    }
+
+    const event: RunEvent = {
+      version: 1,
+      runId: params.runId,
+      attempt: params.attempt,
+      seq: nextSeq,
+      revision: nextRevision,
+      event: params.payload,
+    };
+
+    this.sql.exec(
+      `INSERT INTO event_chunks (seq, event_id, run_id, attempt, revision, payload_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      nextSeq,
+      params.eventId,
+      params.runId,
+      params.attempt,
+      nextRevision,
+      JSON.stringify(params.payload),
+      new Date().toISOString(),
+    );
+
+    if (params.payload.type === "text.delta") {
+      this.appendAssistantDelta(params.runId, params.attempt, params.payload.text);
+    } else if (params.payload.type === "input.ack") {
+      this.updateChatAckStage(params.payload.messageId, params.payload.stage);
+    }
+
+    const updatedState: SessionState = {
+      ...state,
+      lastSeq: nextSeq,
+      revision: nextRevision,
+      status: params.payload.type === "run.status" ? params.payload.status : state.status,
+      persistence:
+        params.payload.type === "persistence.update"
+          ? { ...state.persistence, ...params.payload.persistence }
+          : state.persistence,
+      lastCheckpointRun:
+        params.payload.type === "persistence.update" && params.payload.checkpointRun
+          ? params.payload.checkpointRun
+          : state.lastCheckpointRun,
+    };
+    this.saveState(updatedState);
+
+    this.compactIfNeeded();
+
+    return { event, duplicate: false };
+  }
+
+  /**
+   * Compact oldest event chunks into `jsx_snapshot` when buffer exceeds MAX_EVENT_BUFFER.
+   * Keeps per-token writes O(1) append-only while bounding SQLite row count.
+   */
+  compactIfNeeded(): void {
+    const countRow = this.sql.exec("SELECT COUNT(*) AS cnt FROM event_chunks").toArray()[0];
+    const count = Number(countRow?.cnt ?? 0);
+    if (count <= MAX_EVENT_BUFFER) return;
+
+    const toCompact = Math.max(COMPACT_BATCH_SIZE, count - MAX_EVENT_BUFFER);
+    const rows = this.sql
+      .exec("SELECT seq, payload_json FROM event_chunks ORDER BY seq ASC LIMIT ?", toCompact)
+      .toArray();
+    if (rows.length === 0) return;
+
+    const meta = this.getMetaRow();
+    let jsxSnapshot = typeof meta.jsx_snapshot === "string" ? meta.jsx_snapshot : "";
+    let lastCompactedSeq = Number(meta.snapshot_seq ?? 0);
+
+    for (const row of rows) {
+      const seq = Number(row.seq);
+      const payload = JSON.parse(String(row.payload_json)) as RunEventPayload;
+      if (payload.type === "jsx.reset") {
+        jsxSnapshot = "";
+      } else if (payload.type === "jsx.delta") {
+        jsxSnapshot += payload.text;
+      }
+      lastCompactedSeq = seq;
+    }
+
+    this.sql.exec(
+      "UPDATE session_meta SET jsx_snapshot = ?, snapshot_seq = ?, min_retained_seq = ? WHERE id = 1",
+      jsxSnapshot,
+      lastCompactedSeq,
+      lastCompactedSeq + 1,
+    );
+    this.sql.exec("DELETE FROM event_chunks WHERE seq <= ?", lastCompactedSeq);
+  }
+
+  /**
+   * Reconstruct the full JSX source (snapshot + uncompacted jsx.delta chunks) for export/persistence.
+   */
+  getCurrentJsx(): { jsx: string; finalized: boolean; revision: number } {
+    const state = this.getState();
+    if (!state) return { jsx: "", finalized: false, revision: 0 };
+    const meta = this.getMetaRow();
+    let jsx = typeof meta.jsx_snapshot === "string" ? meta.jsx_snapshot : "";
+    const snapshotSeq = Number(meta.snapshot_seq ?? 0);
+
+    const rows = this.sql
+      .exec("SELECT payload_json FROM event_chunks WHERE seq > ? ORDER BY seq ASC", snapshotSeq)
+      .toArray();
+    for (const row of rows) {
+      const payload = JSON.parse(String(row.payload_json)) as RunEventPayload;
+      if (payload.type === "jsx.reset") jsx = "";
+      else if (payload.type === "jsx.delta") jsx += payload.text;
+    }
+    return {
+      jsx,
+      finalized: Number(meta.jsx_finalized ?? 0) === 1,
+      revision: state.revision,
+    };
+  }
+
+  markJsxFinalized(finalJsx?: string): void {
+    const state = this.getState();
+    if (!state) return;
+    const jsxToStore = finalJsx ?? this.getCurrentJsx().jsx;
+    this.sql.exec(
+      "UPDATE session_meta SET jsx_snapshot = ?, jsx_finalized = 1, snapshot_seq = ? WHERE id = 1",
+      jsxToStore,
+      state.lastSeq,
+    );
+  }
+
+  /**
+   * Build a resume snapshot + delta event stream for browser reconnect (`afterSeq`).
+   */
+  buildResumeBundle(afterSeq: number): ResumeBundle {
+    const state = this.getState();
+    if (!state) {
+      throw new Error("Conversation not initialized");
+    }
+    const meta = this.getMetaRow();
+    const minRetainedSeq = Number(meta.min_retained_seq ?? 1);
+    const snapshotSeq = Number(meta.snapshot_seq ?? 0);
+    const jsxFinalized = Number(meta.jsx_finalized ?? 0) === 1;
+
+    const needsSnapshot = afterSeq === 0 || afterSeq < minRetainedSeq - 1;
+    const queryFromSeq = needsSnapshot ? snapshotSeq : afterSeq;
+
+    const rows = this.sql
+      .exec(
+        "SELECT seq, run_id, attempt, revision, payload_json FROM event_chunks WHERE seq > ? ORDER BY seq ASC",
+        queryFromSeq,
+      )
+      .toArray();
+
+    const events: RunEvent[] = rows.map((row) => ({
+      version: 1,
+      runId: Number(row.run_id),
+      attempt: Number(row.attempt),
+      seq: Number(row.seq),
+      revision: Number(row.revision),
+      event: JSON.parse(String(row.payload_json)) as RunEventPayload,
+    }));
+
+    const droppedGap =
+      afterSeq > 0 && afterSeq < minRetainedSeq - 1
+        ? { fromSeq: afterSeq + 1, toSeq: minRetainedSeq - 1 }
+        : undefined;
+
+    return {
+      fullReload: needsSnapshot,
+      state,
+      chatMessages: this.listChatMessages(),
+      jsxSnapshot: needsSnapshot && typeof meta.jsx_snapshot === "string" ? meta.jsx_snapshot : "",
+      jsxFinalized,
+      snapshotSeq,
+      events,
+      droppedGap,
+    };
+  }
+
+  /**
+   * Purge temporary event chunks ONLY after GitHub persistence (artifact + session) is confirmed (Spec §5.1 & §10).
+   */
+  purgeTemporaryBuffersIfConfirmed(persistence: PersistenceState, checkpointRun?: RunRef): boolean {
+    const state = this.getState();
+    if (!state) return false;
+    const nextPersistence: PersistenceState = { ...state.persistence, ...persistence };
+    const nextState: SessionState = {
+      ...state,
+      persistence: nextPersistence,
+      lastCheckpointRun: checkpointRun ?? state.lastCheckpointRun,
+    };
+    this.saveState(nextState);
+
+    // Only purge temporary delta chunks when artifact save is explicitly confirmed
+    if (nextPersistence.artifactSaved !== "saved") {
+      return false;
+    }
+
+    const { jsx } = this.getCurrentJsx();
+    this.sql.exec(
+      "UPDATE session_meta SET jsx_snapshot = ?, jsx_finalized = 1, snapshot_seq = ?, min_retained_seq = ? WHERE id = 1",
+      jsx,
+      nextState.lastSeq,
+      nextState.lastSeq + 1,
+    );
+    this.sql.exec("DELETE FROM event_chunks");
+    this.sql.exec("DELETE FROM pending_inputs WHERE sent_to_runner = 1");
+    return true;
+  }
+
+  private getMetaRow(): Record<string, unknown> {
+    const rows = this.sql
+      .exec(
+        "SELECT jsx_snapshot, jsx_finalized, snapshot_seq, min_retained_seq, current_assistant_msg_id FROM session_meta WHERE id = 1",
+      )
+      .toArray();
+    if (!rows[0]) throw new Error("Conversation not initialized");
+    return rows[0];
+  }
+}

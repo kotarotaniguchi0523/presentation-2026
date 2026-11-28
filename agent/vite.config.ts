@@ -1,0 +1,49 @@
+import { resolve } from "node:path";
+import { cloudflare } from "@cloudflare/vite-plugin";
+import react from "@vitejs/plugin-react";
+import { defineConfig, lazyPlugins } from "vite-plus";
+
+export default defineConfig(({ mode }) => ({
+  test: {
+    include: ["tests/**/*.test.ts", "tests/**/*.test.tsx"],
+    testTimeout: 20000,
+  },
+  pack: {
+    entry: {
+      "relay-cli": "runner/relay-cli.ts",
+      "claude-bridge-cli": "runner/claude-bridge-cli.ts",
+    },
+    outDir: "dist/runner",
+    format: ["esm"],
+    platform: "node",
+    target: "node22",
+    fixedExtension: true,
+    clean: true,
+    dts: false,
+    deps: {
+      alwaysBundle: [/.*/],
+      onlyBundle: ["ws", "valibot"],
+    },
+    banner: {
+      js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);",
+    },
+  },
+  plugins: lazyPlugins(() =>
+    mode === "test" || process.env.VITEST ? [react()] : [react(), cloudflare()],
+  ),
+  environments: {
+    client: {
+      build: {
+        rollupOptions: {
+          input: {
+            main: resolve(import.meta.dirname, "index.html"),
+            preview: resolve(import.meta.dirname, "preview.html"),
+          },
+        },
+      },
+    },
+  },
+  server: {
+    port: 5173,
+  },
+}));
