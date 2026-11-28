@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// lefthook から呼ぶ検査。
+// Vite+ commit hooks (.vite-hooks/) から呼ぶ検査。
 //
 //   node tools/git-hook.mjs jactionlint [file...]   workflow の静的検査
 //   node tools/git-hook.mjs betterleaks             履歴の秘密情報
@@ -25,16 +25,19 @@ const exe = process.platform === "win32" ? ".exe" : "";
 
 /** ステージした workflow のパス。まだ worktree にあるものだけ。 */
 function stagedWorkflows() {
-  const diff = spawnSync(
-    "git",
-    ["diff", "--cached", "--name-only", "--diff-filter=ACMR"],
-    { encoding: "utf8" },
-  );
+  const diff = spawnSync("git", ["diff", "--cached", "--name-only", "--diff-filter=ACMR"], {
+    encoding: "utf8",
+  });
   if (diff.status !== 0) return [];
   return diff.stdout
     .split("\n")
     .map((line) => line.trim())
-    .filter((file) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file) && fs.existsSync(file));
+    .filter(
+      (file) =>
+        /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file) &&
+        !file.endsWith(".lock.yml") &&
+        fs.existsSync(file),
+    );
 }
 
 /** mise が入れたツールを、版の新しい順に探す。mise の shim は版が未設定だと動かないので実体を見る。 */
@@ -66,7 +69,11 @@ function fromPath(name) {
 }
 
 const TOOLS = {
-  jactionlint: { name: "jactionlint", dir: "github-jdx-jactionlint" },
+  jactionlint: {
+    name: "jactionlint",
+    dir: "github-jdx-jactionlint",
+    args: [".github/workflows/lint.yml", ".github/workflows/pages.yml"],
+  },
   // 引数なしだと使い方を出すだけで終わるので、履歴全体を既定にする
   betterleaks: { name: "betterleaks", dir: "betterleaks", args: ["git", "."] },
 };

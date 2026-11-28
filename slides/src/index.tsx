@@ -355,5 +355,5 @@ deck(
     Next,
     Appendix,
   ],
-  { use: [mermaid] }
+  { use: [mermaid] },
 );

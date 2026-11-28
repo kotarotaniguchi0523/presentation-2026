@@ -23,7 +23,8 @@
   --suraido-h1: 96px;
   --suraido-h2: 64px;
   --suraido-h3: 40px;
-  --suraido-font: "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", "Yu Gothic", "Meiryo", system-ui, sans-serif;
+  --suraido-font:
+    "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", "Yu Gothic", "Meiryo", system-ui, sans-serif;
   --suraido-font-mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
 }
 

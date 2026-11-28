@@ -1,0 +1,23 @@
+packages:
+  - slides
+  - agent
+
+allowBuilds:
+  esbuild: true
+  workerd: true
+
+minimumReleaseAgeExclude:
+  - "@cloudflare/build-output-utils@1.0.0-rc.5"
+  - "@cloudflare/config@1.0.0-rc.5"
+  - "@cloudflare/runtime-types@0.1.35"
+  - "@cloudflare/vite-plugin@2.0.0-rc.6"
+  - "@cloudflare/workers-types@5.20261128.1"
+  - knip@6.49.0
+  - miniflare@5.20261127.0-beta
+
+catalog:
+  vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
+  vite-plus: 1.8.0
+
+overrides:
+  vite@*: "catalog:"

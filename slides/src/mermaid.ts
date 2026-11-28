@@ -31,7 +31,13 @@ export const mermaid: Plugin = (deck) => {
       if (!source.trim()) continue;
       host.dataset.drawn = "1";
       try {
-        live.push(mount(host, source, { fontSize: Number(host.dataset.font ?? 36), padding: 8, zoom: false }));
+        live.push(
+          mount(host, source, {
+            fontSize: Number(host.dataset.font ?? 36),
+            padding: 8,
+            zoom: false,
+          }),
+        );
       } catch (error) {
         host.textContent = `図を描けませんでした: ${String(error)}`;
       }

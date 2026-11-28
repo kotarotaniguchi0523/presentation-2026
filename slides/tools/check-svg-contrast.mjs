@@ -33,7 +33,7 @@ try {
   for (const f of files) {
     const svg = fs.readFileSync(f, "utf8");
     await page.setContent(
-      `<html><body style="margin:0;background:${BG}"><div id="w" style="width:1200px">${svg}</div></body></html>`
+      `<html><body style="margin:0;background:${BG}"><div id="w" style="width:1200px">${svg}</div></body></html>`,
     );
     await page.evaluate(() => {
       const s = document.querySelector("svg");
@@ -46,7 +46,10 @@ try {
       const hex = (c) => {
         const m = c && c.match(/rgba?\(([^)]+)\)/);
         if (!m) return null;
-        const [r, g, b, a = 1] = m[1].split(/[,\s/]+/).filter(Boolean).map(Number);
+        const [r, g, b, a = 1] = m[1]
+          .split(/[,\s/]+/)
+          .filter(Boolean)
+          .map(Number);
         return a === 0 ? null : [r, g, b];
       };
       const parseHex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
@@ -69,16 +72,18 @@ try {
         if (u) {
           const g = document.getElementById(u[1]);
           if (!g) return null;
-          const cs = [...g.querySelectorAll("stop")].map((s) => hex(getComputedStyle(s).stopColor)).filter(Boolean);
+          const cs = [...g.querySelectorAll("stop")]
+            .map((s) => hex(getComputedStyle(s).stopColor))
+            .filter(Boolean);
           if (!cs.length) return null;
           return [0, 1, 2].map((i) => cs.reduce((a, c) => a + c[i], 0) / cs.length);
         }
         return hex(v);
       };
       const svg = document.querySelector("svg");
-      const shapes = [...svg.querySelectorAll("rect,polygon,path,ellipse,circle,line,polyline")].filter(
-        (e) => !e.closest("defs,marker")
-      );
+      const shapes = [
+        ...svg.querySelectorAll("rect,polygon,path,ellipse,circle,line,polyline"),
+      ].filter((e) => !e.closest("defs,marker"));
       const rects = shapes
         .filter((e) => e.tagName === "rect")
         .map((e) => ({ e, b: e.getBBox(), c: paint(e, "fill") }))
@@ -102,7 +107,7 @@ try {
               cx >= r.b.x &&
               cx <= r.b.x + r.b.width &&
               cy >= r.b.y &&
-              cy <= r.b.y + r.b.height
+              cy <= r.b.y + r.b.height,
           )
           .sort((p, q) => p.b.width * p.b.height - q.b.width * q.b.height)[0];
         const base = under ? under.c : parseHex(BG);
@@ -120,12 +125,16 @@ try {
       scanned++;
       if (r.r < MIN) {
         ng++;
-        console.log(`NG ${path.basename(f)} <${r.tag}> at ${r.at} 明度比 ${r.r}（下の${r.on}とほぼ同じ色）`);
+        console.log(
+          `NG ${path.basename(f)} <${r.tag}> at ${r.at} 明度比 ${r.r}（下の${r.on}とほぼ同じ色）`,
+        );
       }
     }
     if (PNG) {
       fs.mkdirSync(PNG, { recursive: true });
-      await (await page.$("#w")).screenshot({ path: path.join(PNG, path.basename(f, ".svg") + ".png") });
+      await (
+        await page.$("#w")
+      ).screenshot({ path: path.join(PNG, path.basename(f, ".svg") + ".png") });
     }
   }
 } finally {

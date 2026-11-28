@@ -11,10 +11,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-export function loadPuppeteer() {
+function loadPuppeteer() {
   const tries = [path.join(process.cwd(), "package.json")];
   try {
-    tries.push(path.join(execSync("npm root -g", { stdio: ["ignore", "pipe", "ignore"] }).toString().trim(), "package.json"));
+    tries.push(
+      path.join(
+        execSync("npm root -g", { stdio: ["ignore", "pipe", "ignore"] })
+          .toString()
+          .trim(),
+        "package.json",
+      ),
+    );
   } catch {
     // npm が無い環境では、カレントだけで探す
   }
@@ -26,7 +33,7 @@ export function loadPuppeteer() {
     }
   }
   console.error(
-    "puppeteer-core が見つかりません。このリポジトリで `npm install --no-save puppeteer-core` を実行してください。"
+    "puppeteer-core が見つかりません。このリポジトリで `npm install --no-save puppeteer-core` を実行してください。",
   );
   process.exit(2);
 }
@@ -45,7 +52,7 @@ function chromeUnder(root, sub) {
     .map((v) => path.join(root, v, sub));
 }
 
-export function findChrome() {
+function findChrome() {
   const home = os.homedir();
   const candidates = [process.env.CHROME_PATH];
   if (process.platform === "win32") {
@@ -53,12 +60,12 @@ export function findChrome() {
       "C:/Program Files/Google/Chrome/Application/chrome.exe",
       "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
       path.join(process.env.LOCALAPPDATA ?? "", "Google/Chrome/Application/chrome.exe"),
-      "C:/Program Files/Microsoft/Edge/Application/msedge.exe"
+      "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
     );
   } else if (process.platform === "darwin") {
     candidates.push(
       "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-      "/Applications/Chromium.app/Contents/MacOS/Chromium"
+      "/Applications/Chromium.app/Contents/MacOS/Chromium",
     );
   } else {
     candidates.push(
@@ -67,14 +74,12 @@ export function findChrome() {
       "/usr/bin/chromium",
       "/usr/bin/chromium-browser",
       ...chromeUnder(path.join(home, ".cache/suraido/chrome"), "chrome-linux64/chrome"),
-      ...chromeUnder(path.join(home, ".cache/puppeteer/chrome"), "chrome-linux64/chrome")
+      ...chromeUnder(path.join(home, ".cache/puppeteer/chrome"), "chrome-linux64/chrome"),
     );
   }
   const found = firstExisting(candidates);
   if (!found) {
-    console.error(
-      "Chrome が見つかりません。CHROME_PATH で実行ファイルを指定してください。"
-    );
+    console.error("Chrome が見つかりません。CHROME_PATH で実行ファイルを指定してください。");
     process.exit(2);
   }
   return found;
@@ -85,7 +90,12 @@ export async function openBrowser({ width = 1920, height = 1080, scale = 1 } = {
   const browser = await puppeteer.launch({
     executablePath: findChrome(),
     headless: true,
-    args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--font-render-hinting=none"],
+    args: [
+      "--no-sandbox",
+      "--disable-gpu",
+      "--disable-dev-shm-usage",
+      "--font-render-hinting=none",
+    ],
   });
   const page = await browser.newPage();
   await page.setViewport({ width, height, deviceScaleFactor: scale });

@@ -1,0 +1,24 @@
+{
+  "name": "@presentation-2026/slides",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vp build",
+    "preview": "vp preview",
+    "typecheck": "vp check --no-fmt --no-lint",
+    "measure": "node tools/measure-deck.mjs",
+    "pdf": "vp exec suraido export dist --pdf"
+  },
+  "dependencies": {
+    "pele": "^1.12.0",
+    "suraido.js": "^0.4.0"
+  },
+  "devDependencies": {
+    "@suraido/cli": "0.1.0",
+    "@types/node": "^24.0.0",
+    "puppeteer-core": "^25.16.0",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

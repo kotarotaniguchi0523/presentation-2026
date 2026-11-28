@@ -26,7 +26,9 @@
   --suraido-letterbox: #000000;
 
   /* 丸ゴシック系を想定。Zen Maru Gothic（OFL）を入れている環境ではそれ、無ければ Noto Sans JP へ */
-  --suraido-font: "Zen Maru Gothic", "Noto Sans JP", "Hiragino Maru Gothic ProN", "Yu Gothic UI", system-ui, sans-serif;
+  --suraido-font:
+    "Zen Maru Gothic", "Noto Sans JP", "Hiragino Maru Gothic ProN", "Yu Gothic UI", system-ui,
+    sans-serif;
   --suraido-font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
   /* 1920x1080 のキャンバス上の実寸 */

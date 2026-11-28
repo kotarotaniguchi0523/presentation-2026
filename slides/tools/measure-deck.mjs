@@ -50,7 +50,13 @@ try {
       // ページャが i+1 になるまで待つ。HMR の直後は 1フレームでは変わらないことがある
       const started = performance.now();
       while (performance.now() - started < 800) {
-        if (document.querySelector(".pager")?.textContent.trim().startsWith(`${i + 1} /`)) break;
+        if (
+          document
+            .querySelector(".pager")
+            ?.textContent.trim()
+            .startsWith(`${i + 1} /`)
+        )
+          break;
         await new Promise((r) => setTimeout(r, 16));
       }
       out.push(location.hash.replace(/^#/, "").replace(/\.0$/, ""));
@@ -72,7 +78,10 @@ try {
       const color = (value) => {
         const m = value && value.match(/rgba?\(([^)]+)\)/);
         if (!m) return null;
-        const [r, g, b, a = 1] = m[1].split(/[,\s/]+/).filter(Boolean).map(Number);
+        const [r, g, b, a = 1] = m[1]
+          .split(/[,\s/]+/)
+          .filter(Boolean)
+          .map(Number);
         return [r, g, b, a];
       };
       const blend = (fg, bg) => [0, 1, 2].map((i) => fg[i] * fg[3] + bg[i] * (1 - fg[3]));
@@ -102,7 +111,7 @@ try {
           if (n.nodeType === 3 && n.textContent.trim()) return true;
         }
         return [...el.querySelectorAll("p,li,h1,h2,h3,td,th,blockquote,figcaption")].some(
-          (e) => e.textContent.trim() && shown(e)
+          (e) => e.textContent.trim() && shown(e),
         );
       };
 
@@ -143,8 +152,10 @@ try {
         const rootBg = color(rootStyle.backgroundColor) ?? [0, 0, 0, 1];
         const bg = [rootBg[0], rootBg[1], rootBg[2]];
         // 下端・右端の下限は、そのスライドの padding。中身は padding の内側に収まっていればよい
-        const floorBottom = minBottom === null ? parseFloat(rootStyle.paddingBottom) : Number(minBottom);
-        const floorRight = minRight === null ? parseFloat(rootStyle.paddingRight) : Number(minRight);
+        const floorBottom =
+          minBottom === null ? parseFloat(rootStyle.paddingBottom) : Number(minBottom);
+        const floorRight =
+          minRight === null ? parseFloat(rootStyle.paddingRight) : Number(minRight);
 
         // 文字を1つずつ、位置と大きさと色で見る
         let maxBottom = 0;
@@ -189,7 +200,9 @@ try {
         }
 
         // 画像・図・コード・表は、存在するだけで版面の端を決める
-        const media = [...root.querySelectorAll("img,svg,video,canvas,pre,table,figure")].filter(shown);
+        const media = [...root.querySelectorAll("img,svg,video,canvas,pre,table,figure")].filter(
+          shown,
+        );
         for (const el of media) {
           const r = at(el.getBoundingClientRect());
           if (r.bottom <= 0 || r.top >= H) continue;
@@ -203,11 +216,14 @@ try {
             });
           }
           if (el.tagName === "IMG" && el.naturalWidth === 0) {
-            issues.push({ kind: "image", at: [px(r.left), px(r.top)], detail: el.getAttribute("src") ?? "" });
+            issues.push({
+              kind: "image",
+              at: [px(r.left), px(r.top)],
+              detail: el.getAttribute("src") ?? "",
+            });
           }
           // 隣の本文との縦の間隔。見出しは本文ではないので数えない
-          const vertical = (a, b) =>
-            Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0;
+          const vertical = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0;
           const body = (el) => !/^H[1-3]$/.test(el.tagName);
           for (let n = el; n && n !== root; n = n.parentElement) {
             const next = n.nextElementSibling;
@@ -237,24 +253,43 @@ try {
         const clippedY = root.scrollHeight - root.clientHeight;
         const clippedX = root.scrollWidth - root.clientWidth;
         if (clippedY > 1 || clippedX > 1) {
-          issues.push({ kind: "clip", at: [W, H], detail: `${px(clippedX)}px 右 / ${px(clippedY)}px 下` });
+          issues.push({
+            kind: "clip",
+            at: [W, H],
+            detail: `${px(clippedX)}px 右 / ${px(clippedY)}px 下`,
+          });
         }
 
         const bottom = H - maxBottom;
         const right = W - maxRight;
         if (bottom < floorBottom - 1) {
-          issues.push({ kind: "bottom", at: [0, px(maxBottom)], detail: `下端の空き ${px(bottom)}px（padding ${px(floorBottom)}px）` });
+          issues.push({
+            kind: "bottom",
+            at: [0, px(maxBottom)],
+            detail: `下端の空き ${px(bottom)}px（padding ${px(floorBottom)}px）`,
+          });
         }
         if (right < floorRight - 1) {
-          issues.push({ kind: "right", at: [px(maxRight), 0], detail: `右端の空き ${px(right)}px（padding ${px(floorRight)}px）` });
+          issues.push({
+            kind: "right",
+            at: [px(maxRight), 0],
+            detail: `右端の空き ${px(right)}px（padding ${px(floorRight)}px）`,
+          });
         }
 
-        out.push({ index, bottom: px(bottom), right: px(right), clippedX: px(clippedX), clippedY: px(clippedY), issues });
+        out.push({
+          index,
+          bottom: px(bottom),
+          right: px(right),
+          clippedX: px(clippedX),
+          clippedY: px(clippedY),
+          issues,
+        });
       });
 
       return out;
     },
-    { minBottom, minRight, minGap, minText }
+    { minBottom, minRight, minGap, minText },
   );
 } finally {
   await browser.close();
@@ -266,12 +301,19 @@ const label = (s) => {
 };
 
 if (asJson) {
-  console.log(JSON.stringify(report.map((s) => ({ ...s, name: names[s.index] })), null, 2));
+  console.log(
+    JSON.stringify(
+      report.map((s) => ({ ...s, name: names[s.index] })),
+      null,
+      2,
+    ),
+  );
 } else {
   let total = 0;
   for (const slide of report) {
     if (!slide.issues.length) {
-      if (verbose) console.log(`${label(slide)}  OK  下端 ${slide.bottom}px / 右端 ${slide.right}px`);
+      if (verbose)
+        console.log(`${label(slide)}  OK  下端 ${slide.bottom}px / 右端 ${slide.right}px`);
       continue;
     }
     total += slide.issues.length;
@@ -283,7 +325,7 @@ if (asJson) {
   console.log(
     total
       ? `\n${report.length} スライド走査、NG ${total} 件`
-      : `\nOK: ${report.length} スライド走査、崩れは見つからなかった`
+      : `\nOK: ${report.length} スライド走査、崩れは見つからなかった`,
   );
   const limits = [
     `下端 ${minBottom ?? "padding"}`,

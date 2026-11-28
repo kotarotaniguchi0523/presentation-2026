@@ -23,7 +23,9 @@ const minFont = Number(opt("min-font", 30));
 const MIN = 14;
 const files = args;
 if (!files.length) {
-  console.error("使い方: node tools/check-svg-box-fit.mjs <svg...> [--width <表示幅px>] [--min-font 30]");
+  console.error(
+    "使い方: node tools/check-svg-box-fit.mjs <svg...> [--width <表示幅px>] [--min-font 30]",
+  );
   process.exit(2);
 }
 
@@ -57,7 +59,9 @@ try {
           const b = t.getBBox();
           const cx = b.x + b.width / 2;
           const cy = b.y + b.height / 2;
-          const box = rects.find((r) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h);
+          const box = rects.find(
+            (r) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h,
+          );
           const fs = parseFloat(getComputedStyle(t).fontSize) || 0;
           out.push({
             text: t.textContent.trim(),
@@ -73,13 +77,16 @@ try {
               : null,
             fontOnCanvas: Math.round(fs * scale),
             overflowVB:
-              b.x < vb.x || b.y < vb.y || b.x + b.width > vb.x + vb.width || b.y + b.height > vb.y + vb.height,
+              b.x < vb.x ||
+              b.y < vb.y ||
+              b.x + b.width > vb.x + vb.width ||
+              b.y + b.height > vb.y + vb.height,
             minFont,
           });
         }
         return { out };
       },
-      { MIN, displayWidth, minFont }
+      { MIN, displayWidth, minFont },
     );
 
     if (res.error) {
@@ -90,7 +97,8 @@ try {
     for (const r of res.out) {
       scanned++;
       const bad = [];
-      if (r.margins) for (const [k, v] of Object.entries(r.margins)) if (v < MIN) bad.push(`${k} ${v}px`);
+      if (r.margins)
+        for (const [k, v] of Object.entries(r.margins)) if (v < MIN) bad.push(`${k} ${v}px`);
       if (r.overflowVB) bad.push("viewBox の外");
       if (displayWidth && r.fontOnCanvas < r.minFont) bad.push(`文字 ${r.fontOnCanvas}px`);
       if (bad.length) {

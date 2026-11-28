@@ -8,13 +8,16 @@ bring React habits here.
 
 ## Layout
 
+This repository is a Vite+ monorepo with two workspace packages:
+
 ```
-src/index.tsx    The slides and the deck() call. This is the whole deck
-src/slides.css   Styles specific to this deck
-index.html
+slides/src/index.tsx    The slides and the deck() call. This is the whole deck (suraido.js)
+slides/src/slides.css   Styles specific to this deck
+slides/index.html
+agent/                  GitHub-native Generative Slide Agent (Cloudflare Workers via cf CLI + ingenui × suraido.js)
 ```
 
-As the deck grows, split slides into `src/slides/*.tsx`, import them in `index.tsx`, and list
+As the deck grows, split slides into `slides/src/slides/*.tsx`, import them in `slides/src/index.tsx`, and list
 them in `deck([...])`.
 
 ## Writing a slide
@@ -225,9 +228,12 @@ controls in a slide just work. For something clickable that is none of those, ma
 ## Commands
 
 ```
-npm run dev      development server
-npm run build    production build
-npm run check    type check (tsrs, the Rust port of the TypeScript 7 compiler)
+vp check                 format (Oxfmt), lint (Oxlint), and type check (tsrs) across the workspace
+vp run dev:slides        slide deck development server
+vp run build:slides      slide deck production build
+vp run dev:agent         Generative Slide Agent local dev (cf dev)
+vp run build:agent       Generative Slide Agent build (cf build + vp pack)
+vp run test:agent        Generative Slide Agent test suite
 ```
 
 ## Skills and tools
@@ -235,34 +241,32 @@ npm run check    type check (tsrs, the Rust port of the TypeScript 7 compiler)
 `.agents/skills/` holds the slide-making skills, rewritten for suraido.js from
 [minorun-marp-skill](https://github.com/minorun365/minorun-marp-skill) (Apache-2.0).
 
-| skill | what it is for |
-|---|---|
-| `slide-story` | 話の組み立て（つかみ、中扉、答えを先に出さない、尺） |
-| `slide-figures` | 図・構成図・挿絵、SVG の描き方と実測 |
-| `slide-design` | 白地 olivia のバランス、配色、表・コード・箱 |
-| `slide-design-dark` | 黒地に切り替えたときだけ読む差分 |
+| skill               | what it is for                                       |
+| ------------------- | ---------------------------------------------------- |
+| `slide-story`       | 話の組み立て（つかみ、中扉、答えを先に出さない、尺） |
+| `slide-figures`     | 図・構成図・挿絵、SVG の描き方と実測                 |
+| `slide-design`      | 白地 olivia のバランス、配色、表・コード・箱         |
+| `slide-design-dark` | 黒地に切り替えたときだけ読む差分                     |
 
 The split is deliberate. **This file owns the mechanics** — what breaks if you get it wrong.
 **The skills own the craft** — how much belongs on a slide, what to emphasise, what to leave
 out. The numbers live in two places only: the theme (`--suraido-*`) and the tool's defaults.
 
-`theme/minorun-dark.css` is the dark theme as a set of `--suraido-*` tokens. Import it after
+`slides/theme/minorun-dark.css` is the dark theme as a set of `--suraido-*` tokens. Import it after
 `suraido.js/deck.css` instead of `olivia` to use it; the deck's default is `olivia` (light).
 
-`tools/` measures what the eye cannot see. `puppeteer-core` is a devDependency (it does not
-download a browser); `tools/browser.mjs` finds Chrome from `CHROME_PATH` or the usual places.
+`slides/tools/` measures what the eye cannot see. `puppeteer-core` is a devDependency (it does not
+download a browser); `slides/tools/browser.mjs` finds Chrome from `CHROME_PATH` or the usual places.
 
 ```
-npm run measure                     # every slide: clipping, margins, text size, contrast, gaps
-node tools/check-svg-box-fit.mjs src/images/*.svg --width 820
-node tools/check-svg-contrast.mjs src/images/*.svg
-python3 tools/check-ai-smell.py     # repeated phrasing in the slides changed since HEAD
+vp run measure:slides                                              # every slide: clipping, margins, text size, contrast, gaps
+node slides/tools/check-svg-box-fit.mjs slides/src/images/*.svg --width 820
+node slides/tools/check-svg-contrast.mjs slides/src/images/*.svg
+python3 slides/tools/check-ai-smell.py                             # repeated phrasing in the slides changed since HEAD
 ```
 
-`npm run measure` wants `npm run dev` running. It reads the `o` overview, where every slide is
+`vp run measure:slides` wants `vp run dev:slides` running. It reads the `o` overview, where every slide is
 drawn at full size and scaled down, so one load covers the whole deck.
 
 The skills quote ripgrep (`rg`) for fishing text out of the deck. Where it is not installed,
 `git grep -n` (add `--untracked` for files git does not know yet) reads the same.
-
-
