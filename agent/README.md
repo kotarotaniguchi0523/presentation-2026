@@ -1,0 +1,97 @@
+# GitHub-native Generative Agent
+
+GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts / Durable Engine）をエージェントの実行・記憶・権限・成果物基盤とし、Cloudflare Workers + SQLite-backed Durable Objects でリアルタイム双方向調停を行い、`ingenui` × `suraido.js` で単一 Deck を逐次描画するセルフホスト型パーソナルエージェントの実装です。
+
+## ドキュメント・一次調査資料
+
+- [`docs/research/upstream-findings.md`](./docs/research/upstream-findings.md) — Phase 0 一次資料調査、固定バージョン、API 検証結果、コスト・制約まとめ
+- [`docs/research/gh-aw-bidirectional-poc.md`](./docs/research/gh-aw-bidirectional-poc.md) — `gh-aw` 標準ハーネス × Claude Code 双方向ストリーミング × Durable Engine のソースコード実読分析と上流拡張提案
+
+## 構成
+
+```text
+.
+├── .github/workflows/
+│   ├── shared/claude-interactive.md  # BehaviorDefinedEngine (behaviors.durable + MCP Gateway)
+│   ├── agent.md                      # gh-aw 宣言的 Workflow 定義（voidzero-dev/setup-vp + vp pack）
+│   └── agent.lock.yml                # gh aw compile --strict で生成（手修正しない）
+├── docs/research/                    # Phase 0 調査・技術検証資料
+├── src/
+│   ├── protocol.ts                   # バージョン付き通信型・Valibot バリデーション
+│   ├── slides/                       # ingenui コア → suraido.js 単一 LiveDeck アダプター・静的HTMLビルド
+│   ├── session/                      # SQLite-backed Durable Object（Hibernation・チャンク圧縮）
+│   ├── worker/                       # Hono + @hono/valibot-validator / jose JWT (Access・GitHub OIDC) / GitHub REST API
+│   └── ui/                           # 薄い React ホスト UI + 隔離 iframe プレビュー
+├── runner/                           # ホスト側 Trusted OIDC Relay・AWF 内 Claude Bridge・ローカル検証用シミュレータ
+├── skills/slide-authoring/SKILL.md   # スライド制作スキル
+├── tests/                            # 単体・SQLite統合・JWTセキュリティ・実プロセスE2E・実Chrome UIテスト
+├── cloudflare.config.ts              # Cloudflare cf CLI 型付き設定（staging / production モード分離）
+├── vite.config.ts                    # Vite+ 統合設定（@cloudflare/vite-plugin, Vitest, Oxlint+tsrs, Oxfmt, tsdown）
+└── package.json
+```
+
+## 開発・検証コマンド（Vite+ `vp` & Cloudflare `cf` CLI）
+
+`npm` / `tsc` / `wrangler` は使用せず、**Vite+ (`vp` / `tsrs` / `tsdown`)** と **Cloudflare `cf` CLI (`cf@1.0.0-rc.6`)** に統一しています。
+
+```bash
+vp install                            # 依存関係インストール（裏側は pnpm@12.21.0 に委譲 + pre-commit hook 自動有効化）
+vp check                              # Oxfmt + Oxlint + tsrs 型チェック（一括検証）
+vp check --fix                        # 自動フォーマット + Lint 自動修正 + tsrs 型チェック
+vp run typecheck                      # tsrs 型チェックのみ（vp check --no-fmt --no-lint）
+vp test run                           # Vitest（単体・SQLite DO・JWT認証・実プロセスE2E・実Chrome UI）
+vp run mutate                         # @mizchi/mutator ミューテーションテスト（コア・認証・秘匿マスク）
+vp run mutate:diff                    # origin/main との差分ミューテーションテスト
+vp run build                          # cf build --mode production（Worker + クライアント）+ vp pack（Runner CLI）
+vp run build:staging                  # cf build --mode staging + vp pack
+vp run dev                            # cf dev（Vite+ + Workers ランタイム統合開発サーバー）
+vp run dev:staging                    # cf dev --mode staging
+vp run aw:compile                     # gh aw compile .github/workflows/agent.md --strict
+```
+
+### 自動 Lint / Format / 型チェック
+
+- **ローカルコミット時（Vite+ Commit Hooks）**: `.vite-hooks/pre-commit` が `vp staged` を実行し、`vite.config.ts` の `staged: { "*": "vp check --fix" }` によりステージ済みファイルへ Oxfmt・Oxlint 自動修正と `tsrs` 型チェックを自動適用します（`vp install` 時の `prepare` で自動有効化）。
+- **Push / PR 時（GitHub Actions CI）**: `.github/workflows/lint.yml` が `voidzero-dev/setup-vp` 経由で `vp check`・`vp run knip`・Staging/Production `cf deploy --dry-run`・`vp test run` を自動実行します。
+
+## Cloudflare 公式 GitHub App による Staging / Production デプロイ設定
+
+デプロイは `wrangler.jsonc` やカスタム GitHub Actions デプロイワークフローを使わず、**Cloudflare 公式 GitHub App（Cloudflare Workers and Pages GitHub App / Workers Builds）** と `cloudflare.config.ts` + `cf` CLI で Staging と Production を分離運用します。
+
+### 1. 初回 Worker 作成（任意・ブートストラップ）
+
+```bash
+vp exec cf auth login
+vp run deploy:staging                 # gh-aw-generative-agent-staging を作成・デプロイ
+vp run deploy:production              # gh-aw-generative-agent を作成・デプロイ
+```
+
+### 2. Cloudflare 公式 GitHub App 連携（Workers Builds）
+
+Cloudflare Dashboard の **Workers & Pages** で **Cloudflare Workers and Pages GitHub App** をリポジトリへインストールし、同一リポジトリを以下の 2 つの Worker に接続します。
+
+| 項目                       | Staging Worker                                       | Production Worker                             |
+| -------------------------- | ---------------------------------------------------- | --------------------------------------------- |
+| Worker 名                  | `gh-aw-generative-agent-staging`                     | `gh-aw-generative-agent`                      |
+| Root directory             | `agent`                                              | `agent`                                       |
+| 対象 Git ブランチ          | `staging`                                            | `main`                                        |
+| Build command（任意）      | `pnpm exec vp check && pnpm exec vp test run`        | `pnpm exec vp check && pnpm exec vp test run` |
+| Deploy command             | `pnpm exec cf deploy --mode staging`                 | `pnpm exec cf deploy --mode production`       |
+| Preview command（PR ごと） | `pnpm exec cf previews deploy --mode staging`        | 無効（Staging 側でのみ Preview 発行）         |
+| Durable Object 分離        | `gh-aw-generative-agent-staging` 固有 SQLite DO      | `gh-aw-generative-agent` 固有 SQLite DO       |
+| `GITHUB_WORKFLOW_REF`      | `staging`                                            | `main`                                        |
+| `OIDC_AUDIENCE`            | `https://gh-aw-generative-agent-staging.workers.dev` | `https://gh-aw-generative-agent.workers.dev`  |
+
+> **補足**: `cf deploy --mode <staging|production>` は `cloudflare.config.ts` と `@cloudflare/vite-plugin`（v2 RC）を読み込み、プロジェクトローカルの `vp build --mode <staging|production>` を自動委譲して `.cloudflare/output/v1/` を生成・デプロイします。
+
+### 3. 環境別のシークレット・変数設定
+
+各 Worker の **Settings > Variables and Secrets** に環境ごとの値を設定してください（`cloudflare.config.ts` の `bindings.secret()` / `bindings.text()` に対応）:
+
+- Secret: `GITHUB_TOKEN`
+- Variables: `GITHUB_CENTRAL_REPO_ID`, `GITHUB_CENTRAL_OWNER`, `GITHUB_CENTRAL_REPO`, `ALLOWED_TARGET_REPOS`, `OIDC_AUDIENCE`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`
+
+## 実機デプロイ前に確認が必要な事項
+
+- `gh-aw` の `engine.behaviors.durable` は `v1.4.1`（prerelease, 2026-11-28）で実測コンパイル検証済みです（`v1.2.2` 安定版は未対応）。
+- 実 GitHub-hosted Runner 上での Docker AWF マウント（`/tmp/gh-aw/relay:/tmp/gh-aw/relay:rw`）の UID/GID 権限と、実 Anthropic / GitHub Copilot API への `SIGINT` 中断後の同一セッション再指示の挙動は、実 GitHub Actions 環境での統合テストで確認してください。
