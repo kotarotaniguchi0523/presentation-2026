@@ -22,7 +22,7 @@ export default defineConfig(({ mode }) => ({
     dts: false,
     deps: {
       alwaysBundle: [/.*/],
-      onlyBundle: ["ws", "valibot"],
+      onlyBundle: ["ws", "valibot", "ingenui", "@ingenui/incremental-jsx-parser"],
     },
     banner: {
       js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);",

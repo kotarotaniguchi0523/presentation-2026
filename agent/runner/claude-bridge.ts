@@ -7,6 +7,7 @@ import { createInterface } from "node:readline";
 import * as v from "valibot";
 import type { ViewContext } from "../src/protocol";
 import { createUiJsxSplitter } from "../src/slides/fence-splitter";
+import { formatSlideDeckPrompt } from "../src/slides/schema";
 
 const SessionIdSchema = v.pipe(v.string(), v.uuid());
 
@@ -226,6 +227,8 @@ export async function runClaudeBridge(options: ClaudeBridgeOptions): Promise<num
     "--include-partial-messages",
     "--replay-user-messages",
     "--verbose",
+    "--append-system-prompt",
+    formatSlideDeckPrompt(),
   ];
 
   if (activeSessionId) {
