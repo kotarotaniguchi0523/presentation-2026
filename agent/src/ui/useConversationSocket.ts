@@ -1,393 +1,323 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createEffect, createSignal, onCleanup, type Accessor } from "solid-js";
 import * as v from "valibot";
 import {
   DoToBrowserMessageSchema,
+  PREVIEW_CHANNEL,
   type ChatRecord,
-  type ClientCommand,
-  type RunEvent,
   type SessionState,
   type ViewContext,
 } from "../protocol";
+import type { PreviewBridgeHandle } from "./SlidePreviewFrame";
 
-export interface ConversationLiveView {
-  wsStatus: "disconnected" | "connecting" | "connected";
-  state: SessionState | null;
-  chatMessages: ChatRecord[];
-  jsxSource: string;
-  jsxFinalized: boolean;
-  lastError: string | null;
-  lastInterruptDetail: string | null;
-  sendFollowUp(text: string, viewContext?: ViewContext): string;
-  sendInterrupt(): string;
+type SocketConnectionState = "disconnected" | "connecting" | "connected" | "reconnecting";
+
+export interface ConversationLiveStore {
+  state: Accessor<SessionState | null>;
+  chatMessages: Accessor<ChatRecord[]>;
+  socketState: Accessor<SocketConnectionState>;
+  droppedGap: Accessor<{ fromSeq: number; toSeq: number } | null>;
+  lastError: Accessor<string | null>;
+  jsxSnapshot: Accessor<string>;
+  sendInput(text: string, viewContext?: ViewContext): string | null;
+  sendInterrupt(): void;
+  setPreviewBridge(bridge: PreviewBridgeHandle | null): void;
+  syncInitialData(data: {
+    state: SessionState;
+    chatMessages: ChatRecord[];
+    jsx: string;
+    jsxFinalized: boolean;
+  }): void;
 }
 
-export interface JsxStreamCallbacks {
-  onSnapshot(revision: number, text: string, finalized: boolean): void;
-  onReset(revision: number): void;
-  onDelta(revision: number, text: string): void;
-  onEnd(revision: number): void;
-}
+export function createConversationSocket(
+  issueNumber: Accessor<number | null>,
+): ConversationLiveStore {
+  const [state, setState] = createSignal<SessionState | null>(null);
+  const [chatMessages, setChatMessages] = createSignal<ChatRecord[]>([]);
+  const [socketState, setSocketState] = createSignal<SocketConnectionState>("disconnected");
+  const [droppedGap, setDroppedGap] = createSignal<{ fromSeq: number; toSeq: number } | null>(null);
+  const [lastError, setLastError] = createSignal<string | null>(null);
+  const [jsxSnapshot, setJsxSnapshot] = createSignal<string>("");
 
-interface LiveStoreSnapshot {
-  issueNumber: number;
-  wsStatus: "disconnected" | "connecting" | "connected";
-  state: SessionState | null;
-  chatMessages: ChatRecord[];
-  jsxSource: string;
-  jsxFinalized: boolean;
-  lastError: string | null;
-  lastInterruptDetail: string | null;
-}
+  let ws: WebSocket | null = null;
+  let lastSeq = 0;
+  let reconnectTimer: number | null = null;
+  let reconnectAttempt = 0;
+  let currentRevision = 0;
+  let currentJsx = "";
+  let currentFinalized = false;
+  let previewBridge: PreviewBridgeHandle | null = null;
 
-function createEmptyStore(issueNumber: number): LiveStoreSnapshot {
-  return {
-    issueNumber,
-    wsStatus: "connecting",
-    state: null,
-    chatMessages: [],
-    jsxSource: "",
-    jsxFinalized: false,
-    lastError: null,
-    lastInterruptDetail: null,
+  const pushPreview = (msg: Parameters<PreviewBridgeHandle["post"]>[0]) => {
+    previewBridge?.post(msg);
   };
-}
 
-function applyRunEventToChat(prev: ChatRecord[], event: RunEvent): ChatRecord[] {
-  const payload = event.event;
-  if (payload.type === "text.delta") {
-    const id = `assistant-${event.runId}-${event.attempt}`;
-    const idx = prev.findIndex((m) => m.id === id);
-    if (idx >= 0) {
-      const next = prev.slice();
-      const target = next[idx]!;
-      next[idx] = { ...target, text: target.text + payload.text };
-      return next;
+  const replayPreviewSnapshot = () => {
+    pushPreview({
+      channel: PREVIEW_CHANNEL,
+      type: "jsx.snapshot",
+      revision: currentRevision,
+      text: currentJsx,
+      finalized: currentFinalized,
+    });
+  };
+
+  const applyServerMessage = (raw: string) => {
+    let json: unknown;
+    try {
+      json = JSON.parse(raw);
+    } catch {
+      return;
     }
-    return [
-      ...prev,
-      {
-        id,
-        role: "assistant",
-        text: payload.text,
-        createdAt: new Date().toISOString(),
-      },
-    ];
-  }
-  if (payload.type === "input.ack") {
-    const idx = prev.findIndex((m) => m.id === payload.messageId);
-    if (idx < 0) return prev;
-    const next = prev.slice();
-    next[idx] = { ...next[idx]!, ackStage: payload.stage };
-    return next;
-  }
-  return prev;
-}
+    const parsed = v.safeParse(DoToBrowserMessageSchema, json);
+    if (!parsed.success) return;
+    const msg = parsed.output;
 
-/**
- * Manages the authenticated browser WebSocket to `/ws/browser/:issueNumber`
- * with `afterSeq` resume, automatic backoff reconnect, and direct forwarding of
- * JSX deltas into the isolated suraido.js preview iframe.
- */
-export function useConversationSocket(
-  issueNumber: number | null,
-  jsxCallbacks: JsxStreamCallbacks,
-): ConversationLiveView {
-  const [store, setStore] = useState<LiveStoreSnapshot | null>(null);
-  const wsRef = useRef<WebSocket | null>(null);
-  const lastSeqRef = useRef(0);
-  const callbacksRef = useRef(jsxCallbacks);
+    if (msg.type === "snapshot") {
+      setState(msg.state);
+      setChatMessages(msg.chatMessages);
+      setDroppedGap(msg.droppedGap ?? null);
+      lastSeq = msg.snapshotSeq;
+      currentRevision = msg.state.revision;
+      currentJsx = msg.jsxSnapshot;
+      currentFinalized = msg.jsxFinalized;
+      setJsxSnapshot(currentJsx);
 
-  useEffect(() => {
-    callbacksRef.current = jsxCallbacks;
-  }, [jsxCallbacks]);
+      if (msg.fullReload) {
+        replayPreviewSnapshot();
+      }
 
-  useEffect(() => {
-    if (issueNumber === null) {
-      lastSeqRef.current = 0;
+      for (const ev of msg.events) {
+        if (ev.seq > lastSeq) {
+          lastSeq = ev.seq;
+          if (ev.event.type === "jsx.reset") {
+            currentRevision = ev.revision;
+            currentJsx = "";
+            currentFinalized = false;
+            setJsxSnapshot("");
+            pushPreview({ channel: PREVIEW_CHANNEL, type: "reset", revision: ev.revision });
+          } else if (ev.event.type === "jsx.delta") {
+            currentRevision = ev.revision;
+            currentJsx += ev.event.text;
+            setJsxSnapshot(currentJsx);
+            pushPreview({
+              channel: PREVIEW_CHANNEL,
+              type: "jsx.delta",
+              revision: ev.revision,
+              text: ev.event.text,
+            });
+          }
+        }
+      }
       return;
     }
 
-    let disposed = false;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let reconnectAttempt = 0;
-
-    const updateStore = (updater: (prev: LiveStoreSnapshot) => LiveStoreSnapshot) => {
-      setStore((prev) => {
-        const base =
-          prev && prev.issueNumber === issueNumber ? prev : createEmptyStore(issueNumber);
-        return updater(base);
-      });
-    };
-
-    const connect = () => {
-      if (disposed) return;
-      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const url = `${protocol}//${window.location.host}/ws/browser/${issueNumber}?afterSeq=${lastSeqRef.current}`;
-      const ws = new WebSocket(url);
-      wsRef.current = ws;
-
-      ws.addEventListener("open", () => {
-        if (disposed) return;
-        reconnectAttempt = 0;
-        updateStore((prev) => ({ ...prev, wsStatus: "connected", lastError: null }));
-      });
-
-      ws.addEventListener("message", (ev) => {
-        if (disposed) return;
-        let json: unknown;
-        try {
-          json = JSON.parse(String(ev.data));
-        } catch {
-          return;
-        }
-        const parsed = v.safeParse(DoToBrowserMessageSchema, json);
-        if (!parsed.success) return;
-        const msg = parsed.output;
-
-        if (msg.type === "snapshot") {
-          let replayedInterrupt: string | null = null;
-          let replayedError: string | null = null;
-          const observeControlEvent = (event: RunEvent) => {
-            if (event.event.type === "interrupt.result") {
-              replayedInterrupt =
-                event.event.detail ?? (event.event.stopped ? "Interrupted" : "Interrupt failed");
-            } else if (event.event.type === "error") {
-              replayedError = event.event.message;
-            }
-          };
-
-          if (msg.fullReload) {
-            let rebuilt = msg.jsxSnapshot;
-            callbacksRef.current.onSnapshot(msg.state.revision, msg.jsxSnapshot, msg.jsxFinalized);
-            for (const event of msg.events) {
-              lastSeqRef.current = Math.max(lastSeqRef.current, event.seq);
-              observeControlEvent(event);
-              if (event.event.type === "jsx.reset") {
-                rebuilt = "";
-                callbacksRef.current.onReset(event.revision);
-              } else if (event.event.type === "jsx.delta") {
-                rebuilt += event.event.text;
-                callbacksRef.current.onDelta(event.revision, event.event.text);
-              }
-            }
-            lastSeqRef.current = Math.max(lastSeqRef.current, msg.state.lastSeq);
-            if (msg.jsxFinalized) {
-              callbacksRef.current.onEnd(msg.state.revision);
-            }
-            updateStore((prev) => ({
-              ...prev,
-              state: msg.state,
-              chatMessages: msg.chatMessages,
-              jsxSource: rebuilt,
-              jsxFinalized: msg.jsxFinalized,
-              lastInterruptDetail: replayedInterrupt ?? prev.lastInterruptDetail,
-              lastError: replayedError ?? prev.lastError,
-            }));
+    if (msg.type === "event") {
+      const ev = msg.event;
+      if (ev.seq <= lastSeq) return;
+      lastSeq = ev.seq;
+      const e = ev.event;
+      if (e.type === "text.delta") {
+        setChatMessages((prev) => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          if (last && last.role === "assistant") {
+            next[next.length - 1] = { ...last, text: last.text + e.text };
           } else {
-            // Incremental afterSeq reconnect: apply ONLY missed events without wiping rendered JSX
-            let deltaReset = false;
-            let deltaText = "";
-            for (const event of msg.events) {
-              if (event.seq <= lastSeqRef.current) continue;
-              lastSeqRef.current = event.seq;
-              observeControlEvent(event);
-              if (event.event.type === "jsx.reset") {
-                deltaReset = true;
-                deltaText = "";
-                callbacksRef.current.onReset(event.revision);
-              } else if (event.event.type === "jsx.delta") {
-                deltaText += event.event.text;
-                callbacksRef.current.onDelta(event.revision, event.event.text);
-              }
-            }
-            lastSeqRef.current = Math.max(lastSeqRef.current, msg.state.lastSeq);
-            if (msg.jsxFinalized) {
-              callbacksRef.current.onEnd(msg.state.revision);
-            }
-            updateStore((prev) => ({
-              ...prev,
-              state: msg.state,
-              chatMessages: msg.chatMessages,
-              jsxSource: deltaReset ? deltaText : prev.jsxSource + deltaText,
-              jsxFinalized: msg.jsxFinalized,
-              lastInterruptDetail: replayedInterrupt ?? prev.lastInterruptDetail,
-              lastError: replayedError ?? prev.lastError,
-            }));
+            next.push({
+              id: `assistant-${ev.seq}`,
+              role: "assistant",
+              text: e.text,
+              createdAt: new Date().toISOString(),
+            });
           }
-          return;
+          return next;
+        });
+      } else if (e.type === "jsx.reset") {
+        currentRevision = ev.revision;
+        currentJsx = "";
+        currentFinalized = false;
+        setJsxSnapshot("");
+        pushPreview({ channel: PREVIEW_CHANNEL, type: "reset", revision: ev.revision });
+      } else if (e.type === "jsx.delta") {
+        currentRevision = ev.revision;
+        currentJsx += e.text;
+        setJsxSnapshot(currentJsx);
+        pushPreview({
+          channel: PREVIEW_CHANNEL,
+          type: "jsx.delta",
+          revision: ev.revision,
+          text: e.text,
+        });
+      } else if (e.type === "run.status") {
+        if (e.status === "idle" || e.status === "finalizing") {
+          currentFinalized = true;
+          pushPreview({ channel: PREVIEW_CHANNEL, type: "end", revision: ev.revision });
         }
+      } else if (e.type === "input.ack") {
+        setChatMessages((prev) =>
+          prev.map((m) => (m.id === e.messageId ? { ...m, ackStage: e.stage } : m)),
+        );
+      } else if (e.type === "interrupt.result") {
+        setChatMessages((prev) => [
+          ...prev,
+          {
+            id: `sys-${ev.seq}`,
+            role: "system",
+            text: e.stopped
+              ? `中断しました (${e.resumable ? "同一セッション再開可能" : "新規Runが必要"})${e.detail ? `: ${e.detail}` : ""}`
+              : `中断失敗: ${e.detail ?? "unknown"}`,
+            createdAt: new Date().toISOString(),
+          },
+        ]);
+      } else if (e.type === "error") {
+        setLastError(e.message);
+      }
+      return;
+    }
 
-        if (msg.type === "chat.append") {
-          updateStore((prev) => {
-            if (prev.chatMessages.some((m) => m.id === msg.message.id)) return prev;
-            return { ...prev, chatMessages: [...prev.chatMessages, msg.message] };
-          });
-          return;
+    if (msg.type === "state") {
+      setState(msg.state);
+      return;
+    }
+
+    if (msg.type === "chat.append") {
+      setChatMessages((prev) => {
+        if (prev.some((m) => m.id === msg.message.id)) {
+          return prev.map((m) => (m.id === msg.message.id ? msg.message : m));
         }
-
-        if (msg.type === "state") {
-          const isEnded =
-            msg.state.status === "finalizing" ||
-            msg.state.status === "idle" ||
-            msg.state.status === "failed" ||
-            msg.state.status === "cancelled";
-          if (isEnded) {
-            callbacksRef.current.onEnd(msg.state.revision);
-          }
-          updateStore((prev) => ({
-            ...prev,
-            state: msg.state,
-            jsxFinalized: isEnded ? true : prev.jsxFinalized,
-          }));
-          return;
-        }
-
-        if (msg.type === "error") {
-          updateStore((prev) => ({ ...prev, lastError: msg.message }));
-          return;
-        }
-
-        if (msg.type === "event") {
-          const event = msg.event;
-          if (event.seq <= lastSeqRef.current) return;
-          lastSeqRef.current = event.seq;
-
-          if (event.event.type === "jsx.reset") {
-            callbacksRef.current.onReset(event.revision);
-          } else if (event.event.type === "jsx.delta") {
-            callbacksRef.current.onDelta(event.revision, event.event.text);
-          }
-
-          updateStore((prev) => {
-            const nextMessages = applyRunEventToChat(prev.chatMessages, event);
-            if (event.event.type === "jsx.reset") {
-              return { ...prev, chatMessages: nextMessages, jsxSource: "", jsxFinalized: false };
-            }
-            if (event.event.type === "jsx.delta") {
-              return {
-                ...prev,
-                chatMessages: nextMessages,
-                jsxSource: prev.jsxSource + event.event.text,
-                jsxFinalized: false,
-              };
-            }
-            if (event.event.type === "interrupt.result") {
-              return {
-                ...prev,
-                chatMessages: nextMessages,
-                lastInterruptDetail:
-                  event.event.detail ?? (event.event.stopped ? "Interrupted" : "Interrupt failed"),
-              };
-            }
-            if (event.event.type === "error") {
-              return { ...prev, chatMessages: nextMessages, lastError: event.event.message };
-            }
-            if (event.event.type === "run.status" && prev.state) {
-              return {
-                ...prev,
-                chatMessages: nextMessages,
-                state: { ...prev.state, status: event.event.status },
-              };
-            }
-            if (event.event.type === "persistence.update" && prev.state) {
-              return {
-                ...prev,
-                chatMessages: nextMessages,
-                state: {
-                  ...prev.state,
-                  persistence: { ...prev.state.persistence, ...event.event.persistence },
-                  lastCheckpointRun: event.event.checkpointRun ?? prev.state.lastCheckpointRun,
-                },
-              };
-            }
-            return { ...prev, chatMessages: nextMessages };
-          });
-        }
+        return [...prev, msg.message];
       });
+      return;
+    }
 
-      ws.addEventListener("close", () => {
-        if (disposed) return;
-        updateStore((prev) => ({ ...prev, wsStatus: "disconnected" }));
-        const delay = Math.min(1000 * 2 ** reconnectAttempt, 15000);
-        reconnectAttempt += 1;
-        reconnectTimer = setTimeout(connect, delay);
-      });
-    };
+    if (msg.type === "error") {
+      setLastError(msg.message);
+    }
+  };
 
-    lastSeqRef.current = 0;
-    connect();
+  createEffect(
+    () => issueNumber(),
+    (num) => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (ws) {
+        ws.close();
+        ws = null;
+      }
 
-    return () => {
-      disposed = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      wsRef.current?.close();
-      wsRef.current = null;
-    };
-  }, [issueNumber]);
+      lastSeq = 0;
+      reconnectAttempt = 0;
+      currentRevision = 0;
+      currentJsx = "";
+      currentFinalized = false;
+      setState(null);
+      setChatMessages([]);
+      setJsxSnapshot("");
+      setDroppedGap(null);
+      setLastError(null);
+      replayPreviewSnapshot();
 
-  const sendCommand = useCallback(
-    (cmd: ClientCommand) => {
-      const ws = wsRef.current;
-      if (!ws || ws.readyState !== WebSocket.OPEN) {
-        if (issueNumber !== null) {
-          setStore((prev) =>
-            prev && prev.issueNumber === issueNumber
-              ? { ...prev, lastError: "WebSocket is not connected" }
-              : prev,
-          );
-        }
+      if (!num) {
+        setSocketState("disconnected");
         return;
       }
-      ws.send(JSON.stringify(cmd));
+
+      let disposed = false;
+      const connect = () => {
+        if (disposed) return;
+        setSocketState(reconnectAttempt > 0 ? "reconnecting" : "connecting");
+        const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+        const url = `${protocol}//${window.location.host}/ws/browser/${num}?afterSeq=${lastSeq}`;
+        const socket = new WebSocket(url);
+        ws = socket;
+
+        socket.onopen = () => {
+          if (disposed) return;
+          reconnectAttempt = 0;
+          setSocketState("connected");
+        };
+        socket.onmessage = (ev) => {
+          if (typeof ev.data === "string") {
+            applyServerMessage(ev.data);
+          }
+        };
+        socket.onerror = () => {
+          setLastError("WebSocket 通信エラーが発生しました");
+        };
+        socket.onclose = () => {
+          if (disposed) return;
+          setSocketState("reconnecting");
+          reconnectAttempt += 1;
+          const delay = Math.min(1000 * 2 ** (reconnectAttempt - 1), 15_000);
+          reconnectTimer = window.setTimeout(connect, delay);
+        };
+      };
+
+      connect();
+      onCleanup(() => {
+        disposed = true;
+        if (reconnectTimer !== null) {
+          window.clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        if (ws) {
+          ws.close();
+          ws = null;
+        }
+      });
     },
-    [issueNumber],
   );
-
-  const sendFollowUp = useCallback(
-    (text: string, viewContext?: ViewContext): string => {
-      const messageId = crypto.randomUUID();
-      if (issueNumber !== null) {
-        setStore((prev) => {
-          const base =
-            prev && prev.issueNumber === issueNumber ? prev : createEmptyStore(issueNumber);
-          return {
-            ...base,
-            chatMessages: [
-              ...base.chatMessages,
-              {
-                id: messageId,
-                role: "user",
-                text,
-                createdAt: new Date().toISOString(),
-              },
-            ],
-          };
-        });
-      }
-      sendCommand({ type: "input", messageId, text, viewContext });
-      return messageId;
-    },
-    [issueNumber, sendCommand],
-  );
-
-  const sendInterrupt = useCallback((): string => {
-    const commandId = crypto.randomUUID();
-    sendCommand({ type: "interrupt", commandId });
-    return commandId;
-  }, [sendCommand]);
-
-  // Derive active view purely from current issueNumber without synchronous setState in effects
-  const active = issueNumber !== null && store?.issueNumber === issueNumber ? store : null;
 
   return {
-    wsStatus: active?.wsStatus ?? (issueNumber === null ? "disconnected" : "connecting"),
-    state: active?.state ?? null,
-    chatMessages: active?.chatMessages ?? [],
-    jsxSource: active?.jsxSource ?? "",
-    jsxFinalized: active?.jsxFinalized ?? false,
-    lastError: active?.lastError ?? null,
-    lastInterruptDetail: active?.lastInterruptDetail ?? null,
-    sendFollowUp,
-    sendInterrupt,
+    state,
+    chatMessages,
+    socketState,
+    droppedGap,
+    lastError,
+    jsxSnapshot,
+    setPreviewBridge(bridge) {
+      previewBridge = bridge;
+      if (bridge) {
+        replayPreviewSnapshot();
+      }
+    },
+    syncInitialData(data) {
+      const current = state();
+      if (!current || current.issueNumber !== data.state.issueNumber) {
+        setState(data.state);
+        setChatMessages(data.chatMessages);
+        currentRevision = data.state.revision;
+        currentJsx = data.jsx;
+        currentFinalized = data.jsxFinalized;
+        setJsxSnapshot(data.jsx);
+        replayPreviewSnapshot();
+      }
+    },
+    sendInput(text, viewContext) {
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        setLastError("WebSocket が未接続のため直接入力できません");
+        return null;
+      }
+      const messageId =
+        typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `msg-${Date.now()}`;
+      setChatMessages((prev) => [
+        ...prev,
+        { id: messageId, role: "user", text, createdAt: new Date().toISOString() },
+      ]);
+      ws.send(JSON.stringify({ type: "input", messageId, text, viewContext }));
+      return messageId;
+    },
+    sendInterrupt() {
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        setLastError("WebSocket が未接続のため中断要求を送信できません");
+        return;
+      }
+      const commandId =
+        typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `int-${Date.now()}`;
+      ws.send(JSON.stringify({ type: "interrupt", commandId }));
+    },
   };
 }

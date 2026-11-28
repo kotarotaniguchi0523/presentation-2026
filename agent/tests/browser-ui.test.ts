@@ -1,9 +1,11 @@
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { RPCHandler } from "@orpc/server/fetch";
 import { chromium } from "playwright-core";
 import { describe, expect, it } from "vite-plus/test";
 import { WebSocketServer } from "ws";
+import { appRouter, type OrpcContext, type WorkerEnv } from "../src/worker/orpc";
 
 const CHROME_PATH = process.env.CHROME_PATH ?? "/usr/bin/google-chrome";
 const DIST_CLIENT = path.resolve(
@@ -14,45 +16,159 @@ const DIST_CLIENT = path.resolve(
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".json": "application/json",
+  ".wasm": "application/wasm",
 };
 
 function startFullStackTestServer() {
-  const server = http.createServer((req, res) => {
+  const rpcHandler = new RPCHandler(appRouter);
+
+  const mockState = {
+    conversationId: "999:1",
+    repositoryId: "999",
+    issueNumber: 1,
+    issueUrl: "https://github.com/owner/central/issues/1",
+    title: "Live Streaming Deck",
+    targetRepos: ["owner/repo-a"],
+    activeRun: { repositoryId: "999", runId: 101, attempt: 1 },
+    lastCheckpointRun: null,
+    status: "running" as const,
+    runnerConnection: "online" as const,
+    revision: 1,
+    lastSeq: 0,
+    persistence: {
+      sessionSaved: "unknown" as const,
+      artifactSaved: "unknown" as const,
+      artifactUrl: null,
+      artifactId: null,
+      artifactChecksum: null,
+      sourceArtifactUrl: null,
+    },
+    updatedAt: "2026-11-28T00:00:00Z",
+  };
+
+  const mockEnv: WorkerEnv = {
+    CONVERSATION_SESSION: {
+      idFromName: (name: string) => ({ toString: () => name }) as DurableObjectId,
+      get: () =>
+        ({
+          fetch: async () =>
+            new Response(
+              JSON.stringify({
+                state: mockState,
+                jsx: "",
+                jsxFinalized: false,
+                chatMessages: [
+                  {
+                    id: "u1",
+                    role: "user",
+                    text: "Create a 2-slide architecture deck",
+                    ackStage: "model_accepted",
+                    createdAt: "2026-11-28T00:00:00Z",
+                  },
+                ],
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            ),
+        }) as unknown as DurableObjectStub,
+    } as unknown as DurableObjectNamespace,
+    AI: {
+      async run() {
+        return {
+          response: JSON.stringify(["2枚目に比較表を追加して", "全体の文字量を減らして"]),
+        };
+      },
+    } as unknown as Ai,
+    GITHUB_TOKEN: "test",
+    GITHUB_CENTRAL_REPO_ID: "999",
+    GITHUB_CENTRAL_OWNER: "owner",
+    GITHUB_CENTRAL_REPO: "central",
+    GITHUB_WORKFLOW_FILE: "agent.lock.yml",
+    GITHUB_WORKFLOW_REF: "main",
+    ALLOWED_TARGET_REPOS: "owner/repo-a,owner/repo-b",
+    OIDC_AUDIENCE: "https://agent.example/runner",
+    CF_ACCESS_TEAM_DOMAIN: "myteam.cloudflareaccess.com",
+    CF_ACCESS_AUD: "aud",
+  };
+
+  const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
-    if (url.pathname === "/api/config") {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(
-        JSON.stringify({
-          centralRepo: "owner/central",
-          allowedTargetRepos: ["owner/repo-a", "owner/repo-b"],
-          user: "test@example.com",
-        }),
-      );
-      return;
-    }
-    if (url.pathname === "/api/conversations") {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(
-        JSON.stringify({
-          conversations: [
-            {
-              issueNumber: 1,
-              title: "Live Streaming Deck",
-              htmlUrl: "https://github.com/owner/central/issues/1",
+
+    if (url.pathname.startsWith("/rpc/")) {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      const body = chunks.length > 0 ? Buffer.concat(chunks) : undefined;
+      const webReq = new Request(url.toString(), {
+        method: req.method ?? "GET",
+        headers: req.headers as Record<string, string>,
+        body: req.method === "GET" || req.method === "HEAD" ? undefined : body,
+      });
+
+      const ctx: OrpcContext = {
+        env: mockEnv,
+        user: { email: "test@example.com", sub: "u-1", exp: 9_999_999_999 },
+        requestUrl: url.toString(),
+        getGitHub: () => ({
+          async listConversationIssues() {
+            return [
+              {
+                issueNumber: 1,
+                title: "Live Streaming Deck",
+                htmlUrl: "https://github.com/owner/central/issues/1",
+                state: "open",
+                updatedAt: "2026-11-28T00:00:00Z",
+              },
+            ];
+          },
+          async createConversationIssue(p) {
+            return {
+              issueNumber: 2,
+              title: p.title,
+              htmlUrl: "https://github.com/owner/central/issues/2",
               state: "open",
               updatedAt: "2026-11-28T00:00:00Z",
-            },
-          ],
+            };
+          },
+          async dispatchWorkflow() {
+            return { repositoryId: "999", runId: 102, attempt: 1 };
+          },
+          async getWorkflowRun(runId) {
+            return { runId, attempt: 1, status: "in_progress", conclusion: null, htmlUrl: "" };
+          },
+          async cancelWorkflowRun() {},
+          async saveIssueArtifact() {
+            return { supported: true, artifactId: "a1", htmlUrl: null, fallbackRequired: false };
+          },
+          async listRunArtifacts() {
+            return [];
+          },
         }),
-      );
-      return;
+      };
+
+      const { matched, response } = await rpcHandler.handle(webReq, {
+        prefix: "/rpc",
+        context: ctx,
+      });
+      if (matched) {
+        const buf = Buffer.from(await response.arrayBuffer());
+        res.writeHead(response.status, Object.fromEntries(response.headers.entries()));
+        res.end(buf);
+        return;
+      }
     }
 
-    const rel = url.pathname === "/" ? "index.html" : url.pathname.replace(/^\/+/, "");
+    const isAsset = url.pathname.startsWith("/assets/");
+    const isPreview = url.pathname === "/preview.html";
+    const rel =
+      isAsset || isPreview || url.pathname.includes(".")
+        ? url.pathname.replace(/^\/+/, "")
+        : "index.html";
     const filePath = path.resolve(DIST_CLIENT, rel);
     if (!filePath.startsWith(DIST_CLIENT) || !fs.existsSync(filePath)) {
       res.writeHead(404);
@@ -63,8 +179,15 @@ function startFullStackTestServer() {
     const headers: Record<string, string> = {
       "Content-Type": MIME[ext] ?? "application/octet-stream",
     };
-    if (url.pathname.startsWith("/assets/")) {
+    if (isAsset || isPreview) {
       headers["Access-Control-Allow-Origin"] = "*";
+      headers["Cross-Origin-Resource-Policy"] = "cross-origin";
+      if (isPreview) {
+        headers["Cross-Origin-Embedder-Policy"] = "require-corp";
+      }
+    } else {
+      headers["Cross-Origin-Opener-Policy"] = "same-origin";
+      headers["Cross-Origin-Embedder-Policy"] = "require-corp";
     }
     res.writeHead(200, headers);
     fs.createReadStream(filePath).pipe(res);
@@ -72,34 +195,11 @@ function startFullStackTestServer() {
 
   const wss = new WebSocketServer({ server });
   wss.on("connection", (ws) => {
-    // Send initial snapshot followed by live streamed JSX deltas through the real React -> MessageChannel -> suraido.js pipeline
     ws.send(
       JSON.stringify({
         type: "snapshot",
         fullReload: true,
-        state: {
-          conversationId: "repo-1:1",
-          repositoryId: "repo-1",
-          issueNumber: 1,
-          issueUrl: "https://github.com/owner/central/issues/1",
-          title: "Live Streaming Deck",
-          targetRepos: ["owner/repo-a"],
-          activeRun: { repositoryId: "repo-1", runId: 101, attempt: 1 },
-          lastCheckpointRun: null,
-          status: "running",
-          runnerConnection: "online",
-          revision: 1,
-          lastSeq: 0,
-          persistence: {
-            sessionSaved: "unknown",
-            artifactSaved: "unknown",
-            artifactUrl: null,
-            artifactId: null,
-            artifactChecksum: null,
-            sourceArtifactUrl: null,
-          },
-          updatedAt: "2026-11-28T00:00:00Z",
-        },
+        state: mockState,
         chatMessages: [
           {
             id: "u1",
@@ -149,9 +249,9 @@ function startFullStackTestServer() {
 }
 
 describe.skipIf(!fs.existsSync(CHROME_PATH) || !fs.existsSync(DIST_CLIENT))(
-  "Playwright Real Browser Verification (Desktop & Mobile + MessageChannel)",
+  "Playwright Real Browser Verification (Solid 2.0 + TanStack Router + oRPC + MessageChannel + Compare)",
   () => {
-    it("streams JSX over WebSocket -> React -> MessageChannel -> sandboxed suraido.js iframe cleanly on desktop and mobile", async () => {
+    it("verifies Home -> /conversations/1 streaming & AI suggestions -> /compare side-by-side -> Mobile tabs", async () => {
       const { server, wss } = startFullStackTestServer();
       await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
       const addr = server.address();
@@ -164,7 +264,6 @@ describe.skipIf(!fs.existsSync(CHROME_PATH) || !fs.existsSync(DIST_CLIENT))(
       });
 
       try {
-        // --- Desktop check (1280x800) ---
         const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
         const pageErrors: string[] = [];
         const consoleErrors: string[] = [];
@@ -173,24 +272,24 @@ describe.skipIf(!fs.existsSync(CHROME_PATH) || !fs.existsSync(DIST_CLIENT))(
           if (msg.type() === "error") consoleErrors.push(msg.text());
         });
 
+        // 1. Home route (/)
         await page.goto(baseUrl, { waitUntil: "load" });
-        await page.waitForSelector(".topbar-brand", { timeout: 15000 });
-        await page.waitForSelector("iframe.preview-iframe", { timeout: 15000 });
+        await page.waitForSelector(".home-card h1", { timeout: 15000 });
+        expect(await page.locator(".home-card h1").textContent()).toContain(
+          "どんなスライドを作りますか",
+        );
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
+        ).toBeLessThanOrEqual(0);
 
-        const desktopOverflow = await page.evaluate(
-          () => document.documentElement.scrollWidth - window.innerWidth,
-        );
-        expect(desktopOverflow).toBeLessThanOrEqual(0);
-        expect(await page.locator(".topbar-brand").textContent()).toContain(
-          "GitHub-native Generative Agent",
-        );
+        // 2. Navigate to /conversations/1 via TanStack Router link
+        await page.getByRole("link", { name: /#1 Live Streaming Deck/ }).click();
+        await page.waitForURL("**/conversations/1**", { timeout: 15000 });
+        await page.waitForSelector('iframe.preview-iframe[data-ready="true"]', { timeout: 15000 });
 
         const iframe = page.frames().find((f) => f.url().includes("preview.html"));
         expect(iframe).toBeDefined();
         await iframe!.waitForSelector(".deck .stage", { timeout: 15000 });
-
-        // Click conversation #1 -> triggers real WebSocket -> React -> MessageChannel -> suraido.js streaming!
-        await page.getByRole("button", { name: /#1 Live Streaming Deck/ }).click();
 
         await iframe!.waitForFunction(
           () => document.querySelector("h2")?.textContent?.includes("Live Chrome Slide"),
@@ -201,7 +300,7 @@ describe.skipIf(!fs.existsSync(CHROME_PATH) || !fs.existsSync(DIST_CLIENT))(
           { timeout: 15000 },
         );
 
-        // Verify next button navigates via MessageChannel without remounting
+        // Navigate slide via MessageChannel
         await page.getByRole("button", { name: "次へ →" }).click();
         await iframe!.waitForFunction(
           () => document.querySelector("h2")?.textContent?.includes("Slide Two"),
@@ -209,22 +308,37 @@ describe.skipIf(!fs.existsSync(CHROME_PATH) || !fs.existsSync(DIST_CLIENT))(
         );
         expect(await iframe!.locator(".pager").textContent()).toBe("2 / 2");
 
-        expect(pageErrors).toEqual([]);
-        expect(consoleErrors).toEqual([]);
-
-        // --- Mobile check (390x844) ---
-        await page.setViewportSize({ width: 390, height: 844 });
-        const mobileOverflow = await page.evaluate(
-          () => document.documentElement.scrollWidth - window.innerWidth,
+        // Workers AI suggestion chip fills draft without auto-sending
+        await page.waitForSelector(".suggestion-chip", { timeout: 15000 });
+        await page.locator(".suggestion-chip").first().click();
+        expect(await page.locator(".composer textarea").inputValue()).toBe(
+          "2枚目に比較表を追加して",
         );
-        expect(mobileOverflow).toBeLessThanOrEqual(0);
-        expect(await page.locator(".mobile-tabs").isVisible()).toBe(true);
+
+        // 3. Navigate to /compare and verify side-by-side prompt comparison & dual iframes
+        await page.getByRole("link", { name: "プロンプト比較" }).click();
+        await page.waitForURL("**/compare**", { timeout: 15000 });
+        await page.getByRole("button", { name: /構造を比較/ }).click();
+        await page.waitForSelector(".compare-summary", { timeout: 15000 });
+        expect(await page.locator(".compare-summary").textContent()).toContain("+1");
+        expect(await page.locator("iframe.preview-iframe").count()).toBe(2);
+
+        // 4. Mobile check (390x844) on /conversations/1
+        await page.goto(`${baseUrl}/conversations/1?tab=chat&slide=0`, { waitUntil: "load" });
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.waitForSelector(".mobile-tabs", { timeout: 15000 });
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
+        ).toBeLessThanOrEqual(0);
         await page
           .locator(".mobile-tabs")
           .getByRole("button", { name: /プレビュー/ })
           .click();
+        await page.waitForURL("**tab=preview**", { timeout: 15000 });
         expect(await page.locator("iframe.preview-iframe").isVisible()).toBe(true);
 
+        expect(pageErrors).toEqual([]);
+        expect(consoleErrors).toEqual([]);
         await page.close();
       } finally {
         await browser.close();
