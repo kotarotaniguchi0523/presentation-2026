@@ -18,17 +18,26 @@ GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts / Dura
 ├── docs/research/                    # Phase 0 調査・技術検証資料
 ├── src/
 │   ├── protocol.ts                   # バージョン付き通信型・Valibot バリデーション
-│   ├── slides/                       # ingenui コア → suraido.js 単一 LiveDeck アダプター・静的HTMLビルド
-│   ├── session/                      # SQLite-backed Durable Object（Hibernation・チャンク圧縮）
-│   ├── worker/                       # Hono + @hono/valibot-validator / jose JWT (Access・GitHub OIDC) / GitHub REST API
-│   └── ui/                           # 薄い React ホスト UI + 隔離 iframe プレビュー
+│   ├── slides/                       # ingenui コア → suraido.js 単一 LiveDeck アダプター・静的HTMLビルド・プロンプト構造比較
+│   ├── session/                      # SQLite-backed Durable Object（WebSocket Hibernation・チャンク圧縮）
+│   ├── worker/                       # Hono + oRPC (RPCHandler / Valibot) / jose JWT (Access・GitHub OIDC) / Workers AI 次回入力候補 / GitHub REST API
+│   └── ui/                           # Solid 2.0 + TanStack Solid Router/Query + @orpc/tanstack-query + Moonshine WASM 日本語音声入力 + 隔離 iframe プレビュー
+│       └── pages/                    # / (新規会話), /conversations/$issueNumber (チャット×プレビュー), /compare (プロンプト/JSX比較)
 ├── runner/                           # ホスト側 Trusted OIDC Relay・AWF 内 Claude Bridge・ローカル検証用シミュレータ
 ├── skills/slide-authoring/SKILL.md   # スライド制作スキル
-├── tests/                            # 単体・SQLite統合・JWTセキュリティ・実プロセスE2E・実Chrome UIテスト
-├── cloudflare.config.ts              # Cloudflare cf CLI 型付き設定（staging / production モード分離）
-├── vite.config.ts                    # Vite+ 統合設定（@cloudflare/vite-plugin, Vitest, Oxlint+tsrs, Oxfmt, tsdown）
+├── tests/                            # 単体・SQLite統合・JWTセキュリティ・oRPC・実プロセスE2E・実Chrome UIテスト
+├── cloudflare.config.ts              # Cloudflare cf CLI 型付き設定（staging / production モード分離 + Workers AI + enable_request_signal）
+├── vite.config.ts                    # Vite+ 統合設定（@cloudflare/vite-plugin, @solidjs/vite-plugin, Vitest, Oxlint+tsrs, Oxfmt, tsdown）
 └── package.json
 ```
+
+## アーキテクチャの特徴
+
+- **型安全 RPC + キャッシュ連携**: Hono 上の `/rpc/*` に oRPC `RPCHandler` をマウント（Access JWT ミドルウェアはボディを読まず、応答は `c.newResponse(response.body, response)` で返却し `Body Already Used` を防止）。フロントエンドは **Solid 2.0 + TanStack Solid Router + TanStack Solid Query + `@orpc/tanstack-query`** でルートプリロード・URL Search Params バリデーション・キャッシュ無効化を一貫管理します。
+- **リアルタイム双方向ストリーミング**: Durable Objects の **WebSocket Hibernation API** を維持し、ブラウザ (`/ws/browser/:issueNumber`) と GitHub Actions Runner (`/ws/runner/:issueNumber`) の双方向フレームを低コストで中継します。
+- **Moonshine 日本語ストリーミング音声入力（ブラウザ WASM）**: `@moonshine-ai/moonshine-wasm`（`language: "ja"`, `max_tokens_per_second: "13.0"`）を動的ロードし、確定した発話を入力ドラフトへ追記します（自動送信は行いません）。`COOP: same-origin` / `COEP: require-corp` および `/preview.html` 側の `COEP/CORP` を設定済みです。
+- **Workers AI 次回入力候補**: `cloudflare.config.ts` の `bindings.ai()` 経由で会話文脈から次回入力候補チップを提案します（`env.AI` 未接続環境では静的フォールバックに安全に降格し、クリックしてもドラフト入力のみで自動実行しません）。
+- **プロンプト / スライド比較（`/compare`）**: 2 つのプロンプト案と JSX を左右の隔離 `SlidePreviewFrame` で同時描画し、`ingenui` パーサーでスライド枚数・見出し・JSX エラー差分を比較します。
 
 ## 開発・検証コマンド（Vite+ `vp` & Cloudflare `cf` CLI）
 

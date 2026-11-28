@@ -14,11 +14,11 @@ Vite+（`vp` / `tsrs` / `tsdown`）モノレポ構成で、既存のプレゼン
 │   ├── tools/                  # スライド計測・コントラスト検査スクリプト
 │   └── deck.pdf                # エクスポート済み PDF
 ├── agent/                      # GitHub-native Generative Slide Agent
-│   ├── cloudflare.config.ts    # Cloudflare cf CLI 設定（staging / production モード分離）
-│   ├── src/                    # protocol, slides(ingenui×suraido.js), session(SQLite DO), worker(Hono), ui
+│   ├── cloudflare.config.ts    # Cloudflare cf CLI 設定（staging / production モード分離 + Workers AI）
+│   ├── src/                    # protocol, slides(ingenui×suraido.js+compare), session(SQLite DO Hibernation), worker(Hono+oRPC+Workers AI), ui(Solid 2.0+TanStack Router/Query+Moonshine WASM)
 │   ├── runner/                 # Trusted OIDC Relay & Claude Code Interactive Bridge
 │   ├── skills/                 # スライド制作スキル
-│   ├── tests/                  # 単体・SQLite DO・JWT・実プロセスE2E・実Chrome UIテスト
+│   ├── tests/                  # 単体・SQLite DO・JWT・oRPC・実プロセスE2E・実Chrome UIテスト
 │   └── docs/research/          # Phase 0 一次資料調査・gh-aw PoC 分析
 ├── .github/workflows/
 │   ├── lint.yml                # jactionlint + betterleaks + vp check + build + test
