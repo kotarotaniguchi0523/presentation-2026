@@ -227,11 +227,11 @@ importers:
         specifier: 2.0.0-rc.12
         version: 2.0.0-rc.12(@solidjs/web@2.0.4(solid-js@2.0.4))(solid-js@2.0.4)
       '@ui-sdk/core':
-        specifier: 0.1.0-beta.19
-        version: 0.1.0-beta.19
+        specifier: 0.1.0-beta.18
+        version: 0.1.0-beta.18
       '@ui-sdk/solid':
-        specifier: 0.1.0-beta.19
-        version: 0.1.0-beta.19(@solidjs/web@2.0.4(solid-js@2.0.4))(@ui-sdk/core@0.1.0-beta.19)(solid-js@2.0.4)
+        specifier: 0.1.0-beta.18
+        version: 0.1.0-beta.18(@solidjs/web@2.0.4(solid-js@2.0.4))(@ui-sdk/core@0.1.0-beta.18)(solid-js@2.0.4)
       hono:
         specifier: 4.13.23
         version: 4.13.23
@@ -1685,14 +1685,14 @@ packages:
   '@types/yauzl@2.10.3':
     resolution: {integrity: sha512-oJoftv0LSuaDZE3Le4DbKX+KS9G36NzOeSap90UIK0yMA/NhKJhqlSGtNDORNRaIbQfzjXDrQa0ytJ6mNRGz/Q==}
 
-  '@ui-sdk/core@0.1.0-beta.19':
-    resolution: {integrity: sha512-4OoLU8aRmNcY5m1ncJXxk7hfLI3qnhOUBD37ksaMKlEsjj7qMbqEe+NO4rijhJii3U/xrS4Iar4ZiA+GtvANZg==}
+  '@ui-sdk/core@0.1.0-beta.18':
+    resolution: {integrity: sha512-y5S6komEjZ2dtD/rrW0ulkP67zNZpfbTBmtynuw4oLvhazXoEQI7Yk1/jMuOVOJvj0RUk8tLY/iyckbzaI+CrA==}
 
-  '@ui-sdk/solid@0.1.0-beta.19':
-    resolution: {integrity: sha512-J7ArwbUxGE3QcO3ROPD5rqwU87hzZANCMetleZJbb4TCuDME1vyUDZhAf1lKEAawg6u8Tz+/Ov0Sxs0eFwwo6g==}
+  '@ui-sdk/solid@0.1.0-beta.18':
+    resolution: {integrity: sha512-n9N0zVjoZf2y/wC/a9BgwJb88L3ScLX39VLyiPbzEtQYD4P1NX6V5Yeq5Rh0W7755HLpZ1VyLUnvV7kmU4DwSA==}
     peerDependencies:
       '@solidjs/web': ^2.0.0
-      '@ui-sdk/core': ^0.1.0-beta.19
+      '@ui-sdk/core': ^0.1.0-beta.18
       solid-js: ^2.0.0
 
   '@vitest/browser-preview@5.1.1':
@@ -4215,12 +4215,12 @@ snapshots:
       '@types/node': 24.19.4
     optional: true
 
-  '@ui-sdk/core@0.1.0-beta.19': {}
+  '@ui-sdk/core@0.1.0-beta.18': {}
 
-  '@ui-sdk/solid@0.1.0-beta.19(@solidjs/web@2.0.4(solid-js@2.0.4))(@ui-sdk/core@0.1.0-beta.19)(solid-js@2.0.4)':
+  '@ui-sdk/solid@0.1.0-beta.18(@solidjs/web@2.0.4(solid-js@2.0.4))(@ui-sdk/core@0.1.0-beta.18)(solid-js@2.0.4)':
     dependencies:
       '@solidjs/web': 2.0.4(solid-js@2.0.4)
-      '@ui-sdk/core': 0.1.0-beta.19
+      '@ui-sdk/core': 0.1.0-beta.18
       solid-js: 2.0.4
 
   '@vitest/browser-preview@5.1.1(@types/node@22.20.7)(@vitest/ui@5.1.1)(@voidzero-dev/vite-plus-core@8.3.8001(@types/node@22.20.7)(jiti@2.7.0)(typescript@6.0.3)(yaml@2.9.1))(vitest@5.1.1)':
