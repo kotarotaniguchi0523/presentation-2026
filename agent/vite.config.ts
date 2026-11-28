@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { cloudflare } from "@cloudflare/vite-plugin";
-import react from "@vitejs/plugin-react";
+import solidPlugin from "@solidjs/vite-plugin";
 import { defineConfig, lazyPlugins } from "vite-plus";
 
 export default defineConfig(({ mode }) => ({
@@ -29,8 +29,11 @@ export default defineConfig(({ mode }) => ({
     },
   },
   plugins: lazyPlugins(() =>
-    mode === "test" || process.env.VITEST ? [react()] : [react(), cloudflare()],
+    mode === "test" || process.env.VITEST ? [] : [solidPlugin(), cloudflare()],
   ),
+  worker: {
+    format: "es",
+  },
   environments: {
     client: {
       build: {
@@ -45,5 +48,9 @@ export default defineConfig(({ mode }) => ({
   },
   server: {
     port: 5173,
+    headers: {
+      "Cross-Origin-Opener-Policy": "same-origin",
+      "Cross-Origin-Embedder-Policy": "require-corp",
+    },
   },
 }));

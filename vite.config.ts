@@ -20,21 +20,18 @@ export default defineConfig({
     ],
   },
   lint: {
-    plugins: ["typescript", "react"],
+    plugins: ["typescript"],
     categories: {
       correctness: "error",
       suspicious: "warn",
     },
     rules: {
-      "react/react-in-jsx-scope": "off",
       "vite-plus/prefer-vite-plus-imports": "error",
     },
     overrides: [
       {
         files: ["slides/**"],
         rules: {
-          "react/no-unknown-property": "off",
-          "react/jsx-key": "off",
           "typescript/no-unused-vars": "warn",
         },
       },

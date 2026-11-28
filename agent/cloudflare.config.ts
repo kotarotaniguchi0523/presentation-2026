@@ -8,11 +8,20 @@ export default defineConfig(({ mode, isPreview }) => {
     worker: {
       name: workerName,
       compatibilityDate: "2026-11-28",
-      compatibilityFlags: ["nodejs_compat"],
+      compatibilityFlags: ["nodejs_compat", "enable_request_signal"],
       entrypoint: "src/worker/index.ts",
       assets: {
         notFoundHandling: "single-page-application",
-        runWorkerFirst: ["/api/*", "/ws/*", "/assets/*"],
+        runWorkerFirst: [
+          "/rpc/*",
+          "/api/*",
+          "/ws/*",
+          "/assets/*",
+          "/",
+          "/conversations/*",
+          "/compare",
+          "/preview.html",
+        ],
       },
       env: {
         GITHUB_TOKEN: bindings.secret(),
@@ -33,6 +42,7 @@ export default defineConfig(({ mode, isPreview }) => {
           worker: workerName,
           exportName: "ConversationSessionDO",
         }),
+        AI: bindings.ai(),
         ASSETS: bindings.assets(),
       },
       exports: {

@@ -152,7 +152,6 @@ export const ClientCommandSchema = v.variant("type", [
     afterSeq: NonNegIntSchema,
   }),
 ]);
-export type ClientCommand = v.InferOutput<typeof ClientCommandSchema>;
 
 export const RunnerToDoMessageSchema = v.variant("type", [
   v.object({
