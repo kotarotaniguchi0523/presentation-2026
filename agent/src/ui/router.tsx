@@ -6,6 +6,7 @@ import {
   createRouter,
 } from "@tanstack/solid-router";
 import { useQuery, type QueryClient } from "@tanstack/solid-query";
+import { Toggle } from "@ui-sdk/solid/toggle";
 import { For, Loading, Show, createSignal } from "solid-js";
 import type { AppOrpcUtils } from "./orpc-client";
 import { ComparePromptsPage } from "./pages/ComparePage";
@@ -28,14 +29,14 @@ function RootLayout() {
     <div class="app-shell">
       <header class="topbar">
         <div class="topbar-left">
-          <button
-            type="button"
+          <Toggle
             class="btn-ghost mobile-only"
             aria-label="会話一覧を開く"
-            onClick={() => setSidebarOpen((v) => !v)}
+            pressed={sidebarOpen()}
+            onPressedChange={setSidebarOpen}
           >
             ☰
-          </button>
+          </Toggle>
           <Link to="/" class="topbar-brand">
             GitHub-native Generative Agent
           </Link>

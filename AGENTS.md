@@ -14,8 +14,10 @@ This repository is a Vite+ monorepo with two workspace packages:
 slides/src/index.tsx    The slides and the deck() call. This is the whole deck (suraido.js)
 slides/src/slides.css   Styles specific to this deck
 slides/index.html
-agent/                  GitHub-native Generative Slide Agent (Cloudflare Workers via cf CLI + ingenui × suraido.js)
+agent/                  GitHub-native Generative Slide Agent (Cloudflare Workers via cf CLI + Solid 2.0 + @ui-sdk/solid + oRPC + ingenui × suraido.js)
 ```
+
+Before modifying `agent/src/ui/` with `@ui-sdk/solid`, read `agent/node_modules/@ui-sdk/core/skills/ui-sdk/SKILL.md` and `agent/node_modules/@ui-sdk/solid/docs/llms.txt`. To build a custom primitive, also search `agent/node_modules/@ui-sdk/solid/docs/core.md` by heading and read `rendering.md` next to it.
 
 As the deck grows, split slides into `slides/src/slides/*.tsx`, import them in `slides/src/index.tsx`, and list
 them in `deck([...])`.

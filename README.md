@@ -15,7 +15,7 @@ Vite+（`vp` / `tsrs` / `tsdown`）モノレポ構成で、既存のプレゼン
 │   └── deck.pdf                # エクスポート済み PDF
 ├── agent/                      # GitHub-native Generative Slide Agent
 │   ├── cloudflare.config.ts    # Cloudflare cf CLI 設定（staging / production モード分離 + Workers AI）
-│   ├── src/                    # protocol, slides(ingenui×suraido.js+compare), session(SQLite DO Hibernation), worker(Hono+oRPC+Workers AI), ui(Solid 2.0+TanStack Router/Query+Moonshine WASM)
+│   ├── src/                    # protocol, slides(ingenui×suraido.js+compare), session(SQLite DO Hibernation), worker(Hono+oRPC+Workers AI), ui(Solid 2.0+@ui-sdk/solid+TanStack Router/Query+Moonshine WASM)
 │   ├── runner/                 # Trusted OIDC Relay & Claude Code Interactive Bridge
 │   ├── skills/                 # スライド制作スキル
 │   ├── tests/                  # 単体・SQLite DO・JWT・oRPC・実プロセスE2E・実Chrome UIテスト

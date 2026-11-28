@@ -21,7 +21,8 @@ GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts / Dura
 │   ├── slides/                       # ingenui コア → suraido.js 単一 LiveDeck アダプター・静的HTMLビルド・プロンプト構造比較
 │   ├── session/                      # SQLite-backed Durable Object（WebSocket Hibernation・チャンク圧縮）
 │   ├── worker/                       # Hono + oRPC (RPCHandler / Valibot) / jose JWT (Access・GitHub OIDC) / Workers AI 次回入力候補 / GitHub REST API
-│   └── ui/                           # Solid 2.0 + TanStack Solid Router/Query + @orpc/tanstack-query + Moonshine WASM 日本語音声入力 + 隔離 iframe プレビュー
+│   └── ui/                           # Solid 2.0 + @ui-sdk/solid + TanStack Solid Router/Query + @orpc/tanstack-query + Moonshine WASM + 隔離 iframe プレビュー
+│       ├── agent-bridge.ts           # @ui-sdk/solid/agent createAgent + WebMCP registerTools（data-agent-confirm 承認ゲート）
 │       └── pages/                    # / (新規会話), /conversations/$issueNumber (チャット×プレビュー), /compare (プロンプト/JSX比較)
 ├── runner/                           # ホスト側 Trusted OIDC Relay・AWF 内 Claude Bridge・ローカル検証用シミュレータ
 ├── skills/slide-authoring/SKILL.md   # スライド制作スキル
@@ -33,6 +34,7 @@ GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts / Dura
 
 ## アーキテクチャの特徴
 
+- **Agent-ready ヘッドレス UI（`@ui-sdk/solid` × `@ui-sdk/core`）**: フォーム・チェックボックス群・タブ・ツールバー・トグル・確認ダイアログ・ボタンを Vercel Labs UI SDK の Solid 2.0 コンポーネントで構成し、`agent-bridge.ts` の `createAgent()` + `registerTools()`（WebMCP）でエージェントが `snapshot()` / `act()` から直接操作可能。送信・停止・確定保存には `data-agent-confirm` を付与し、未承認操作を拒否します。
 - **型安全 RPC + キャッシュ連携**: Hono 上の `/rpc/*` に oRPC `RPCHandler` をマウント（Access JWT ミドルウェアはボディを読まず、応答は `c.newResponse(response.body, response)` で返却し `Body Already Used` を防止）。フロントエンドは **Solid 2.0 + TanStack Solid Router + TanStack Solid Query + `@orpc/tanstack-query`** でルートプリロード・URL Search Params バリデーション・キャッシュ無効化を一貫管理します。
 - **リアルタイム双方向ストリーミング**: Durable Objects の **WebSocket Hibernation API** を維持し、ブラウザ (`/ws/browser/:issueNumber`) と GitHub Actions Runner (`/ws/runner/:issueNumber`) の双方向フレームを低コストで中継します。
 - **Moonshine 日本語ストリーミング音声入力（ブラウザ WASM）**: `@moonshine-ai/moonshine-wasm`（`language: "ja"`, `max_tokens_per_second: "13.0"`）を動的ロードし、確定した発話を入力ドラフトへ追記します（自動送信は行いません）。`COOP: same-origin` / `COEP: require-corp` および `/preview.html` 側の `COEP/CORP` を設定済みです。

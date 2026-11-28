@@ -1,5 +1,20 @@
 import { Link, getRouteApi, useNavigate } from "@tanstack/solid-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
+import {
+  AlertDialog,
+  AlertDialogBackdrop,
+  AlertDialogClose,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@ui-sdk/solid/alert-dialog";
+import { Button } from "@ui-sdk/solid/button";
+import { Field, FieldLabel } from "@ui-sdk/solid/field";
+import { Tabs, TabsList, TabsTab } from "@ui-sdk/solid/tabs";
+import { Textarea } from "@ui-sdk/solid/textarea";
+import { Toggle } from "@ui-sdk/solid/toggle";
+import { Toolbar, ToolbarButton } from "@ui-sdk/solid/toolbar";
 import { For, Loading, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import {
   SlidePreviewFrame,
@@ -80,7 +95,6 @@ export function ConversationWorkspacePage() {
     return s === "running" || s === "dispatching";
   });
 
-  // Workers AI next-prompt suggestions (cached per title + slideCount via oRPC + TanStack Query)
   const suggestionsQuery = useQuery(() =>
     ctx().orpc.suggestions.next.queryOptions({
       input: {
@@ -133,7 +147,6 @@ export function ConversationWorkspacePage() {
   const voice = createVoiceInputController({
     onStateChange: setVoiceState,
     onCommitText(text) {
-      // Never auto-submit recognized speech; append into draft for human review
       setDraft((prev) => (prev.trim() ? `${prev.trim()} ${text}` : text));
     },
   });
@@ -181,22 +194,20 @@ export function ConversationWorkspacePage() {
 
   return (
     <div class="conv-workspace">
-      <div class="mobile-tabs">
-        <button
-          type="button"
-          class={search().tab === "chat" ? "is-active" : ""}
-          onClick={() => setMobileTab("chat")}
-        >
-          チャット
-        </button>
-        <button
-          type="button"
-          class={search().tab === "preview" ? "is-active" : ""}
-          onClick={() => setMobileTab("preview")}
-        >
-          プレビュー ({deckState().total})
-        </button>
-      </div>
+      <Tabs
+        class="mobile-tabs-root"
+        value={search().tab}
+        onValueChange={(next) => {
+          if (next === "chat" || next === "preview") {
+            setMobileTab(next);
+          }
+        }}
+      >
+        <TabsList class="mobile-tabs" aria-label="表示切替">
+          <TabsTab value="chat">チャット</TabsTab>
+          <TabsTab value="preview">プレビュー ({deckState().total})</TabsTab>
+        </TabsList>
+      </Tabs>
 
       <div class="panes">
         <section class={`chat-pane ${search().tab === "chat" ? "is-mobile-active" : ""}`}>
@@ -267,81 +278,107 @@ export function ConversationWorkspacePage() {
             </For>
           </div>
 
-          {/* Workers AI Next-Prompt Suggestions (advisory chips; click fills draft, never auto-sends) */}
           <Loading fallback={null}>
             <Show when={suggestionsQuery.data.suggestions.length > 0}>
-              <div class="suggestions-bar" aria-label="次回入力候補">
+              <Toolbar class="suggestions-bar" aria-label="次回入力候補">
                 <span class="suggestions-label">
                   {suggestionsQuery.data.source === "workers-ai" ? "✨ AI提案:" : "💡 候補:"}
                 </span>
                 <For each={suggestionsQuery.data.suggestions}>
                   {(item) => (
-                    <button type="button" class="suggestion-chip" onClick={() => setDraft(item)}>
+                    <ToolbarButton class="suggestion-chip" onClick={() => setDraft(item)}>
                       {item}
-                    </button>
+                    </ToolbarButton>
                   )}
                 </For>
-              </div>
+              </Toolbar>
             </Show>
           </Loading>
 
           <form class="composer" onSubmit={handleSend}>
-            <textarea
-              rows={2}
-              value={draft()}
-              onInput={(e) => setDraft(e.currentTarget.value)}
-              onKeyDown={(e) => {
-                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                  e.preventDefault();
-                  handleSend();
+            <Field name="draft" class="ui-field">
+              <FieldLabel class="sr-only">追加指示</FieldLabel>
+              <Textarea
+                rows={2}
+                value={draft()}
+                onValueChange={setDraft}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                    e.preventDefault();
+                    handleSend();
+                  }
+                }}
+                placeholder={
+                  isRunning()
+                    ? "実行中セッションへ追加指示を送信（Ctrl+Enter）"
+                    : "前回のセッションを引き継いで追加指示（Ctrl+Enter）"
                 }
-              }}
-              placeholder={
-                isRunning()
-                  ? "実行中セッションへ追加指示を送信（Ctrl+Enter）"
-                  : "前回のセッションを引き継いで追加指示（Ctrl+Enter）"
-              }
-            />
+              />
+            </Field>
             <Show when={voiceState().partial}>
               {(partial) => <p class="voice-partial">音声認識中: {partial()}</p>}
             </Show>
             <Show when={voiceState().error}>{(err) => <p class="voice-error">{err()}</p>}</Show>
             <div class="composer-actions">
-              <button
-                type="button"
-                class={`btn-ghost btn-sm ${voiceState().status === "listening" ? "is-recording" : ""}`}
-                onClick={() => {
-                  if (voiceState().status === "listening") void voice.stop();
-                  else void voice.start();
+              <Toggle
+                class="btn-ghost btn-sm"
+                aria-label="会話の日本語音声入力"
+                pressed={voiceState().status === "listening"}
+                onPressedChange={(pressed) => {
+                  if (pressed) void voice.start();
+                  else void voice.stop();
                 }}
               >
                 {voiceState().status === "listening" ? "⏹ 停止" : "🎙 音声"}
-              </button>
+              </Toggle>
 
               <Show when={isRunning()}>
-                <button type="button" class="btn-warn btn-sm" onClick={() => live.sendInterrupt()}>
+                <Button
+                  class="btn-warn btn-sm"
+                  onClick={() => live.sendInterrupt()}
+                  data-agent-confirm="実行中の Claude Code へ SIGINT 中断を送信します"
+                >
                   中断 (SIGINT)
-                </button>
-                <button
-                  type="button"
-                  class="btn-danger btn-sm"
-                  disabled={cancelMut.isPending}
-                  onClick={() => {
-                    const num = issueNumber();
-                    if (num) void cancelMut.mutate({ issueNumber: num });
+                </Button>
+                <AlertDialog
+                  onOpenChange={(_, details) => {
+                    if (details.returnValue === "confirm") {
+                      const num = issueNumber();
+                      if (num) void cancelMut.mutate({ issueNumber: num });
+                    }
                   }}
                 >
-                  Run停止
-                </button>
+                  <AlertDialogTrigger class="btn-danger btn-sm" disabled={cancelMut.isPending}>
+                    Run停止
+                  </AlertDialogTrigger>
+                  <AlertDialogBackdrop class="ui-dialog-backdrop" />
+                  <AlertDialogContent class="ui-dialog-content">
+                    <AlertDialogTitle>Workflow Run を停止しますか？</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      実行中の GitHub Actions Workflow Run をキャンセルします。
+                    </AlertDialogDescription>
+                    <div class="ui-dialog-actions">
+                      <AlertDialogClose class="btn-ghost btn-sm">キャンセル</AlertDialogClose>
+                      <AlertDialogClose
+                        class="btn-danger btn-sm"
+                        value="confirm"
+                        data-agent-confirm="実行中の GitHub Actions Workflow Run を強制停止します"
+                      >
+                        停止を実行
+                      </AlertDialogClose>
+                    </div>
+                  </AlertDialogContent>
+                </AlertDialog>
               </Show>
 
-              <button
+              <Button
                 type="submit"
                 class="btn-primary btn-sm"
                 disabled={!draft().trim() || continueMut.isPending}
+                data-agent-confirm="エージェントへ追加指示を送信します"
               >
                 {isRunning() ? "追加指示を送信" : "継続実行"}
-              </button>
+              </Button>
             </div>
           </form>
         </section>
@@ -355,34 +392,34 @@ export function ConversationWorkspacePage() {
                 {deckState().revision}
               </span>
             </div>
-            <div class="preview-controls">
-              <button
-                type="button"
+            <Toolbar class="preview-controls" aria-label="スライド操作">
+              <ToolbarButton
                 class="btn-ghost btn-sm"
+                aria-label="前のスライド"
                 onClick={() => bridge?.navigate("prev")}
               >
                 ← 前へ
-              </button>
+              </ToolbarButton>
               <span class="pager-indicator">
                 {deckState().total > 0
                   ? `${deckState().index + 1} / ${deckState().total}`
                   : "0 / 0"}
               </span>
-              <button
-                type="button"
+              <ToolbarButton
                 class="btn-ghost btn-sm"
+                aria-label="次のスライド"
                 onClick={() => bridge?.navigate("next")}
               >
                 次へ →
-              </button>
-              <button
-                type="button"
+              </ToolbarButton>
+              <ToolbarButton
                 class="btn-ghost btn-sm"
+                aria-label="スライド一覧"
                 onClick={() => bridge?.navigate("overview")}
               >
                 一覧
-              </button>
-            </div>
+              </ToolbarButton>
+            </Toolbar>
           </div>
 
           <SlidePreviewFrame
@@ -394,26 +431,36 @@ export function ConversationWorkspacePage() {
           />
 
           <div class="preview-footer">
-            <button
-              type="button"
+            <Button
               class="btn-primary btn-sm"
               disabled={finalizeMut.isPending || deckState().total === 0}
+              data-agent-confirm="現在のスライドを GitHub Issue Artifact として確定保存します"
               onClick={() => {
                 const num = issueNumber();
                 if (num) void finalizeMut.mutate({ issueNumber: num });
               }}
             >
               {finalizeMut.isPending ? "保存中…" : "確定保存 (Issue Artifact)"}
-            </button>
+            </Button>
             <Show when={issueNumber()}>
               {(num) => (
                 <>
-                  <a class="btn-ghost btn-sm" href={`/api/conversations/${num()}/export/html`}>
-                    HTML ダウンロード
-                  </a>
-                  <a class="btn-ghost btn-sm" href={`/api/conversations/${num()}/export/jsx`}>
-                    JSX ダウンロード
-                  </a>
+                  <Button
+                    class="btn-ghost btn-sm"
+                    render={(props) => (
+                      <a {...props} href={`/api/conversations/${num()}/export/html`}>
+                        HTML ダウンロード
+                      </a>
+                    )}
+                  />
+                  <Button
+                    class="btn-ghost btn-sm"
+                    render={(props) => (
+                      <a {...props} href={`/api/conversations/${num()}/export/jsx`}>
+                        JSX ダウンロード
+                      </a>
+                    )}
+                  />
                 </>
               )}
             </Show>

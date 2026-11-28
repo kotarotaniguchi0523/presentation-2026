@@ -1,5 +1,9 @@
 import { getRouteApi } from "@tanstack/solid-router";
 import { useMutation, useQuery } from "@tanstack/solid-query";
+import { Button } from "@ui-sdk/solid/button";
+import { Field, FieldLabel } from "@ui-sdk/solid/field";
+import { Input } from "@ui-sdk/solid/input";
+import { Textarea } from "@ui-sdk/solid/textarea";
 import { Show, createEffect, createSignal } from "solid-js";
 import { PREVIEW_CHANNEL } from "../../protocol";
 import type { SlideDeckComparisonResult } from "../../slides/compare";
@@ -101,14 +105,9 @@ export function ComparePromptsPage() {
             パーサーで構造・枚数・エラー差分を比較します。
           </p>
         </div>
-        <button
-          type="button"
-          class="btn-primary"
-          disabled={compareMut.isPending}
-          onClick={runCompare}
-        >
+        <Button class="btn-primary" disabled={compareMut.isPending} onClick={runCompare}>
           {compareMut.isPending ? "比較分析中…" : "構造を比較 & プレビュー更新"}
-        </button>
+        </Button>
       </div>
 
       <Show when={analysis()}>
@@ -140,22 +139,14 @@ export function ComparePromptsPage() {
       <div class="compare-grid">
         <div class="compare-col">
           <h3>案 A</h3>
-          <label>
-            プロンプト A
-            <input
-              type="text"
-              value={leftPrompt()}
-              onInput={(e) => setLeftPrompt(e.currentTarget.value)}
-            />
-          </label>
-          <label>
-            JSX A
-            <textarea
-              rows={5}
-              value={leftJsx()}
-              onInput={(e) => setLeftJsx(e.currentTarget.value)}
-            />
-          </label>
+          <Field name="promptA" class="ui-field">
+            <FieldLabel>プロンプト A</FieldLabel>
+            <Input type="text" value={leftPrompt()} onValueChange={setLeftPrompt} />
+          </Field>
+          <Field name="jsxA" class="ui-field">
+            <FieldLabel>JSX A</FieldLabel>
+            <Textarea rows={5} value={leftJsx()} onValueChange={setLeftJsx} />
+          </Field>
           <div class="compare-preview-box">
             <SlidePreviewFrame
               title="Compare Preview A"
@@ -175,22 +166,14 @@ export function ComparePromptsPage() {
 
         <div class="compare-col">
           <h3>案 B</h3>
-          <label>
-            プロンプト B
-            <input
-              type="text"
-              value={rightPrompt()}
-              onInput={(e) => setRightPrompt(e.currentTarget.value)}
-            />
-          </label>
-          <label>
-            JSX B
-            <textarea
-              rows={5}
-              value={rightJsx()}
-              onInput={(e) => setRightJsx(e.currentTarget.value)}
-            />
-          </label>
+          <Field name="promptB" class="ui-field">
+            <FieldLabel>プロンプト B</FieldLabel>
+            <Input type="text" value={rightPrompt()} onValueChange={setRightPrompt} />
+          </Field>
+          <Field name="jsxB" class="ui-field">
+            <FieldLabel>JSX B</FieldLabel>
+            <Textarea rows={5} value={rightJsx()} onValueChange={setRightJsx} />
+          </Field>
           <div class="compare-preview-box">
             <SlidePreviewFrame
               title="Compare Preview B"

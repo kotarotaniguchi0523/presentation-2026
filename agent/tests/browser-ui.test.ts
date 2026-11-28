@@ -272,7 +272,7 @@ describe.skipIf(!fs.existsSync(CHROME_PATH) || !fs.existsSync(DIST_CLIENT))(
           if (msg.type() === "error") consoleErrors.push(msg.text());
         });
 
-        // 1. Home route (/)
+        // 1. Home route (/) + @ui-sdk/solid agent bridge verification
         await page.goto(baseUrl, { waitUntil: "load" });
         await page.waitForSelector(".home-card h1", { timeout: 15000 });
         expect(await page.locator(".home-card h1").textContent()).toContain(
@@ -281,6 +281,43 @@ describe.skipIf(!fs.existsSync(CHROME_PATH) || !fs.existsSync(DIST_CLIENT))(
         expect(
           await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
         ).toBeLessThanOrEqual(0);
+
+        const homeAgentCheck = await page.evaluate(async () => {
+          const w = window as unknown as {
+            agent: {
+              snapshot(): Array<{
+                ref: string;
+                component: string;
+                label?: string;
+                offPage?: boolean;
+              }>;
+              act(input: {
+                steps: Array<{ ref: string; action: string; args?: unknown[] }>;
+              }): Promise<{ ok: boolean; error?: { message: string } }>;
+            };
+          };
+          const entries = w.agent.snapshot().filter((e) => !e.offPage && e.component !== "more");
+          const unnamed = entries.filter((e) => !e.label).map((e) => `${e.component}:${e.ref}`);
+          const labels = entries.map((e) => e.label);
+
+          const fillRes = await w.agent.act({
+            steps: [
+              { ref: "タイトル（任意）", action: "setValue", args: ["UI SDK Agent Deck"] },
+              { ref: "初期プロンプト", action: "setValue", args: ["Solid 2.0 と ui-sdk で作る"] },
+            ],
+          });
+          const confirmBlocked = await w.agent.act({
+            steps: [{ ref: "スライド制作を開始", action: "press" }],
+          });
+          return { unnamed, labels, fillOk: fillRes.ok, confirmBlockedOk: confirmBlocked.ok };
+        });
+        expect(homeAgentCheck.unnamed).toEqual([]);
+        expect(homeAgentCheck.labels).toContain("タイトル（任意）");
+        expect(homeAgentCheck.labels).toContain("初期プロンプト");
+        expect(homeAgentCheck.labels).toContain("スライド制作を開始");
+        expect(homeAgentCheck.fillOk).toBe(true);
+        expect(homeAgentCheck.confirmBlockedOk).toBe(false);
+        expect(await page.getByLabel("タイトル（任意）").inputValue()).toBe("UI SDK Agent Deck");
 
         // 2. Navigate to /conversations/1 via TanStack Router link
         await page.getByRole("link", { name: /#1 Live Streaming Deck/ }).click();
@@ -300,8 +337,8 @@ describe.skipIf(!fs.existsSync(CHROME_PATH) || !fs.existsSync(DIST_CLIENT))(
           { timeout: 15000 },
         );
 
-        // Navigate slide via MessageChannel
-        await page.getByRole("button", { name: "次へ →" }).click();
+        // Navigate slide via MessageChannel using @ui-sdk/solid ToolbarButton
+        await page.getByRole("button", { name: "次のスライド" }).click();
         await iframe!.waitForFunction(
           () => document.querySelector("h2")?.textContent?.includes("Slide Two"),
           { timeout: 15000 },
@@ -315,15 +352,31 @@ describe.skipIf(!fs.existsSync(CHROME_PATH) || !fs.existsSync(DIST_CLIENT))(
           "2枚目に比較表を追加して",
         );
 
-        // 3. Navigate to /compare and verify side-by-side prompt comparison & dual iframes
+        // 3. Navigate to /compare and verify agent.act + side-by-side prompt comparison & dual iframes
         await page.getByRole("link", { name: "プロンプト比較" }).click();
         await page.waitForURL("**/compare**", { timeout: 15000 });
-        await page.getByRole("button", { name: /構造を比較/ }).click();
+        const compareAgentOk = await page.evaluate(async () => {
+          const w = window as unknown as {
+            agent: {
+              act(input: {
+                steps: Array<{ ref: string; action: string; args?: unknown[] }>;
+              }): Promise<{ ok: boolean }>;
+            };
+          };
+          const res = await w.agent.act({
+            steps: [
+              { ref: "プロンプト A", action: "setValue", args: ["エージェントから更新した案A"] },
+              { ref: "構造を比較 & プレビュー更新", action: "press" },
+            ],
+          });
+          return res.ok;
+        });
+        expect(compareAgentOk).toBe(true);
         await page.waitForSelector(".compare-summary", { timeout: 15000 });
         expect(await page.locator(".compare-summary").textContent()).toContain("+1");
         expect(await page.locator("iframe.preview-iframe").count()).toBe(2);
 
-        // 4. Mobile check (390x844) on /conversations/1
+        // 4. Mobile check (390x844) on /conversations/1 using @ui-sdk/solid Tabs
         await page.goto(`${baseUrl}/conversations/1?tab=chat&slide=0`, { waitUntil: "load" });
         await page.setViewportSize({ width: 390, height: 844 });
         await page.waitForSelector(".mobile-tabs", { timeout: 15000 });
@@ -332,7 +385,7 @@ describe.skipIf(!fs.existsSync(CHROME_PATH) || !fs.existsSync(DIST_CLIENT))(
         ).toBeLessThanOrEqual(0);
         await page
           .locator(".mobile-tabs")
-          .getByRole("button", { name: /プレビュー/ })
+          .getByRole("tab", { name: /プレビュー/ })
           .click();
         await page.waitForURL("**tab=preview**", { timeout: 15000 });
         expect(await page.locator("iframe.preview-iframe").isVisible()).toBe(true);

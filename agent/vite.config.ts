@@ -31,6 +31,9 @@ export default defineConfig(({ mode }) => ({
   plugins: lazyPlugins(() =>
     mode === "test" || process.env.VITEST ? [] : [solidPlugin(), cloudflare()],
   ),
+  optimizeDeps: {
+    exclude: ["@ui-sdk/core"],
+  },
   worker: {
     format: "es",
   },

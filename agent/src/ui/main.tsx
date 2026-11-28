@@ -1,6 +1,7 @@
-import { render } from "@solidjs/web";
+import "./agent-bridge";
 import { QueryClientProvider } from "@tanstack/solid-query";
 import { RouterProvider } from "@tanstack/solid-router";
+import { render } from "@solidjs/web";
 import { createAppQueryClient, createBrowserOrpcUtils } from "./orpc-client";
 import { createAppRouter } from "./router";
 import "./styles.css";
