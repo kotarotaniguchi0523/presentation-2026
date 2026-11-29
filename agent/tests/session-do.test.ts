@@ -78,6 +78,7 @@ describe("Phase 1: SQLite-backed Durable Object coordinator", () => {
       targetRepos: ["owner/app-a", "owner/app-b"],
     });
 
+    expect(coord.reserveDispatch("msg-init").ok).toBe(true);
     const dispatch = coord.registerDispatchedRun({
       runRef: { repositoryId: "repo-123", runId: 1001, attempt: 1 },
       initialPromptMessageId: "msg-init",
@@ -86,12 +87,7 @@ describe("Phase 1: SQLite-backed Durable Object coordinator", () => {
     expect(dispatch.ok).toBe(true);
 
     // Prevent concurrent double dispatch (Spec §4.2 & §16)
-    const dupDispatch = coord.registerDispatchedRun({
-      runRef: { repositoryId: "repo-123", runId: 1002, attempt: 1 },
-      initialPromptMessageId: "msg-init-2",
-      initialPromptText: "Second concurrent run",
-    });
-    expect(dupDispatch.ok).toBe(false);
+    expect(coord.reserveDispatch("msg-init-2")).toEqual({ ok: false, error: "run_already_active" });
 
     // Connect browser
     const browserWs = new MockSocket();
@@ -216,6 +212,7 @@ describe("Phase 1: SQLite-backed Durable Object coordinator", () => {
       targetRepos: [],
     });
 
+    coord.reserveDispatch("init-7");
     coord.registerDispatchedRun({
       runRef: { repositoryId: "repo-123", runId: 2001, attempt: 1 },
       initialPromptMessageId: "init-7",
@@ -393,7 +390,7 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
       initialPromptMessageId: "m-other",
       initialPromptText: "x",
     });
-    expect(intruder).toEqual({ ok: false, error: "run_already_active" });
+    expect(intruder).toEqual({ ok: false, error: "dispatch_withdrawn" });
 
     const owner = coord.registerDispatchedRun({
       runRef: RUN,
@@ -535,7 +532,7 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
         initialPromptMessageId: "m-1",
         initialPromptText: "x",
       }),
-    ).toEqual({ ok: false, error: "dispatch_cancelled" });
+    ).toEqual({ ok: false, error: "dispatch_withdrawn" });
     expect(coord.getState()).toMatchObject({ status: "cancelled", activeRun: null });
     expect(coord.reserveDispatch("m-2")).toEqual({ ok: true });
   });
@@ -958,7 +955,7 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
         initialPromptMessageId: "m-a",
         initialPromptText: "x",
       }),
-    ).toEqual({ ok: false, error: "dispatch_cancelled" });
+    ).toEqual({ ok: false, error: "dispatch_withdrawn" });
     expect(coord.getState()).toMatchObject({ status: "dispatching", activeRun: null });
     coord.releaseDispatch("m-b"); // B's dispatch failed
     expect(
@@ -967,7 +964,7 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
         initialPromptMessageId: "m-a",
         initialPromptText: "x",
       }),
-    ).toEqual({ ok: false, error: "dispatch_cancelled" });
+    ).toEqual({ ok: false, error: "dispatch_withdrawn" });
     expect(coord.getState()).toMatchObject({ status: "cancelled", activeRun: null });
   });
 
@@ -984,6 +981,28 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
       initialPromptText: "x",
     });
     expect(attached.ok).toBe(true);
+  });
+
+  it("refuses a slow dispatch whose expired claim a newer dispatch took over", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-11-29T00:00:00Z"));
+      const coord = setup();
+      expect(coord.reserveDispatch("m-1").ok).toBe(true);
+      vi.setSystemTime(new Date("2026-11-29T00:01:30Z"));
+      expect(coord.reserveDispatch("m-2").ok).toBe(true); // m-1's claim expired; m-2 takes over
+      coord.markRunCancelled();
+      expect(
+        coord.registerDispatchedRun({
+          runRef: RUN,
+          initialPromptMessageId: "m-1",
+          initialPromptText: "x",
+        }),
+      ).toEqual({ ok: false, error: "dispatch_withdrawn" });
+      expect(coord.getState()).toMatchObject({ status: "cancelled", activeRun: null });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reports which run a cancel stopped", () => {
@@ -1010,7 +1029,7 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
           initialPromptMessageId: "m-slow",
           initialPromptText: "x",
         }),
-      ).toEqual({ ok: false, error: "dispatch_cancelled" });
+      ).toEqual({ ok: false, error: "dispatch_withdrawn" });
 
       // A new dispatch is still possible afterwards
       expect(coord.reserveDispatch("m-2").ok).toBe(true);

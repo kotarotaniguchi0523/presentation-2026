@@ -207,9 +207,9 @@ export class ConversationCoordinator {
   }
 
   /**
-   * Whether a run occupies the conversation. The status alone says so: a reservation sets
-   * "dispatching" (undone by currentState() once it expires, or by a cancel), and an
-   * attached run stays "dispatching", "running" or "finalizing" until it ends.
+   * Whether a run occupies the conversation, so a new dispatch must wait. The status alone says
+   * so: a reservation sets "dispatching" (undone by currentState() once it expires, or by a
+   * cancel), and an attached run stays "dispatching", "running" or "finalizing" until it ends.
    */
   private isOccupied(state: SessionState): boolean {
     return isRunStreaming(state.status) || state.status === "finalizing";
@@ -263,7 +263,11 @@ export class ConversationCoordinator {
     this.saveAndBroadcast({ ...state, status: reservation.previousStatus });
   }
 
-  /** Attach the dispatched run; consumes the reservation made under the same message id. */
+  /**
+   * Attach the dispatched run. Only the dispatch holding the claim may: one that was released,
+   * cancelled or replaced by a newer dispatch (after its claim expired) is refused, and the
+   * Worker stops its workflow.
+   */
   registerDispatchedRun(params: {
     runRef: RunRef;
     initialPromptMessageId: string;
@@ -271,14 +275,8 @@ export class ConversationCoordinator {
   }): Result<{ state: SessionState }> {
     const state = this.currentState();
     if (!state) return { ok: false, error: "not_initialized" };
-    const reservation = this.store.getDispatchReservation();
-    const ownsReservation = reservation?.messageId === params.initialPromptMessageId;
-    // Recorded for good, so a later reserve cannot make the cancelled run attachable again.
-    if (this.store.hasIdempotencyKey(`dispatch-cancelled:${params.initialPromptMessageId}`)) {
-      return { ok: false, error: "dispatch_cancelled" };
-    }
-    if (!ownsReservation && this.isOccupied(state)) {
-      return { ok: false, error: "run_already_active" };
+    if (this.store.getDispatchReservation()?.messageId !== params.initialPromptMessageId) {
+      return { ok: false, error: "dispatch_withdrawn" };
     }
     this.store.clearDispatchReservation();
 
@@ -409,12 +407,8 @@ export class ConversationCoordinator {
         // ignore
       }
     }
-    // A dispatch still in flight must not attach its run after this (see registerDispatchedRun).
-    const reservation = this.store.getDispatchReservation();
-    if (reservation) {
-      this.store.recordIdempotencyKey(`dispatch-cancelled:${reservation.messageId}`);
-      this.store.clearDispatchReservation();
-    }
+    // A dispatch still in flight loses its claim, so it cannot attach (see registerDispatchedRun).
+    this.store.clearDispatchReservation();
     const updated = this.saveAndBroadcast({
       ...this.store.getState()!,
       status: "cancelled",

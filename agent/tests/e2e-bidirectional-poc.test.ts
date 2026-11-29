@@ -114,6 +114,7 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
       // --- RUN 1: Initial generation + live mid-run follow-up input ---
       const dummyGhToken = ["ghp", "1234567890abcdefghijklmno"].join("_");
       const dummyAnthropicKey = ["sk", "ant", "secretvalue1234567890"].join("-");
+      coord.reserveDispatch("init-1");
       coord.registerDispatchedRun({
         runRef: { repositoryId: "repo-e2e", runId: 501, attempt: 1 },
         initialPromptMessageId: "init-1",
@@ -209,6 +210,7 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
       expect(coord.getSnapshot()!.state.lastCheckpointRun?.runId).toBe(501);
 
       // --- RUN 2: Resume exact native session in a new run ---
+      coord.reserveDispatch("init-2");
       coord.registerDispatchedRun({
         runRef: { repositoryId: "repo-e2e", runId: 502, attempt: 1 },
         initialPromptMessageId: "init-2",
@@ -280,6 +282,7 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
         title: "Interrupt PoC",
         targetRepos: [],
       });
+      coord.reserveDispatch("init-int");
       coord.registerDispatchedRun({
         runRef: { repositoryId: "repo-int", runId: 601, attempt: 1 },
         initialPromptMessageId: "init-int",

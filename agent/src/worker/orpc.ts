@@ -308,9 +308,10 @@ export const appRouter = {
       const { state: cancelled, cancelledRun } = orThrowNotFound(
         await stub.markRunCancelled(state.activeRun?.runId),
       );
-      // A dispatch that attached after we read the state was cancelled in the DO; stop it on GitHub.
+      // A dispatch that attached after we read the state was cancelled in the DO; stop it on
+      // GitHub too. Best effort, like stopOrphan: the cancel the user asked for already applies.
       if (cancelledRun && cancelledRun.runId !== state.activeRun?.runId) {
-        await gh.cancelWorkflowRun(cancelledRun.runId);
+        await gh.cancelWorkflowRun(cancelledRun.runId).catch(() => undefined);
       }
       return { state: cancelled };
     }),

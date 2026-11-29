@@ -315,7 +315,7 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     });
     await expect(
       harness.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" }),
-    ).rejects.toMatchObject({ status: 409, data: { error: "dispatch_cancelled" } });
+    ).rejects.toMatchObject({ status: 409, data: { error: "dispatch_withdrawn" } });
     expect(harness.calls.cancelled).toEqual([4242]);
     expect((await harness.client.conversations.reconcile({ issueNumber: 12 })).state).toMatchObject(
       {
@@ -392,6 +392,36 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     const res = await h.client.conversations.cancel({ issueNumber: 12 });
     expect(res.state).toMatchObject({ status: "cancelled", activeRun: null });
     expect(h.calls.cancelled).toEqual([9001]);
+  });
+
+  it("reports the cancel even when stopping the late-attached workflow on GitHub fails", async () => {
+    const h = await createWorkerHarness({
+      github: {
+        async cancelWorkflowRun() {
+          throw new Error("GitHub 503");
+        },
+      },
+    });
+    const coord = h.conversation(12);
+    coord.init({
+      repositoryId: "999888",
+      issueNumber: 12,
+      issueUrl: null,
+      title: "T",
+      targetRepos: [],
+    });
+    expect(coord.reserveDispatch("m-1").ok).toBe(true);
+    const markRunCancelled = coord.markRunCancelled.bind(coord);
+    coord.markRunCancelled = (runId) => {
+      coord.registerDispatchedRun({
+        runRef: { repositoryId: "999888", runId: 9001, attempt: 1 },
+        initialPromptMessageId: "m-1",
+        initialPromptText: "p",
+      });
+      return markRunCancelled(runId);
+    };
+    const res = await h.client.conversations.cancel({ issueNumber: 12 });
+    expect(res.state).toMatchObject({ status: "cancelled", activeRun: null });
   });
 
   it("cancels the GitHub run and marks the conversation cancelled", async () => {
