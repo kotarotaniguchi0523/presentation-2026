@@ -63,6 +63,7 @@ export function ConversationWorkspacePage() {
     finalized: false,
     errorCount: 0,
     errors: [],
+    layoutIssues: [],
   });
   const [draft, setDraft] = createSignal("");
   const [voiceState, setVoiceState] = createSignal<VoiceInputState>({
@@ -171,31 +172,45 @@ export function ConversationWorkspacePage() {
     void voice.stop();
   });
 
-  const handleSend = (ev?: SubmitEvent) => {
-    ev?.preventDefault();
-    const text = draft().trim();
-    const num = issueNumber();
-    if (!text || !num) return;
-
-    const viewContext = {
+  const buildViewContext = () => {
+    const issues = deckState().layoutIssues;
+    return {
       slideIndex: deckState().index,
       slideCount: deckState().total,
-      step: deckState().step,
+      layoutIssues: issues.length > 0 ? issues : undefined,
     };
+  };
+
+  const sendPromptText = (text: string) => {
+    const num = issueNumber();
+    const cleaned = text.trim();
+    if (!cleaned || !num) return;
+
+    const viewContext = buildViewContext();
 
     if (isRunning()) {
-      const id = live.sendInput(text, viewContext);
+      const id = live.sendInput(cleaned, viewContext);
       if (id) setDraft("");
       return;
     }
 
     const messageId =
       typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `msg-${Date.now()}`;
+    const issues = deckState().layoutIssues;
+    const promptWithLayout =
+      issues.length > 0
+        ? `[Browser layout measurement]\n${issues.map((i) => `- Slide ${i.slideIndex + 1} (${i.kind}): ${i.message}`).join("\n")}\n\n${cleaned}`
+        : cleaned;
     void continueMut.mutate({
       issueNumber: num,
-      prompt: text,
+      prompt: promptWithLayout,
       messageId,
     });
+  };
+
+  const handleSend = (ev?: SubmitEvent) => {
+    ev?.preventDefault();
+    sendPromptText(draft());
   };
 
   const setMobileTab = (tab: "chat" | "preview") => {
@@ -392,10 +407,33 @@ export function ConversationWorkspacePage() {
           <div class="pane-header">
             <div>
               <h2>スライドプレビュー</h2>
-              <span class="badge">
-                {deckState().finalized ? "確定済み" : "生成中 / 未確定"} · rev.
-                {deckState().revision}
-              </span>
+              <div class="status-row">
+                <span class="badge">
+                  {deckState().finalized ? "確定済み" : "生成中 / 未確定"} · rev.
+                  {deckState().revision}
+                </span>
+                <Show when={deckState().layoutIssues.length > 0}>
+                  <span
+                    class="badge badge-dispatching"
+                    title={deckState()
+                      .layoutIssues.map((i) => `${i.kind}: ${i.message}`)
+                      .join("\n")}
+                  >
+                    レイアウト警告 {deckState().layoutIssues.length} 件
+                  </span>
+                  <Button
+                    class="btn-warn btn-sm"
+                    data-agent-confirm="実ブラウザで検出したレイアウト崩れを Claude Code へ修正依頼します"
+                    onClick={() =>
+                      sendPromptText(
+                        "検出されたレイアウト警告（はみ出し・文字サイズ・コントラスト・画像エラー）を解消するようスライドを調整してください。",
+                      )
+                    }
+                  >
+                    レイアウト修正を依頼
+                  </Button>
+                </Show>
+              </div>
             </div>
             <Toolbar class="preview-controls" aria-label="スライド操作">
               <ToolbarButton

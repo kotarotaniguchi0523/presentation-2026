@@ -1,6 +1,11 @@
 import { createEffect, createSignal, onCleanup } from "solid-js";
 import * as v from "valibot";
-import { PREVIEW_CHANNEL, PreviewFrameMessageSchema, type PreviewHostMessage } from "../protocol";
+import {
+  PREVIEW_CHANNEL,
+  PreviewFrameMessageSchema,
+  type PreviewHostMessage,
+  type SlideLayoutIssue,
+} from "../protocol";
 
 export interface DeckStateInfo {
   revision: number;
@@ -11,6 +16,7 @@ export interface DeckStateInfo {
   finalized: boolean;
   errorCount: number;
   errors: string[];
+  layoutIssues: SlideLayoutIssue[];
 }
 
 export interface PreviewBridgeHandle {
@@ -84,6 +90,7 @@ export function SlidePreviewFrame(props: SlidePreviewFrameProps) {
           finalized: parsed.output.finalized,
           errorCount: parsed.output.errorCount,
           errors: parsed.output.errors,
+          layoutIssues: parsed.output.layoutIssues ?? [],
         });
       }
     };

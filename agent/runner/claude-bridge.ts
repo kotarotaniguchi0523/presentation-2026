@@ -84,13 +84,19 @@ function writeSessionId(sessionDir: string, sessionId: string): void {
   fs.renameSync(tmp, file);
 }
 
-function formatPromptWithContext(text: string, viewContext?: ViewContext): string {
+export function formatPromptWithContext(text: string, viewContext?: ViewContext): string {
   if (!viewContext) return text;
   const ctxLines = [
     `[Viewer context: slide ${viewContext.slideIndex + 1} of ${Math.max(1, viewContext.slideCount)}]`,
   ];
   if (viewContext.selectedNote) {
     ctxLines.push(`[Selected focus: ${viewContext.selectedNote}]`);
+  }
+  if (viewContext.layoutIssues && viewContext.layoutIssues.length > 0) {
+    ctxLines.push("[Browser layout measurement (fix these visual issues):]");
+    for (const issue of viewContext.layoutIssues) {
+      ctxLines.push(`- Slide ${issue.slideIndex + 1} (${issue.kind}): ${issue.message}`);
+    }
   }
   return `${ctxLines.join("\n")}\n\n${text}`;
 }

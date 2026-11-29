@@ -144,3 +144,45 @@ describe("Phase C TDD: TanStack Router Valibot search schemas & Moonshine voice 
     expect(lifecycle).toEqual(["stopped", "closed"]);
   });
 });
+
+import { formatPromptWithContext } from "../runner/claude-bridge";
+import { contrastRatio, parseRgbColor } from "../src/slides/measure-slide";
+
+describe("Browser-side suraido.js layout measurement & Claude Code feedback", () => {
+  it("computes WCAG contrast ratios accurately for light and dark pairs", () => {
+    const black = parseRgbColor("rgb(0, 0, 0)");
+    const white = parseRgbColor("rgb(255, 255, 255)");
+    const lightGray = parseRgbColor("rgb(200, 200, 200)");
+    expect(black).not.toBeNull();
+    expect(white).not.toBeNull();
+    expect(lightGray).not.toBeNull();
+
+    expect(contrastRatio(black!, white!)).toBeCloseTo(21, 1);
+    expect(contrastRatio(lightGray!, white!)).toBeLessThan(4.5);
+  });
+
+  it("formats browser-measured layoutIssues into the Claude Code follow-up prompt without Playwright", () => {
+    const prompt = formatPromptWithContext("はみ出しを直して", {
+      slideIndex: 1,
+      slideCount: 3,
+      layoutIssues: [
+        {
+          slideIndex: 1,
+          kind: "clip_bottom",
+          message: "Slide content overflows bottom by 120px (1920x1080 canvas)",
+        },
+        {
+          slideIndex: 1,
+          kind: "small_text",
+          message: '<p> font-size 22px < 30px ("細かすぎる注釈")',
+        },
+      ],
+    });
+
+    expect(prompt).toContain("[Viewer context: slide 2 of 3]");
+    expect(prompt).toContain("[Browser layout measurement (fix these visual issues):]");
+    expect(prompt).toContain("Slide 2 (clip_bottom): Slide content overflows bottom by 120px");
+    expect(prompt).toContain("Slide 2 (small_text):");
+    expect(prompt).toContain("はみ出しを直して");
+  });
+});

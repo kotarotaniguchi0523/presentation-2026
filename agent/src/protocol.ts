@@ -67,10 +67,18 @@ const SessionStateSchema = v.object({
 });
 export type SessionState = v.InferOutput<typeof SessionStateSchema>;
 
-const ViewContextSchema = v.object({
+const SlideLayoutIssueSchema = v.object({
+  slideIndex: NonNegIntSchema,
+  kind: v.picklist(["clip_bottom", "clip_right", "small_text", "low_contrast", "broken_image"]),
+  message: v.pipe(v.string(), v.maxLength(300)),
+});
+export type SlideLayoutIssue = v.InferOutput<typeof SlideLayoutIssueSchema>;
+
+export const ViewContextSchema = v.object({
   slideIndex: NonNegIntSchema,
   slideCount: NonNegIntSchema,
   selectedNote: v.optional(v.pipe(v.string(), v.maxLength(512))),
+  layoutIssues: v.optional(v.pipe(v.array(SlideLayoutIssueSchema), v.maxLength(12))),
 });
 export type ViewContext = v.InferOutput<typeof ViewContextSchema>;
 
@@ -302,6 +310,7 @@ export const PreviewFrameMessageSchema = v.variant("type", [
     finalized: v.boolean(),
     errorCount: NonNegIntSchema,
     errors: v.pipe(v.array(v.pipe(v.string(), v.maxLength(512))), v.maxLength(20)),
+    layoutIssues: v.optional(v.pipe(v.array(SlideLayoutIssueSchema), v.maxLength(12))),
   }),
 ]);
 export type PreviewFrameMessage = v.InferOutput<typeof PreviewFrameMessageSchema>;

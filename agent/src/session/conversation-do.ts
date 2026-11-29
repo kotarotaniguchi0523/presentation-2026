@@ -5,6 +5,7 @@ import {
   PersistenceStateSchema,
   RunRefSchema,
   RunnerToDoMessageSchema,
+  ViewContextSchema,
   byteLengthUtf8,
   type DoToBrowserMessage,
   type DoToRunnerMessage,
@@ -39,7 +40,6 @@ export interface DurableObjectStateLike {
 }
 
 const PositiveIntSchema = v.pipe(v.number(), v.integer(), v.minValue(1));
-const NonNegIntSchema = v.pipe(v.number(), v.integer(), v.minValue(0));
 const NonEmptyIdSchema = v.pipe(v.string(), v.minLength(1), v.maxLength(128));
 
 const InitRequestSchema = v.object({
@@ -57,13 +57,7 @@ const DispatchStartSchema = v.object({
   runRef: RunRefSchema,
   initialPromptMessageId: NonEmptyIdSchema,
   initialPromptText: v.pipe(v.string(), v.minLength(1)),
-  viewContext: v.optional(
-    v.object({
-      slideIndex: NonNegIntSchema,
-      slideCount: NonNegIntSchema,
-      selectedNote: v.optional(v.pipe(v.string(), v.maxLength(512))),
-    }),
-  ),
+  viewContext: v.optional(ViewContextSchema),
 });
 
 const PersistenceConfirmSchema = v.object({

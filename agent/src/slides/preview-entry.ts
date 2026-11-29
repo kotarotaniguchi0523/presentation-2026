@@ -4,6 +4,7 @@ import "./preview.css";
 import * as v from "valibot";
 import { PREVIEW_CHANNEL, PreviewHostMessageSchema, type PreviewFrameMessage } from "../protocol";
 import { mountStreamingDeck, type LiveDeckState } from "./live-deck";
+import { measureCurrentSlide } from "./measure-slide";
 
 const root = document.getElementById("root");
 if (!root) {
@@ -23,20 +24,36 @@ function postToHost(message: PreviewFrameMessage): void {
 }
 
 let currentRevision = 0;
+let measureRafId: number | null = null;
+
+function emitDeckState(
+  state: LiveDeckState,
+  layoutIssues = measureCurrentSlide(root!, state.index),
+) {
+  postToHost({
+    channel: PREVIEW_CHANNEL,
+    type: "deck.state",
+    revision: state.revision,
+    index: state.index,
+    step: state.step,
+    steps: state.steps,
+    total: state.total,
+    finalized: state.finalized,
+    errorCount: state.errorCount,
+    errors: state.errors,
+    layoutIssues,
+  });
+}
 
 const controller = mountStreamingDeck(root, {
   onStateChange(state: LiveDeckState) {
-    postToHost({
-      channel: PREVIEW_CHANNEL,
-      type: "deck.state",
-      revision: state.revision,
-      index: state.index,
-      step: state.step,
-      steps: state.steps,
-      total: state.total,
-      finalized: state.finalized,
-      errorCount: state.errorCount,
-      errors: state.errors,
+    emitDeckState(state);
+    if (measureRafId !== null) {
+      cancelAnimationFrame(measureRafId);
+    }
+    measureRafId = requestAnimationFrame(() => {
+      measureRafId = null;
+      emitDeckState(state);
     });
   },
 });
