@@ -1,8 +1,4 @@
 {
-  "1390x61z3s9": {
-    "reason": "equivalent: a binary frame stringifies to non-JSON and is dropped by the parse step either way",
-    "where": "src/ui/useConversationSocket.ts:223:15 typeof ev.data === \"string\" -> true"
-  },
   "167ouavwufg": {
     "reason": "equivalent: after a JSON parse failure json is undefined, which fails the schema check and returns on the next line anyway",
     "where": "src/ui/useConversationSocket.ts:87:13 { return; } -> {}"
@@ -11,6 +7,10 @@
     "reason": "equivalent: init and the following reserveDispatch go to the same DO stub, whose calls are delivered in order, so init lands first either way",
     "where": "src/worker/orpc.ts:257:7 await stub.init({ repositoryId: context.env.GITHUB_CENTRAL_… -> stub.init({ repositoryId: context.env.GITHUB_CENTRAL_REPO_I…"
   },
+  "1ajrchsro9n": {
+    "reason": "equivalent: clearTimeout(null) is a no-op, so clearing without the null check behaves the same",
+    "where": "src/ui/useConversationSocket.ts:240:13 reconnectTimer !== null -> true"
+  },
   "1jwq4v1ahn7": {
     "reason": "equivalent: every other message type returned earlier and unknown types fail the schema, so only error messages reach this check",
     "where": "src/ui/useConversationSocket.ts:182:9 msg.type === \"error\" -> true"
@@ -18,6 +18,10 @@
   "1mse5qtvjgi": {
     "reason": "equivalent: an unmatched /rpc path falls through to the 404 default whether or not the middleware awaits next()",
     "where": "src/worker/app.ts:98:5 await next() -> next()"
+  },
+  "1ol9hded8nr": {
+    "reason": "equivalent: a binary frame stringifies to non-JSON and is dropped by the parse step either way",
+    "where": "src/ui/useConversationSocket.ts:221:15 typeof ev.data === \"string\" -> true"
   },
   "1sja4omp3y5": {
     "reason": "not reachable: a browser socket is only accepted for an initialized conversation and state is never deleted",
@@ -46,10 +50,6 @@
   "23c98gs43n1": {
     "reason": "equivalent: push() already refuses issues past the per-slide cap; the loop break only stops walking elements early",
     "where": "src/slides/measure-slide.ts:172:9 issues.length >= MAX_ISSUES_PER_SLIDE -> issues.length > MAX_ISSUES_PER_SLIDE"
-  },
-  "25uiwu5yzwo": {
-    "reason": "equivalent: clearTimeout(null) is a no-op, so clearing without the null check behaves the same",
-    "where": "src/ui/useConversationSocket.ts:244:13 reconnectTimer !== null -> true"
   },
   "2akr1povuox": {
     "reason": "equivalent: the per-pass background cache only saves getComputedStyle calls; skipping it recomputes the same value",
