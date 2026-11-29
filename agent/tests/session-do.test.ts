@@ -101,18 +101,13 @@ describe("Phase 1: SQLite-backed Durable Object coordinator", () => {
     const { ctx } = createMockDoState();
     const coord = new ConversationCoordinator(ctx, () => now);
 
-    await coord.handleFetch(
-      new Request("https://do.internal/internal/init", {
-        method: "POST",
-        body: JSON.stringify({
-          repositoryId: "repo-123",
-          issueNumber: 42,
-          issueUrl: "https://github.com/owner/central/issues/42",
-          title: "Slide Deck",
-          targetRepos: ["owner/app-a", "owner/app-b"],
-        }),
-      }),
-    );
+    coord.init({
+      repositoryId: "repo-123",
+      issueNumber: 42,
+      issueUrl: "https://github.com/owner/central/issues/42",
+      title: "Slide Deck",
+      targetRepos: ["owner/app-a", "owner/app-b"],
+    });
 
     const dispatch = coord.registerDispatchedRun({
       runRef: { repositoryId: "repo-123", runId: 1001, attempt: 1 },
@@ -212,9 +207,7 @@ describe("Phase 1: SQLite-backed Durable Object coordinator", () => {
 
     // Runner disconnect sets runnerConnection="offline" WITHOUT failing the Run (Spec §5.2)
     coord.handleWebSocketClose(runnerWs);
-    const stateAfterDisconnect = (await (
-      await coord.handleFetch(new Request("https://do.internal/internal/state"))
-    ).json()) as { state: { runnerConnection: string; status: string } };
+    const stateAfterDisconnect = coord.getSnapshot()!;
     expect(stateAfterDisconnect.state.runnerConnection).toBe("offline");
     expect(stateAfterDisconnect.state.status).toBe("running");
 
@@ -246,18 +239,13 @@ describe("Phase 1: SQLite-backed Durable Object coordinator", () => {
     const { ctx } = createMockDoState();
     const coord = new ConversationCoordinator(ctx, () => 1_700_000_000);
 
-    await coord.handleFetch(
-      new Request("https://do.internal/internal/init", {
-        method: "POST",
-        body: JSON.stringify({
-          repositoryId: "repo-123",
-          issueNumber: 7,
-          issueUrl: null,
-          title: "Compaction Test",
-          targetRepos: [],
-        }),
-      }),
-    );
+    coord.init({
+      repositoryId: "repo-123",
+      issueNumber: 7,
+      issueUrl: null,
+      title: "Compaction Test",
+      targetRepos: [],
+    });
 
     coord.registerDispatchedRun({
       runRef: { repositoryId: "repo-123", runId: 2001, attempt: 1 },
@@ -346,7 +334,8 @@ describe("Phase 1: SQLite-backed Durable Object coordinator", () => {
       "<Deck><Slide><Heading>".length + (totalChunks - 2) + "</Heading></Slide></Deck>".length,
     );
 
-    // Runner completion clears activeRun (idle) so user can immediately continue without 409
+    // Runner completion keeps the run active as "finalizing" until GitHub reports the workflow done,
+    // because the durable checkpoint is uploaded after Claude exits.
     coord.handleWebSocketMessage(
       runnerWs,
       JSON.stringify({
@@ -358,11 +347,24 @@ describe("Phase 1: SQLite-backed Durable Object coordinator", () => {
         finalJsx: reconstructed,
       }),
     );
+    const finalizing = coord.getSnapshot()!.state;
+    expect(finalizing.status).toBe("finalizing");
+    expect(finalizing.activeRun?.runId).toBe(2001);
+    expect(finalizing.lastCheckpointRun?.runId).toBe(2001);
+    expect(coord.reserveDispatch("too-early")).toMatchObject({
+      ok: false,
+      error: "run_already_active",
+    });
+
+    const reconciled = coord.reconcileCompletedRun(2001, 1, "success");
+    expect(reconciled.ok && reconciled.state.status).toBe("idle");
+    expect(reconciled.ok && reconciled.state.activeRun).toBeNull();
+    const revision = coord.getSnapshot()!.state.revision;
 
     // Failed artifact save MUST NOT purge temporary buffers (Spec §5.1 & §16)
     const failedSave = coord.confirmPersistence({
-      runId: 2001,
-      attempt: 1,
+      revision,
+      run: null,
       persistence: { sessionSaved: "saved", artifactSaved: "failed" },
     });
     expect(failedSave.ok).toBe(true);
@@ -372,8 +374,8 @@ describe("Phase 1: SQLite-backed Durable Object coordinator", () => {
 
     // Confirmed artifact save purges temporary chunks cleanly
     const okSave = coord.confirmPersistence({
-      runId: 2001,
-      attempt: 1,
+      revision,
+      run: null,
       persistence: {
         sessionSaved: "saved",
         artifactSaved: "saved",
@@ -381,8 +383,6 @@ describe("Phase 1: SQLite-backed Durable Object coordinator", () => {
         artifactUrl: "https://github.com/owner/central/issues/7",
         artifactChecksum: "abc123",
       },
-      checkpointRun: { repositoryId: "repo-123", runId: 2001, attempt: 1 },
-      finalStatus: "idle",
     });
     expect(okSave.ok).toBe(true);
     if (okSave.ok) {
@@ -391,7 +391,13 @@ describe("Phase 1: SQLite-backed Durable Object coordinator", () => {
       expect(okSave.state.status).toBe("idle");
     }
 
-    // Subsequent continuation run dispatches cleanly and rejects stale run completion from run 2001
+    // Reserving locks out a second dispatch (double click) before any workflow is started
+    const reservation = coord.reserveDispatch("init-7-run2");
+    expect(reservation.ok).toBe(true);
+    expect(coord.reserveDispatch("init-7-run2-dup")).toMatchObject({ ok: false });
+    expect(coord.reserveDispatch("init-7-run2")).toMatchObject({ ok: false });
+
+    // Subsequent continuation run attaches cleanly and rejects a save built before it started
     const nextRun = coord.registerDispatchedRun({
       runRef: { repositoryId: "repo-123", runId: 2002, attempt: 1 },
       initialPromptMessageId: "init-7-run2",
@@ -399,11 +405,27 @@ describe("Phase 1: SQLite-backed Durable Object coordinator", () => {
     });
     expect(nextRun.ok).toBe(true);
     const staleConfirm = coord.confirmPersistence({
-      runId: 2001,
-      attempt: 1,
+      revision,
+      run: null,
       persistence: { artifactSaved: "saved" },
-      finalStatus: "idle",
     });
     expect(staleConfirm.ok).toBe(false);
+  });
+
+  it("releases a dispatch reservation when the workflow dispatch fails", () => {
+    const { ctx } = createMockDoState();
+    const coord = new ConversationCoordinator(ctx);
+    coord.init({
+      repositoryId: "repo-1",
+      issueNumber: 3,
+      issueUrl: null,
+      title: "T",
+      targetRepos: [],
+    });
+    const reservation = coord.reserveDispatch("m-1");
+    expect(reservation.ok && reservation.state.status).toBe("dispatching");
+    coord.releaseDispatch("idle");
+    expect(coord.getSnapshot()!.state.status).toBe("idle");
+    expect(coord.reserveDispatch("m-2").ok).toBe(true);
   });
 });

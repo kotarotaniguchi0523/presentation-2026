@@ -115,18 +115,13 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
     const port = typeof addr === "object" && addr ? addr.port : 0;
 
     try {
-      await coord.handleFetch(
-        new Request("https://do.internal/internal/init", {
-          method: "POST",
-          body: JSON.stringify({
-            repositoryId: "repo-e2e",
-            issueNumber: 1,
-            issueUrl: "https://github.com/owner/central/issues/1",
-            title: "E2E PoC",
-            targetRepos: ["owner/repo-a", "owner/repo-b"],
-          }),
-        }),
-      );
+      coord.init({
+        repositoryId: "repo-e2e",
+        issueNumber: 1,
+        issueUrl: "https://github.com/owner/central/issues/1",
+        title: "E2E PoC",
+        targetRepos: ["owner/repo-a", "owner/repo-b"],
+      });
 
       // --- RUN 1: Initial generation + live mid-run follow-up input ---
       const dummyGhToken = ["ghp", "1234567890abcdefghijklmno"].join("_");
@@ -220,19 +215,10 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
       expect(fs.existsSync(sessionJsonPath)).toBe(true);
       const savedSession = JSON.parse(fs.readFileSync(sessionJsonPath, "utf8")) as { id: string };
 
-      coord.confirmPersistence({
-        runId: 501,
-        attempt: 1,
-        persistence: {
-          sessionSaved: "saved",
-          artifactSaved: "saved",
-          artifactId: "art-1",
-          artifactUrl: "https://github.com/owner/central/issues/1",
-          artifactChecksum: "sha-1",
-        },
-        checkpointRun: { repositoryId: "repo-e2e", runId: 501, attempt: 1 },
-        finalStatus: "idle",
-      });
+      // GitHub reports the workflow done once the checkpoint upload finished
+      expect(coord.getSnapshot()!.state.status).toBe("finalizing");
+      coord.reconcileCompletedRun(501, 1, "success");
+      expect(coord.getSnapshot()!.state.lastCheckpointRun?.runId).toBe(501);
 
       // --- RUN 2: Resume exact native session in a new run ---
       coord.registerDispatchedRun({
@@ -299,18 +285,13 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
     const port = typeof addr === "object" && addr ? addr.port : 0;
 
     try {
-      await coord.handleFetch(
-        new Request("https://do.internal/internal/init", {
-          method: "POST",
-          body: JSON.stringify({
-            repositoryId: "repo-int",
-            issueNumber: 2,
-            issueUrl: null,
-            title: "Interrupt PoC",
-            targetRepos: [],
-          }),
-        }),
-      );
+      coord.init({
+        repositoryId: "repo-int",
+        issueNumber: 2,
+        issueUrl: null,
+        title: "Interrupt PoC",
+        targetRepos: [],
+      });
       coord.registerDispatchedRun({
         runRef: { repositoryId: "repo-int", runId: 601, attempt: 1 },
         initialPromptMessageId: "init-int",

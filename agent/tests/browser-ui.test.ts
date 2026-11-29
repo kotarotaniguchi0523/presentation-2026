@@ -54,28 +54,23 @@ function startFullStackTestServer() {
   const mockEnv: WorkerEnv = {
     CONVERSATION_SESSION: {
       idFromName: (name: string) => ({ toString: () => name }) as DurableObjectId,
-      get: () =>
-        ({
-          fetch: async () =>
-            new Response(
-              JSON.stringify({
-                state: mockState,
-                jsx: "",
-                jsxFinalized: false,
-                chatMessages: [
-                  {
-                    id: "u1",
-                    role: "user",
-                    text: "Create a 2-slide architecture deck",
-                    ackStage: "model_accepted",
-                    createdAt: "2026-11-28T00:00:00Z",
-                  },
-                ],
-              }),
-              { status: 200, headers: { "Content-Type": "application/json" } },
-            ),
-        }) as unknown as DurableObjectStub,
-    } as unknown as DurableObjectNamespace,
+      get: () => ({
+        getSnapshot: async () => ({
+          state: mockState,
+          jsx: "",
+          jsxFinalized: false,
+          chatMessages: [
+            {
+              id: "u1",
+              role: "user",
+              text: "Create a 2-slide architecture deck",
+              ackStage: "model_accepted",
+              createdAt: "2026-11-28T00:00:00Z",
+            },
+          ],
+        }),
+      }),
+    } as unknown as WorkerEnv["CONVERSATION_SESSION"],
     AI: {
       async run() {
         return {

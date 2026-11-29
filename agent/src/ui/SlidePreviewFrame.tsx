@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup } from "solid-js";
+import { createSignal, onCleanup } from "solid-js";
 import * as v from "valibot";
 import {
   PREVIEW_CHANNEL,
@@ -30,28 +30,26 @@ interface SlidePreviewFrameProps {
   onDeckStateChange?: (state: DeckStateInfo) => void;
 }
 
+/**
+ * Sandboxed suraido.js preview. `onReady` fires once per frame load, after the MessageChannel
+ * is up, with a bridge whose messages go straight through; replay whatever the frame should show.
+ */
 export function SlidePreviewFrame(props: SlidePreviewFrameProps) {
   let iframeEl: HTMLIFrameElement | undefined;
   let port: MessagePort | null = null;
-  let ready = false;
-  const pending: PreviewHostMessage[] = [];
   const [frameReady, setFrameReady] = createSignal(false);
 
-  const flushPending = () => {
-    if (!ready || !port) return;
-    while (pending.length > 0) {
-      const next = pending.shift();
-      if (next) port.postMessage(next);
-    }
+  const closePort = () => {
+    if (!port) return;
+    port.onmessage = null;
+    port.close();
+    port = null;
   };
+  onCleanup(closePort);
 
   const bridge: PreviewBridgeHandle = {
     post(msg) {
-      if (ready && port) {
-        port.postMessage(msg);
-      } else {
-        pending.push(msg);
-      }
+      port?.postMessage(msg);
     },
     navigate(action, index) {
       bridge.post({ channel: PREVIEW_CHANNEL, type: "navigate", action, index });
@@ -61,57 +59,27 @@ export function SlidePreviewFrame(props: SlidePreviewFrameProps) {
   const establishChannel = () => {
     const win = iframeEl?.contentWindow;
     if (!win) return;
-
-    if (port) {
-      port.onmessage = null;
-      port.close();
-      port = null;
-    }
-    ready = false;
+    closePort();
     setFrameReady(false);
 
     const channel = new MessageChannel();
-    port = channel.port1;
-    port.onmessage = (event: MessageEvent) => {
+    const ownPort = channel.port1;
+    port = ownPort;
+    ownPort.onmessage = (event: MessageEvent) => {
       const parsed = v.safeParse(PreviewFrameMessageSchema, event.data);
       if (!parsed.success) return;
-      if (parsed.output.type === "ready") {
-        ready = true;
+      const msg = parsed.output;
+      if (msg.type === "ready") {
         setFrameReady(true);
-        flushPending();
         props.onReady?.(bridge);
       } else {
-        props.onDeckStateChange?.({
-          revision: parsed.output.revision,
-          index: parsed.output.index,
-          step: parsed.output.step,
-          steps: parsed.output.steps,
-          total: parsed.output.total,
-          finalized: parsed.output.finalized,
-          errorCount: parsed.output.errorCount,
-          errors: parsed.output.errors,
-          layoutIssues: parsed.output.layoutIssues ?? [],
-        });
+        const { channel: _channel, type: _type, layoutIssues, ...rest } = msg;
+        props.onDeckStateChange?.({ ...rest, layoutIssues: layoutIssues ?? [] });
       }
     };
-    port.start();
-
+    ownPort.start();
     win.postMessage({ channel: PREVIEW_CHANNEL, type: "port.init" }, "*", [channel.port2]);
   };
-
-  createEffect(
-    () => iframeEl,
-    () => {
-      props.onReady?.(bridge);
-      onCleanup(() => {
-        if (port) {
-          port.onmessage = null;
-          port.close();
-          port = null;
-        }
-      });
-    },
-  );
 
   return (
     <div class="preview-frame-wrap">

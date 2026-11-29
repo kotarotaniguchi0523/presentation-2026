@@ -1,16 +1,14 @@
-import { DatabaseSync } from "node:sqlite";
 import { createORPCClient, ORPCError } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import type { RouterClient } from "@orpc/server";
 import { describe, expect, it } from "vite-plus/test";
-import { ConversationCoordinator } from "../src/session/conversation-do";
-import type { SqlStorageLike } from "../src/session/storage";
 import { compareSlideDecks } from "../src/slides/compare";
 import { JwksCache } from "../src/worker/auth";
 import type { GitHubClient } from "../src/worker/github";
-import { createWorkerApp, type WorkerEnv } from "../src/worker/index";
+import { createWorkerApp, type WorkerEnv } from "../src/worker/app";
 import type { AppRouter } from "../src/worker/orpc";
 import { suggestNextPrompts } from "../src/worker/suggestions";
+import { createFakeDoNamespace } from "./helpers/fake-do";
 
 function toBase64Url(bytes: Uint8Array): string {
   let bin = "";
@@ -32,48 +30,6 @@ async function signJwt(
     await crypto.subtle.sign("RSASSA-PKCS1-v1_5", privateKey, new TextEncoder().encode(input)),
   );
   return `${input}.${toBase64Url(sig)}`;
-}
-
-function createMockDoNamespace() {
-  const map = new Map<string, ConversationCoordinator>();
-  const getOrCreate = (name: string) => {
-    let coord = map.get(name);
-    if (!coord) {
-      const db = new DatabaseSync(":memory:");
-      const sql: SqlStorageLike = {
-        exec(query: string, ...bindings: unknown[]) {
-          const stmt = db.prepare(query);
-          if (/^\s*SELECT\b/i.test(query)) {
-            const rows = stmt.all(...(bindings as never[])) as Record<string, unknown>[];
-            return { toArray: () => rows, one: () => rows[0]! };
-          }
-          stmt.run(...(bindings as never[]));
-          return { toArray: () => [], one: () => ({}) };
-        },
-      };
-      coord = new ConversationCoordinator({
-        storage: { sql },
-        acceptWebSocket() {},
-        getWebSockets: () => [],
-      });
-      map.set(name, coord);
-    }
-    return coord;
-  };
-  return {
-    idFromName(name: string) {
-      return { toString: () => name } as DurableObjectId;
-    },
-    get(id: DurableObjectId) {
-      const coord = getOrCreate(id.toString());
-      return {
-        fetch(input: RequestInfo | URL, init?: RequestInit) {
-          const req = input instanceof Request ? input : new Request(input, init);
-          return coord.handleFetch(req);
-        },
-      } as unknown as DurableObjectStub;
-    },
-  } as unknown as DurableObjectNamespace;
 }
 
 describe("Phase B TDD: oRPC + Hono integration, Workers AI suggestions, and prompt comparison", () => {
@@ -253,7 +209,7 @@ describe("Phase B TDD: oRPC + Hono integration, Workers AI suggestions, and prom
     } as unknown as Fetcher;
 
     const env: WorkerEnv = {
-      CONVERSATION_SESSION: createMockDoNamespace(),
+      CONVERSATION_SESSION: createFakeDoNamespace(),
       ASSETS: mockAssets,
       AI: {
         async run() {
@@ -354,6 +310,7 @@ describe("Phase B TDD: oRPC + Hono integration, Workers AI suggestions, and prom
     const previewRes = await app.fetch(new Request("https://agent.example/preview.html"), env);
     expect(previewRes.status).toBe(200);
     expect(previewRes.headers.get("Cross-Origin-Resource-Policy")).toBe("cross-origin");
+    expect(previewRes.headers.get("Cross-Origin-Embedder-Policy")).toBe("credentialless");
 
     const assetRes = await app.fetch(new Request("https://agent.example/assets/main.js"), env);
     expect(assetRes.status).toBe(200);

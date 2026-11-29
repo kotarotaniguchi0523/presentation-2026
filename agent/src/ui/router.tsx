@@ -4,6 +4,7 @@ import {
   createRootRouteWithContext,
   createRoute,
   createRouter,
+  lazyRouteComponent,
 } from "@tanstack/solid-router";
 import { useQuery, type QueryClient } from "@tanstack/solid-query";
 import { Button } from "@ui-sdk/solid/button";
@@ -11,8 +12,6 @@ import { Toast, ToastClose, ToastDescription, ToastRegion, ToastTitle } from "@u
 import { Toggle } from "@ui-sdk/solid/toggle";
 import { For, Loading, Show, createSignal } from "solid-js";
 import type { AppOrpcUtils } from "./orpc-client";
-import { ComparePromptsPage } from "./pages/ComparePage";
-import { ConversationWorkspacePage } from "./pages/ConversationPage";
 import { HomeNewConversationPage } from "./pages/HomePage";
 import { parseCompareSearch, parseConversationSearch } from "./search-schemas";
 
@@ -169,22 +168,18 @@ const conversationRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/conversations/$issueNumber",
   validateSearch: parseConversationSearch,
-  loader: async ({ context, params }) => {
-    const issueNumber = Number.parseInt(params.issueNumber, 10);
-    if (Number.isSafeInteger(issueNumber) && issueNumber > 0) {
-      await context.queryClient
-        .ensureQueryData(context.orpc.conversations.get.queryOptions({ input: { issueNumber } }))
-        .catch(() => undefined);
-    }
-  },
-  component: ConversationWorkspacePage,
+  // Split out with its WebSocket, preview bridge and Moonshine voice controller.
+  component: lazyRouteComponent(
+    () => import("./pages/ConversationPage"),
+    "ConversationWorkspacePage",
+  ),
 });
 
 const compareRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/compare",
   validateSearch: parseCompareSearch,
-  component: ComparePromptsPage,
+  component: lazyRouteComponent(() => import("./pages/ComparePage"), "ComparePromptsPage"),
 });
 
 const routeTree = rootRoute.addChildren([homeRoute, conversationRoute, compareRoute]);

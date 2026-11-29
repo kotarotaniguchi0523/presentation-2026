@@ -20,13 +20,8 @@ export interface ConversationLiveStore {
   jsxSnapshot: Accessor<string>;
   sendInput(text: string, viewContext?: ViewContext): string | null;
   sendInterrupt(): void;
+  /** Hand over a (re)loaded preview frame; it is immediately replayed the current deck. */
   setPreviewBridge(bridge: PreviewBridgeHandle | null): void;
-  syncInitialData(data: {
-    state: SessionState;
-    chatMessages: ChatRecord[];
-    jsx: string;
-    jsxFinalized: boolean;
-  }): void;
 }
 
 export function createConversationSocket(
@@ -281,18 +276,6 @@ export function createConversationSocket(
     setPreviewBridge(bridge) {
       previewBridge = bridge;
       if (bridge) {
-        replayPreviewSnapshot();
-      }
-    },
-    syncInitialData(data) {
-      const current = state();
-      if (!current || current.issueNumber !== data.state.issueNumber) {
-        setState(data.state);
-        setChatMessages(data.chatMessages);
-        currentRevision = data.state.revision;
-        currentJsx = data.jsx;
-        currentFinalized = data.jsxFinalized;
-        setJsxSnapshot(data.jsx);
         replayPreviewSnapshot();
       }
     },

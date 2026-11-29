@@ -8,7 +8,6 @@ import {
   type PersistenceState,
   type RunEvent,
   type RunEventPayload,
-  type RunRef,
   type SessionState,
   type ViewContext,
 } from "../protocol";
@@ -521,15 +520,11 @@ export class ConversationStore {
   /**
    * Purge temporary event chunks ONLY after GitHub persistence (artifact + session) is confirmed (Spec §5.1 & §10).
    */
-  purgeTemporaryBuffersIfConfirmed(persistence: PersistenceState, checkpointRun?: RunRef): boolean {
+  purgeTemporaryBuffersIfConfirmed(persistence: Partial<PersistenceState>): boolean {
     const state = this.getState();
     if (!state) return false;
     const nextPersistence: PersistenceState = { ...state.persistence, ...persistence };
-    const nextState: SessionState = {
-      ...state,
-      persistence: nextPersistence,
-      lastCheckpointRun: checkpointRun ?? state.lastCheckpointRun,
-    };
+    const nextState: SessionState = { ...state, persistence: nextPersistence };
     this.saveState(nextState);
 
     // Only purge temporary delta chunks when artifact save is explicitly confirmed

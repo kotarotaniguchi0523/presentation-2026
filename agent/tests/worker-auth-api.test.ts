@@ -1,13 +1,12 @@
-import { DatabaseSync } from "node:sqlite";
+import { createORPCClient } from "@orpc/client";
+import { RPCLink } from "@orpc/client/fetch";
+import type { RouterClient } from "@orpc/server";
 import { describe, expect, it } from "vite-plus/test";
-import {
-  ConversationCoordinator,
-  type DurableObjectStateLike,
-} from "../src/session/conversation-do";
-import type { SqlStorageLike } from "../src/session/storage";
 import { JwksCache, verifyCloudflareAccessJwt, verifyGitHubOidcJwt } from "../src/worker/auth";
 import { buildAwContextPayload, type GitHubClient } from "../src/worker/github";
-import { createWorkerApp, type WorkerEnv } from "../src/worker/index";
+import { createWorkerApp, type WorkerEnv } from "../src/worker/app";
+import type { AppRouter } from "../src/worker/orpc";
+import { createFakeDoNamespace } from "./helpers/fake-do";
 
 function b64u(input: Uint8Array | string): string {
   const bytes = typeof input === "string" ? new TextEncoder().encode(input) : input;
@@ -48,52 +47,6 @@ async function createRsaSigner(kid: string) {
   }
 
   return { publicJwk, sign };
-}
-
-function createFakeDoNamespace() {
-  const instances = new Map<string, ConversationCoordinator>();
-  const getOrCreate = (name: string) => {
-    let inst = instances.get(name);
-    if (!inst) {
-      const db = new DatabaseSync(":memory:");
-      const sql: SqlStorageLike = {
-        exec(query: string, ...bindings: unknown[]) {
-          const stmt = db.prepare(query);
-          if (/^\s*SELECT\b/i.test(query)) {
-            const rows = stmt.all(...(bindings as never[])) as Record<string, unknown>[];
-            return { toArray: () => rows, one: () => rows[0]! };
-          }
-          stmt.run(...(bindings as never[]));
-          return { toArray: () => [], one: () => ({}) };
-        },
-      };
-      const ctx: DurableObjectStateLike = {
-        storage: { sql },
-        acceptWebSocket() {},
-        getWebSockets: () => [],
-      };
-      inst = new ConversationCoordinator(ctx);
-      instances.set(name, inst);
-    }
-    return inst;
-  };
-
-  const ns = {
-    idFromName(name: string) {
-      return { toString: () => name } as DurableObjectId;
-    },
-    get(id: DurableObjectId) {
-      const coord = getOrCreate(id.toString());
-      return {
-        fetch(input: RequestInfo | URL, init?: RequestInit) {
-          const req = input instanceof Request ? input : new Request(input, init);
-          return coord.handleFetch(req);
-        },
-      } as unknown as DurableObjectStub;
-    },
-  } as unknown as DurableObjectNamespace;
-
-  return { ns, instances };
 }
 
 describe("Phase 1 & 3: Worker JWT auth, repo allowlist, aw_context dispatch, and Issue Artifacts", () => {
@@ -296,7 +249,7 @@ describe("Phase 1 & 3: Worker JWT auth, repo allowlist, aw_context dispatch, and
     let runCompletedExternally = false;
     const issueArtifactsDisabled = false;
 
-    const { ns } = createFakeDoNamespace();
+    const ns = createFakeDoNamespace();
     const env: WorkerEnv = {
       CONVERSATION_SESSION: ns,
       GITHUB_TOKEN: ["ghp", "test", "token"].join("_"),
@@ -317,12 +270,30 @@ describe("Phase 1 & 3: Worker JWT auth, repo allowlist, aw_context dispatch, and
       nowSec: () => now,
     });
 
+    const rpcClient = (headers?: Record<string, string>): RouterClient<AppRouter> =>
+      createORPCClient(
+        new RPCLink({
+          url: "https://agent.example.workers.dev/rpc",
+          headers,
+          fetch: async (request) => app.fetch(request, env),
+        }),
+      );
+
     // 1. Unauthenticated browser request rejected (401)
     const unauth = await app.fetch(
-      new Request("https://agent.example.workers.dev/api/config"),
+      new Request("https://agent.example.workers.dev/rpc/config/get", { method: "POST" }),
       env,
     );
     expect(unauth.status).toBe(401);
+
+    // Legacy REST routes are gone; only health and export stay under /api
+    const legacy = await app.fetch(
+      new Request("https://agent.example.workers.dev/api/conversations/12/reconcile", {
+        method: "POST",
+      }),
+      env,
+    );
+    expect(legacy.status).toBe(401);
 
     const accessJwt = await accessSigner.sign({
       iss: "https://myteam.cloudflareaccess.com",
@@ -331,46 +302,35 @@ describe("Phase 1 & 3: Worker JWT auth, repo allowlist, aw_context dispatch, and
       email: "owner@example.com",
       exp: now + 600,
     });
+    const client = rpcClient({ "Cf-Access-Jwt-Assertion": accessJwt });
 
-    // 2. Disallowed repository rejected (403)
-    const disallowedRes = await app.fetch(
-      new Request("https://agent.example.workers.dev/api/conversations", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Cf-Access-Jwt-Assertion": accessJwt,
-        },
-        body: JSON.stringify({
-          title: "Secret Audit",
-          prompt: "Compare repos",
-          messageId: "m-bad",
-          targetRepos: ["owner/repo-alpha", "owner/unauthorized-repo"],
-        }),
+    // 2. Disallowed repository rejected (403) before any workflow is dispatched
+    await expect(
+      client.conversations.create({
+        title: "Secret Audit",
+        prompt: "Compare repos",
+        messageId: "m-bad",
+        targetRepos: ["owner/repo-alpha", "owner/unauthorized-repo"],
       }),
-      env,
-    );
-    expect(disallowedRes.status).toBe(403);
+    ).rejects.toMatchObject({ status: 403 });
+    expect(dispatches).toHaveLength(0);
 
     // 3. Cross-repo request with 2 permitted repos succeeds (Spec §15 Phase 3 & §16)
-    const createRes = await app.fetch(
-      new Request("https://agent.example.workers.dev/api/conversations", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Cf-Access-Jwt-Assertion": accessJwt,
-        },
-        body: JSON.stringify({
-          title: "Cross Repo Comparison",
-          prompt: "Compare repo-alpha and repo-beta",
-          messageId: "m-1",
-          targetRepos: ["owner/repo-alpha", "owner/repo-beta"],
-        }),
-      }),
-      env,
-    );
-    expect(createRes.status).toBe(201);
+    const created = await client.conversations.create({
+      title: "Cross Repo Comparison",
+      prompt: "Compare repo-alpha and repo-beta",
+      messageId: "m-1",
+      targetRepos: ["owner/repo-alpha", "owner/repo-beta"],
+    });
+    expect(created.state.status).toBe("dispatching");
     expect(dispatches[0]?.targetRepos).toEqual(["owner/repo-alpha", "owner/repo-beta"]);
     expect(dispatches[0]?.continuationRunId).toBeUndefined();
+
+    // A second dispatch while the first run is active is rejected WITHOUT starting a workflow
+    await expect(
+      client.conversations.continue({ issueNumber: 12, prompt: "again", messageId: "m-2" }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(dispatches).toHaveLength(1);
 
     // Verify explicit aw_context behavior
     expect(JSON.parse(buildAwContextPayload({ issueNumber: 12 }))).toEqual({
@@ -409,17 +369,72 @@ describe("Phase 1 & 3: Worker JWT auth, repo allowlist, aw_context dispatch, and
 
     // 5. Forced runner crash recovery: GitHub reports run completed with conclusion=failure
     runCompletedExternally = true;
-    const stateRes = await app.fetch(
-      new Request("https://agent.example.workers.dev/api/conversations/12", {
-        headers: { "Cf-Access-Jwt-Assertion": accessJwt },
+    const reconciled = await client.conversations.reconcile({ issueNumber: 12 });
+    expect(reconciled.state.status).toBe("failed");
+    expect(reconciled.state.activeRun).toBeNull();
+
+    // Once settled, continuing dispatches a fresh run
+    const continued = await client.conversations.continue({
+      issueNumber: 12,
+      prompt: "again",
+      messageId: "m-3",
+    });
+    expect(continued.state.activeRun?.runId).toBe(7002);
+    expect(dispatches).toHaveLength(2);
+  });
+
+  it("releases the dispatch reservation when the workflow dispatch call fails", async () => {
+    const accessSigner = await createRsaSigner("k-access");
+    const now = 1_750_000_000;
+    const jwksCache = new JwksCache(async () => Response.json({ keys: [accessSigner.publicJwk] }));
+    let failDispatch = true;
+    const github = {
+      async createConversationIssue({ title }: { title: string }) {
+        return { issueNumber: 3, title, htmlUrl: null, state: "open", updatedAt: "" };
+      },
+      async dispatchWorkflow() {
+        if (failDispatch) throw new Error("GitHub 502");
+        return { repositoryId: "1", runId: 42, attempt: 1 };
+      },
+      async getWorkflowRun(runId: number) {
+        return { runId, attempt: 1, status: "in_progress", conclusion: null, htmlUrl: "" };
+      },
+    } as unknown as GitHubClient;
+    const env = {
+      CONVERSATION_SESSION: createFakeDoNamespace(),
+      GITHUB_CENTRAL_REPO_ID: "1",
+      ALLOWED_TARGET_REPOS: "",
+      CF_ACCESS_TEAM_DOMAIN: "myteam.cloudflareaccess.com",
+      CF_ACCESS_AUD: "aud",
+    } as WorkerEnv;
+    const app = createWorkerApp({ jwksCache, githubFactory: () => github, nowSec: () => now });
+    const token = await accessSigner.sign({
+      iss: "https://myteam.cloudflareaccess.com",
+      aud: ["aud"],
+      sub: "u",
+      email: "u@example.com",
+      exp: now + 600,
+    });
+    const client: RouterClient<AppRouter> = createORPCClient(
+      new RPCLink({
+        url: "https://agent.example/rpc",
+        headers: { "Cf-Access-Jwt-Assertion": token },
+        fetch: async (request) => app.fetch(request, env),
       }),
-      env,
     );
-    expect(stateRes.status).toBe(200);
-    const reconciledBody = (await stateRes.json()) as {
-      state: { status: string; activeRun: unknown };
-    };
-    expect(reconciledBody.state.status).toBe("failed");
-    expect(reconciledBody.state.activeRun).toBeNull();
+
+    await expect(
+      client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" }),
+    ).rejects.toBeDefined();
+    const afterFailure = await client.conversations.reconcile({ issueNumber: 3 });
+    expect(afterFailure.state.status).toBe("idle");
+
+    failDispatch = false;
+    const retried = await client.conversations.continue({
+      issueNumber: 3,
+      prompt: "p",
+      messageId: "m-2",
+    });
+    expect(retried.state.activeRun?.runId).toBe(42);
   });
 });

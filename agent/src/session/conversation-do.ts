@@ -2,16 +2,15 @@ import * as v from "valibot";
 import {
   ClientCommandSchema,
   MAX_WS_MESSAGE_BYTES,
-  PersistenceStateSchema,
-  RunRefSchema,
   RunnerToDoMessageSchema,
-  ViewContextSchema,
   byteLengthUtf8,
+  type ChatRecord,
   type DoToBrowserMessage,
   type DoToRunnerMessage,
+  type ExecutionStatus,
+  type PersistenceState,
   type RunRef,
   type SessionState,
-  type ViewContext,
 } from "../protocol";
 import { ConversationStore, type SqlStorageLike } from "./storage";
 
@@ -39,42 +38,41 @@ export interface DurableObjectStateLike {
   getWebSockets(tag?: string): WebSocketLike[];
 }
 
-const PositiveIntSchema = v.pipe(v.number(), v.integer(), v.minValue(1));
-const NonEmptyIdSchema = v.pipe(v.string(), v.minLength(1), v.maxLength(128));
+/** How long a dispatch reservation blocks other dispatches if the Worker never completes it. */
+export const DISPATCH_RESERVATION_TTL_MS = 60_000;
 
-const InitRequestSchema = v.object({
-  repositoryId: NonEmptyIdSchema,
-  issueNumber: PositiveIntSchema,
-  issueUrl: v.optional(v.nullable(v.pipe(v.string(), v.url())), null),
-  title: v.optional(v.pipe(v.string(), v.maxLength(256)), ""),
-  targetRepos: v.optional(
-    v.pipe(v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(200))), v.maxLength(20)),
-    () => [],
-  ),
-});
+export interface InitParams {
+  repositoryId: string;
+  issueNumber: number;
+  issueUrl: string | null;
+  title: string;
+  targetRepos: string[];
+}
 
-const DispatchStartSchema = v.object({
-  runRef: RunRefSchema,
-  initialPromptMessageId: NonEmptyIdSchema,
-  initialPromptText: v.pipe(v.string(), v.minLength(1)),
-  viewContext: v.optional(ViewContextSchema),
-});
+export interface ConversationSnapshot {
+  state: SessionState;
+  jsx: string;
+  jsxFinalized: boolean;
+  chatMessages: ChatRecord[];
+}
 
-const PersistenceConfirmSchema = v.object({
-  runId: PositiveIntSchema,
-  attempt: PositiveIntSchema,
-  persistence: v.partial(PersistenceStateSchema),
-  checkpointRun: v.optional(RunRefSchema),
-  finalStatus: v.optional(v.picklist(["idle", "failed", "cancelled"])),
-});
-
-const CancelRunSchema = v.object({
-  runId: v.optional(PositiveIntSchema),
-  reason: v.optional(v.pipe(v.string(), v.maxLength(256))),
-});
+type Result<T> = ({ ok: true } & T) | { ok: false; error: string; state: SessionState | null };
 
 function isSameRun(a: RunRef | null, runId: number, attempt: number): boolean {
   return a !== null && a.runId === runId && a.attempt === attempt;
+}
+
+function isRunActive(state: SessionState, nowMs: number): boolean {
+  if (state.activeRun !== null) {
+    return (
+      state.status === "dispatching" || state.status === "running" || state.status === "finalizing"
+    );
+  }
+  // A reservation (dispatching without a run yet) expires so a crashed dispatch cannot wedge the conversation.
+  return (
+    state.status === "dispatching" &&
+    nowMs - Date.parse(state.updatedAt) < DISPATCH_RESERVATION_TTL_MS
+  );
 }
 
 /**
@@ -101,106 +99,25 @@ export class ConversationCoordinator {
     this.nowSec = nowSec;
   }
 
-  async handleFetch(request: Request): Promise<Response> {
-    const url = new URL(request.url);
+  init(params: InitParams): SessionState {
+    return this.store.initConversation(params);
+  }
 
-    // Internal HTTP endpoints called exclusively by the Worker via DO binding
-    if (request.method === "POST" && url.pathname === "/internal/init") {
-      const parsed = v.safeParse(InitRequestSchema, await request.json());
-      if (!parsed.success) {
-        return Response.json({ error: "invalid_init_payload" }, { status: 400 });
-      }
-      const state = this.store.initConversation(parsed.output);
-      return Response.json({ state });
-    }
+  getSnapshot(): ConversationSnapshot | null {
+    const state = this.store.getState();
+    if (!state) return null;
+    const { jsx, finalized } = this.store.getCurrentJsx();
+    return { state, jsx, jsxFinalized: finalized, chatMessages: this.store.listChatMessages() };
+  }
 
-    if (request.method === "GET" && url.pathname === "/internal/state") {
-      const state = this.store.getState();
-      if (!state) return Response.json({ error: "not_initialized" }, { status: 404 });
-      const currentJsx = this.store.getCurrentJsx();
-      return Response.json({
-        state,
-        jsx: currentJsx.jsx,
-        jsxFinalized: currentJsx.finalized,
-        chatMessages: this.store.listChatMessages(),
-      });
-    }
-
-    if (request.method === "POST" && url.pathname === "/internal/dispatch") {
-      const parsed = v.safeParse(DispatchStartSchema, await request.json());
-      if (!parsed.success) {
-        return Response.json({ error: "invalid_dispatch_payload" }, { status: 400 });
-      }
-      const result = this.registerDispatchedRun(parsed.output);
-      if (!result.ok) {
-        return Response.json({ error: result.error, state: result.state }, { status: 409 });
-      }
-      return Response.json({ state: result.state });
-    }
-
-    if (request.method === "POST" && url.pathname === "/internal/authorize-runner") {
-      const body = (await request.json()) as {
-        runId?: number;
-        attempt?: number;
-        repositoryId?: string;
-      };
-      const state = this.store.getState();
-      if (!state || !state.activeRun) {
-        return Response.json({ authorized: false, reason: "no_active_run" }, { status: 403 });
-      }
-      if (
-        state.activeRun.repositoryId !== body.repositoryId ||
-        state.activeRun.runId !== body.runId ||
-        state.activeRun.attempt !== body.attempt
-      ) {
-        return Response.json({ authorized: false, reason: "run_mismatch" }, { status: 403 });
-      }
-      return Response.json({ authorized: true, state });
-    }
-
-    if (request.method === "POST" && url.pathname === "/internal/confirm-persistence") {
-      const parsed = v.safeParse(PersistenceConfirmSchema, await request.json());
-      if (!parsed.success) {
-        return Response.json({ error: "invalid_persistence_payload" }, { status: 400 });
-      }
-      const result = this.confirmPersistence(parsed.output);
-      if (!result.ok) {
-        return Response.json({ error: result.error }, { status: 409 });
-      }
-      return Response.json({ state: result.state, purged: result.purged });
-    }
-
-    if (request.method === "POST" && url.pathname === "/internal/cancel") {
-      const parsed = v.safeParse(CancelRunSchema, await request.json());
-      if (!parsed.success) {
-        return Response.json({ error: "invalid_cancel_payload" }, { status: 400 });
-      }
-      const state = this.markRunCancelled(parsed.output.runId, parsed.output.reason);
-      if (!state) return Response.json({ error: "not_initialized" }, { status: 404 });
-      return Response.json({ state });
-    }
-
-    if (request.method === "POST" && url.pathname === "/internal/reconcile-run") {
-      const body = (await request.json()) as {
-        runId?: number;
-        attempt?: number;
-        conclusion?: string | null;
-      };
-      if (typeof body.runId !== "number" || body.runId <= 0) {
-        return Response.json({ error: "invalid_reconcile_payload" }, { status: 400 });
-      }
-      const result = this.reconcileCompletedRun(
-        body.runId,
-        body.attempt ?? 1,
-        body.conclusion ?? null,
-      );
-      if (!result.ok) {
-        return Response.json({ error: result.error }, { status: 409 });
-      }
-      return Response.json({ state: result.state, reconciled: result.reconciled });
-    }
-
-    return Response.json({ error: "not_found" }, { status: 404 });
+  /** Whether a runner presenting these OIDC claims may attach to this conversation. */
+  isActiveRun(run: RunRef): boolean {
+    const active = this.store.getState()?.activeRun ?? null;
+    return (
+      active !== null &&
+      active.repositoryId === run.repositoryId &&
+      isSameRun(active, run.runId, run.attempt)
+    );
   }
 
   /**
@@ -297,27 +214,46 @@ export class ConversationCoordinator {
     }
   }
 
+  /**
+   * Claim the conversation for a new run BEFORE the Worker dispatches a workflow, so a double
+   * click or a still-finalizing run cannot leave an orphaned GitHub Actions run behind.
+   */
+  reserveDispatch(
+    messageId: string,
+  ): Result<{ state: SessionState; previousStatus: ExecutionStatus }> {
+    const state = this.store.getState();
+    if (!state) return { ok: false, error: "not_initialized", state: null };
+    // Spec §4.2: At most 1 active run per conversation
+    if (isRunActive(state, Date.now())) {
+      return { ok: false, error: "run_already_active", state };
+    }
+    if (!this.store.recordIdempotencyKey(`dispatch:${messageId}`)) {
+      return { ok: false, error: "duplicate_dispatch", state };
+    }
+    const reserved: SessionState = { ...state, status: "dispatching", activeRun: null };
+    this.store.saveState(reserved);
+    this.broadcastToBrowsers({ type: "state", state: reserved });
+    return { ok: true, state: reserved, previousStatus: state.status };
+  }
+
+  /** Undo `reserveDispatch` when the workflow dispatch itself failed. */
+  releaseDispatch(previousStatus: ExecutionStatus): void {
+    const state = this.store.getState();
+    if (!state || state.status !== "dispatching" || state.activeRun !== null) return;
+    const released: SessionState = { ...state, status: previousStatus };
+    this.store.saveState(released);
+    this.broadcastToBrowsers({ type: "state", state: released });
+  }
+
   registerDispatchedRun(params: {
     runRef: RunRef;
     initialPromptMessageId: string;
     initialPromptText: string;
-    viewContext?: ViewContext;
-  }): { ok: true; state: SessionState } | { ok: false; error: string; state: SessionState | null } {
+  }): Result<{ state: SessionState }> {
     const state = this.store.getState();
-    if (!state) {
-      return { ok: false, error: "not_initialized", state: null };
-    }
-    // Spec §4.2: At most 1 active run per conversation
-    if (
-      state.activeRun !== null &&
-      (state.status === "dispatching" ||
-        state.status === "running" ||
-        state.status === "finalizing")
-    ) {
+    if (!state) return { ok: false, error: "not_initialized", state: null };
+    if (state.activeRun !== null && isRunActive(state, Date.now())) {
       return { ok: false, error: "run_already_active", state };
-    }
-    if (!this.store.recordIdempotencyKey(`dispatch:${params.initialPromptMessageId}`)) {
-      return { ok: false, error: "duplicate_dispatch", state };
     }
 
     // Spec §4.2: Record initial prompt in chat history WITHOUT enqueueing into pending_inputs
@@ -391,46 +327,32 @@ export class ConversationCoordinator {
     return { ok: true, state: updated, reconciled: true };
   }
 
+  /**
+   * Record the outcome of a user-triggered artifact save. `revision` and `run` are what the save
+   * was built from; if a newer revision or run has started since, the result is stale and rejected
+   * so it never marks (and purges) newer streaming output as saved (Spec §16).
+   */
   confirmPersistence(params: {
-    runId: number;
-    attempt: number;
-    persistence: Partial<SessionState["persistence"]>;
-    checkpointRun?: RunRef;
-    finalStatus?: "idle" | "failed" | "cancelled";
-  }): { ok: true; state: SessionState; purged: boolean } | { ok: false; error: string } {
+    revision: number;
+    run: RunRef | null;
+    persistence: Partial<PersistenceState>;
+  }): Result<{ state: SessionState; purged: boolean }> {
     const state = this.store.getState();
-    if (!state) return { ok: false, error: "not_initialized" };
-
-    // Spec §16: An old run's completion MUST NEVER overwrite a newer active run
-    if (state.activeRun && !isSameRun(state.activeRun, params.runId, params.attempt)) {
-      return { ok: false, error: "stale_run_completion_rejected" };
+    if (!state) return { ok: false, error: "not_initialized", state: null };
+    const runChanged =
+      state.activeRun !== null &&
+      (params.run === null || !isSameRun(state.activeRun, params.run.runId, params.run.attempt));
+    if (state.revision !== params.revision || runChanged) {
+      return { ok: false, error: "stale_persistence_rejected", state };
     }
 
-    const purged = this.store.purgeTemporaryBuffersIfConfirmed(
-      {
-        ...state.persistence,
-        ...params.persistence,
-      },
-      params.checkpointRun,
-    );
-
-    const refreshed = this.store.getState()!;
-    const finalState: SessionState = {
-      ...refreshed,
-      status: params.finalStatus ?? refreshed.status,
-      activeRun:
-        params.finalStatus === "idle" ||
-        params.finalStatus === "failed" ||
-        params.finalStatus === "cancelled"
-          ? null
-          : refreshed.activeRun,
-    };
-    this.store.saveState(finalState);
-    this.broadcastToBrowsers({ type: "state", state: finalState });
-    return { ok: true, state: finalState, purged };
+    const purged = this.store.purgeTemporaryBuffersIfConfirmed(params.persistence);
+    const updated = this.store.getState()!;
+    this.broadcastToBrowsers({ type: "state", state: updated });
+    return { ok: true, state: updated, purged };
   }
 
-  markRunCancelled(runId?: number, reason?: string): SessionState | null {
+  markRunCancelled(runId?: number): SessionState | null {
     const state = this.store.getState();
     if (!state) return null;
     if (runId !== undefined && state.activeRun && state.activeRun.runId !== runId) {
@@ -447,7 +369,7 @@ export class ConversationCoordinator {
         payload: {
           type: "run.status",
           status: "cancelled",
-          detail: reason ?? "Workflow run cancelled by user",
+          detail: "Workflow run cancelled by user",
         },
       });
       this.broadcastToBrowsers({ type: "event", event });
@@ -690,29 +612,34 @@ export class ConversationCoordinator {
           return;
         }
         this.store.markJsxFinalized(msg.finalJsx);
-        const sessionOutcome = msg.sessionSaved ? "saved" : "failed";
-        const { event, duplicate } = this.store.appendRunEvent({
+        const persisted = this.store.appendRunEvent({
           eventId: `complete:${msg.runId}:${msg.attempt}`,
           runId: msg.runId,
           attempt: msg.attempt,
           revision: state.revision,
           payload: {
             type: "persistence.update",
-            persistence: { sessionSaved: sessionOutcome },
+            persistence: { sessionSaved: msg.sessionSaved ? "saved" : "failed" },
             checkpointRun: msg.sessionSaved ? state.activeRun : undefined,
           },
         });
-        if (!duplicate) {
-          this.broadcastToBrowsers({ type: "event", event });
+        // The workflow still has to upload the durable checkpoint after Claude exits, so the run
+        // stays active as "finalizing" until GitHub reports it completed (see reconcileCompletedRun).
+        const finalizing = this.store.appendRunEvent({
+          eventId: `finalizing:${msg.runId}:${msg.attempt}`,
+          runId: msg.runId,
+          attempt: msg.attempt,
+          revision: state.revision,
+          payload: {
+            type: "run.status",
+            status: "finalizing",
+            detail: `Claude Code exited with code ${msg.exitCode}; saving the session checkpoint`,
+          },
+        });
+        for (const { event, duplicate } of [persisted, finalizing]) {
+          if (!duplicate) this.broadcastToBrowsers({ type: "event", event });
         }
-        const refreshed = this.store.getState()!;
-        const nextStatus = msg.exitCode === 0 ? "idle" : "failed";
-        const updated: SessionState = {
-          ...refreshed,
-          status: nextStatus,
-          activeRun: null,
-          runnerConnection: "offline",
-        };
+        const updated: SessionState = { ...this.store.getState()!, runnerConnection: "offline" };
         this.store.saveState(updated);
         this.broadcastToBrowsers({ type: "state", state: updated });
         break;
@@ -783,65 +710,5 @@ export class ConversationCoordinator {
     } catch {
       // ignore
     }
-  }
-}
-
-/**
- * Cloudflare Durable Object runtime entrypoint wrapping `ConversationCoordinator`.
- * Uses WebSocket Hibernation API and SQLite storage (`this.ctx.storage.sql`).
- */
-export class ConversationSessionDO {
-  private readonly coordinator: ConversationCoordinator;
-
-  constructor(ctx: DurableObjectState) {
-    this.coordinator = new ConversationCoordinator(ctx);
-  }
-
-  async fetch(request: Request): Promise<Response> {
-    const url = new URL(request.url);
-    const upgradeHeader = request.headers.get("Upgrade");
-
-    if (upgradeHeader?.toLowerCase() === "websocket") {
-      const role = request.headers.get("X-Socket-Role");
-      if (role !== "browser" && role !== "runner") {
-        return new Response("Missing internal socket role", { status: 400 });
-      }
-      const pair = new WebSocketPair();
-      const client = pair[0];
-      const server = pair[1];
-
-      const expHeader = request.headers.get("X-Runner-Exp");
-      const runIdHeader = request.headers.get("X-Runner-Run-Id");
-      const attemptHeader = request.headers.get("X-Runner-Attempt");
-      const afterSeq = Number.parseInt(url.searchParams.get("afterSeq") ?? "0", 10);
-
-      this.coordinator.attachSocket(
-        server,
-        {
-          role,
-          connectedAt: new Date().toISOString(),
-          exp: expHeader ? Number.parseInt(expHeader, 10) : undefined,
-          runId: runIdHeader ? Number.parseInt(runIdHeader, 10) : undefined,
-          attempt: attemptHeader ? Number.parseInt(attemptHeader, 10) : undefined,
-        },
-        Number.isFinite(afterSeq) && afterSeq >= 0 ? afterSeq : 0,
-      );
-
-      return new Response(null, { status: 101, webSocket: client });
-    }
-
-    return this.coordinator.handleFetch(request);
-  }
-
-  webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
-    this.coordinator.handleWebSocketMessage(ws, message);
-  }
-
-  webSocketClose(ws: WebSocket): void {
-    this.coordinator.handleWebSocketClose(ws);
-  }
-
-  webSocketError(ws: WebSocket): void {
-    this.coordinator.handleWebSocketClose(ws);
   }
 }

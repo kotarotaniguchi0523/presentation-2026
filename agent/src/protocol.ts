@@ -7,10 +7,12 @@ export const MAX_PENDING_INPUTS = 32;
 export const MAX_EVENT_BUFFER = 500;
 export const PREVIEW_CHANNEL = "suraido-preview" as const;
 
-const PositiveIntSchema = v.pipe(v.number(), v.integer(), v.minValue(1));
+export const PositiveIntSchema = v.pipe(v.number(), v.integer(), v.minValue(1));
 const NonNegIntSchema = v.pipe(v.number(), v.integer(), v.minValue(0));
 const IntSchema = v.pipe(v.number(), v.integer());
-const NonEmptyIdSchema = v.pipe(v.string(), v.minLength(1), v.maxLength(128));
+export const NonEmptyIdSchema = v.pipe(v.string(), v.minLength(1), v.maxLength(128));
+/** One `owner/repo` entry as sent by a client, before allowlist normalization. */
+export const TargetRepoEntrySchema = v.pipe(v.string(), v.minLength(1), v.maxLength(200));
 const UrlSchema = v.pipe(v.string(), v.url());
 
 const ExecutionStatusSchema = v.picklist([
@@ -21,6 +23,7 @@ const ExecutionStatusSchema = v.picklist([
   "failed",
   "cancelled",
 ]);
+export type ExecutionStatus = v.InferOutput<typeof ExecutionStatusSchema>;
 
 const ConnectionStatusSchema = v.picklist(["online", "offline"]);
 
@@ -52,10 +55,7 @@ const SessionStateSchema = v.object({
   issueNumber: PositiveIntSchema,
   issueUrl: v.nullable(UrlSchema),
   title: v.pipe(v.string(), v.maxLength(256)),
-  targetRepos: v.pipe(
-    v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(200))),
-    v.maxLength(20),
-  ),
+  targetRepos: v.pipe(v.array(TargetRepoEntrySchema), v.maxLength(20)),
   activeRun: v.nullable(RunRefSchema),
   lastCheckpointRun: v.nullable(RunRefSchema),
   status: ExecutionStatusSchema,

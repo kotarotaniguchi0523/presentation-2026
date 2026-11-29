@@ -2,11 +2,15 @@ import { ORPCError, os } from "@orpc/server";
 import * as v from "valibot";
 import {
   MAX_INPUT_CHARS,
+  NonEmptyIdSchema,
+  PositiveIntSchema,
   RepoFullNameSchema,
+  TargetRepoEntrySchema,
   makeConversationId,
-  type ChatRecord,
+  type RunRef,
   type SessionState,
 } from "../protocol";
+import type { ConversationSessionDO } from "../session/session-do";
 import { compareSlideDecks } from "../slides/compare";
 import { buildStaticSlideHtml } from "../slides/export-html";
 import type { AccessIdentity } from "./auth";
@@ -14,7 +18,7 @@ import type { GitHubClient } from "./github";
 import { suggestNextPrompts } from "./suggestions";
 
 export interface WorkerEnv {
-  CONVERSATION_SESSION: DurableObjectNamespace;
+  CONVERSATION_SESSION: DurableObjectNamespace<ConversationSessionDO>;
   ASSETS?: Fetcher;
   AI?: Ai;
   GITHUB_TOKEN: string;
@@ -36,26 +40,22 @@ export interface OrpcContext {
   getGitHub: (env: WorkerEnv) => GitHubClient;
 }
 
-const TargetReposArraySchema = v.pipe(
-  v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(200))),
-  v.maxLength(10),
-);
+const TargetReposArraySchema = v.pipe(v.array(TargetRepoEntrySchema), v.maxLength(10));
+const PromptSchema = v.pipe(v.string(), v.minLength(1), v.maxLength(MAX_INPUT_CHARS));
 
-const IssueNumberInputSchema = v.object({
-  issueNumber: v.pipe(v.number(), v.integer(), v.minValue(1)),
-});
+const IssueNumberInputSchema = v.object({ issueNumber: PositiveIntSchema });
 
 const CreateConversationInputSchema = v.object({
   title: v.pipe(v.string(), v.minLength(1), v.maxLength(200)),
-  prompt: v.pipe(v.string(), v.minLength(1), v.maxLength(MAX_INPUT_CHARS)),
-  messageId: v.pipe(v.string(), v.minLength(1), v.maxLength(128)),
+  prompt: PromptSchema,
+  messageId: NonEmptyIdSchema,
   targetRepos: v.optional(TargetReposArraySchema, () => []),
 });
 
 const ContinueConversationInputSchema = v.object({
-  issueNumber: v.pipe(v.number(), v.integer(), v.minValue(1)),
-  prompt: v.pipe(v.string(), v.minLength(1), v.maxLength(MAX_INPUT_CHARS)),
-  messageId: v.pipe(v.string(), v.minLength(1), v.maxLength(128)),
+  issueNumber: PositiveIntSchema,
+  prompt: PromptSchema,
+  messageId: NonEmptyIdSchema,
   targetRepos: v.optional(TargetReposArraySchema),
 });
 
@@ -112,42 +112,110 @@ function wsOrigin(requestUrl: string): string {
   return url.origin;
 }
 
-export function getConversationStub(env: WorkerEnv, issueNumber: number): DurableObjectStub {
+type ConversationStub = DurableObjectStub<ConversationSessionDO>;
+
+export function getConversationStub(env: WorkerEnv, issueNumber: number): ConversationStub {
   const conversationId = makeConversationId(env.GITHUB_CENTRAL_REPO_ID, issueNumber);
-  const id = env.CONVERSATION_SESSION.idFromName(conversationId);
-  return env.CONVERSATION_SESSION.get(id);
+  return env.CONVERSATION_SESSION.get(env.CONVERSATION_SESSION.idFromName(conversationId));
 }
 
+async function getSnapshotOrThrow(stub: ConversationStub) {
+  const snapshot = await stub.getSnapshot();
+  if (!snapshot) throw new ORPCError("NOT_FOUND", { message: "Conversation not found" });
+  return snapshot;
+}
+
+function checkTargetRepos(env: WorkerEnv, requested: readonly string[]): string[] {
+  const repoCheck = validateRequestedTargetRepos(
+    requested,
+    parseAllowedRepos(env.ALLOWED_TARGET_REPOS),
+  );
+  if (!repoCheck.ok) {
+    throw new ORPCError("FORBIDDEN", {
+      message: "One or more requested repositories are not in the server allowlist",
+      data: { error: "disallowed_target_repos", rejected: repoCheck.rejected },
+    });
+  }
+  return repoCheck.normalized;
+}
+
+/**
+ * A run whose runner is not connected may have ended without telling us (crash, cancellation,
+ * or the checkpoint upload that follows `runner.complete`). Ask GitHub and settle it.
+ */
 async function reconcileIfRunnerOffline(
   ctx: Pick<OrpcContext, "env" | "getGitHub">,
-  stub: DurableObjectStub,
+  stub: ConversationStub,
   state: SessionState,
 ): Promise<SessionState> {
   if (!state.activeRun || state.runnerConnection === "online") {
     return state;
   }
   try {
-    const gh = ctx.getGitHub(ctx.env);
-    const runInfo = await gh.getWorkflowRun(state.activeRun.runId);
+    const runInfo = await ctx.getGitHub(ctx.env).getWorkflowRun(state.activeRun.runId);
     if (runInfo.status === "completed") {
-      const recRes = await stub.fetch("https://do.internal/internal/reconcile-run", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          runId: state.activeRun.runId,
-          attempt: state.activeRun.attempt,
-          conclusion: runInfo.conclusion,
-        }),
-      });
-      if (recRes.ok) {
-        const recBody = (await recRes.json()) as { state?: SessionState };
-        if (recBody.state) return recBody.state;
-      }
+      const result = await stub.reconcileCompletedRun(
+        state.activeRun.runId,
+        state.activeRun.attempt,
+        runInfo.conclusion,
+      );
+      if (result.ok) return result.state;
     }
   } catch {
     // Do not fail state read if GitHub API is temporarily unreachable
   }
   return state;
+}
+
+/**
+ * Reserve the conversation, dispatch the workflow, then attach the run. Reserving first means a
+ * rejected dispatch never starts a GitHub Actions run nobody is listening to.
+ */
+async function dispatchRun(
+  ctx: OrpcContext,
+  stub: ConversationStub,
+  params: {
+    issueNumber: number;
+    prompt: string;
+    messageId: string;
+    targetRepos: string[];
+    continuationRunId?: number;
+  },
+): Promise<SessionState> {
+  const reservation = await stub.reserveDispatch(params.messageId);
+  if (!reservation.ok) {
+    throw new ORPCError("CONFLICT", {
+      message: reservation.error,
+      data: { error: reservation.error },
+    });
+  }
+
+  let runRef: RunRef;
+  try {
+    runRef = await ctx.getGitHub(ctx.env).dispatchWorkflow({
+      issueNumber: params.issueNumber,
+      prompt: params.prompt,
+      targetRepos: params.targetRepos,
+      continuationRunId: params.continuationRunId,
+      workerWsUrl: `${wsOrigin(ctx.requestUrl)}/ws/runner/${params.issueNumber}`,
+    });
+  } catch (err) {
+    await stub.releaseDispatch(reservation.previousStatus);
+    throw err;
+  }
+
+  const registered = await stub.registerDispatchedRun({
+    runRef,
+    initialPromptMessageId: params.messageId,
+    initialPromptText: params.prompt,
+  });
+  if (!registered.ok) {
+    throw new ORPCError("CONFLICT", {
+      message: registered.error,
+      data: { error: registered.error },
+    });
+  }
+  return registered.state;
 }
 
 const authed = os.$context<OrpcContext>();
@@ -172,154 +240,71 @@ export const appRouter = {
     }),
 
     create: authed.input(CreateConversationInputSchema).handler(async ({ input, context }) => {
-      const allowed = parseAllowedRepos(context.env.ALLOWED_TARGET_REPOS);
-      const repoCheck = validateRequestedTargetRepos(input.targetRepos, allowed);
-      if (!repoCheck.ok) {
-        throw new ORPCError("FORBIDDEN", {
-          message: "One or more requested repositories are not in the server allowlist",
-          data: { error: "disallowed_target_repos", rejected: repoCheck.rejected },
-        });
-      }
-
-      const gh = context.getGitHub(context.env);
-      const issue = await gh.createConversationIssue({
+      const targetRepos = checkTargetRepos(context.env, input.targetRepos);
+      const issue = await context.getGitHub(context.env).createConversationIssue({
         title: input.title,
-        targetRepos: repoCheck.normalized,
+        targetRepos,
       });
 
       const stub = getConversationStub(context.env, issue.issueNumber);
-      await stub.fetch("https://do.internal/internal/init", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          repositoryId: context.env.GITHUB_CENTRAL_REPO_ID,
-          issueNumber: issue.issueNumber,
-          issueUrl: issue.htmlUrl,
-          title: issue.title,
-          targetRepos: repoCheck.normalized,
-        }),
+      await stub.init({
+        repositoryId: context.env.GITHUB_CENTRAL_REPO_ID,
+        issueNumber: issue.issueNumber,
+        issueUrl: issue.htmlUrl,
+        title: issue.title,
+        targetRepos,
       });
-
-      const runRef = await gh.dispatchWorkflow({
+      const state = await dispatchRun(context, stub, {
         issueNumber: issue.issueNumber,
         prompt: input.prompt,
-        targetRepos: repoCheck.normalized,
-        workerWsUrl: `${wsOrigin(context.requestUrl)}/ws/runner/${issue.issueNumber}`,
+        messageId: input.messageId,
+        targetRepos,
       });
-
-      const dispatchRes = await stub.fetch("https://do.internal/internal/dispatch", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          runRef,
-          initialPromptMessageId: input.messageId,
-          initialPromptText: input.prompt,
-        }),
-      });
-      const dispatchBody = (await dispatchRes.json()) as { state?: SessionState };
-      return { issue, state: dispatchBody.state };
+      return { issue, state };
     }),
 
     get: authed.input(IssueNumberInputSchema).handler(async ({ input, context }) => {
       const stub = getConversationStub(context.env, input.issueNumber);
-      const res = await stub.fetch("https://do.internal/internal/state");
-      if (res.status === 404) {
-        throw new ORPCError("NOT_FOUND", { message: "Conversation not found" });
-      }
-      const body = (await res.json()) as {
-        state: SessionState;
-        jsx: string;
-        jsxFinalized: boolean;
-        chatMessages: ChatRecord[];
-      };
-      const state = await reconcileIfRunnerOffline(context, stub, body.state);
-      return { ...body, state };
+      const snapshot = await getSnapshotOrThrow(stub);
+      const state = await reconcileIfRunnerOffline(context, stub, snapshot.state);
+      return { ...snapshot, state };
     }),
 
     reconcile: authed.input(IssueNumberInputSchema).handler(async ({ input, context }) => {
       const stub = getConversationStub(context.env, input.issueNumber);
-      const res = await stub.fetch("https://do.internal/internal/state");
-      if (!res.ok) {
-        throw new ORPCError("NOT_FOUND", { message: "Conversation not found" });
-      }
-      const { state } = (await res.json()) as { state: SessionState };
-      const nextState = await reconcileIfRunnerOffline(context, stub, state);
-      return { state: nextState };
+      const { state } = await getSnapshotOrThrow(stub);
+      return { state: await reconcileIfRunnerOffline(context, stub, state) };
     }),
 
     continue: authed.input(ContinueConversationInputSchema).handler(async ({ input, context }) => {
       const stub = getConversationStub(context.env, input.issueNumber);
-      const stateRes = await stub.fetch("https://do.internal/internal/state");
-      if (!stateRes.ok) {
-        throw new ORPCError("NOT_FOUND", { message: "Conversation not found" });
-      }
-      const { state: rawState } = (await stateRes.json()) as { state: SessionState };
-      const state = await reconcileIfRunnerOffline(context, stub, rawState);
-
-      const targetRepos = input.targetRepos ?? state.targetRepos;
-      const allowed = parseAllowedRepos(context.env.ALLOWED_TARGET_REPOS);
-      const repoCheck = validateRequestedTargetRepos(targetRepos, allowed);
-      if (!repoCheck.ok) {
-        throw new ORPCError("FORBIDDEN", {
-          message: "One or more requested repositories are not in the server allowlist",
-          data: { error: "disallowed_target_repos", rejected: repoCheck.rejected },
-        });
-      }
-
-      const gh = context.getGitHub(context.env);
-      const runRef = await gh.dispatchWorkflow({
+      const snapshot = await getSnapshotOrThrow(stub);
+      const state = await reconcileIfRunnerOffline(context, stub, snapshot.state);
+      const nextState = await dispatchRun(context, stub, {
         issueNumber: input.issueNumber,
         prompt: input.prompt,
-        targetRepos: repoCheck.normalized,
+        messageId: input.messageId,
+        targetRepos: checkTargetRepos(context.env, input.targetRepos ?? state.targetRepos),
         continuationRunId: state.lastCheckpointRun?.runId,
-        workerWsUrl: `${wsOrigin(context.requestUrl)}/ws/runner/${input.issueNumber}`,
       });
-
-      const dispatchRes = await stub.fetch("https://do.internal/internal/dispatch", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          runRef,
-          initialPromptMessageId: input.messageId,
-          initialPromptText: input.prompt,
-        }),
-      });
-      if (!dispatchRes.ok) {
-        const errBody = (await dispatchRes.json()) as { error?: string };
-        throw new ORPCError("CONFLICT", { message: errBody.error ?? "Dispatch conflict" });
-      }
-      return (await dispatchRes.json()) as { ok: boolean; state: SessionState };
+      return { state: nextState };
     }),
 
     cancel: authed.input(IssueNumberInputSchema).handler(async ({ input, context }) => {
       const stub = getConversationStub(context.env, input.issueNumber);
-      const stateRes = await stub.fetch("https://do.internal/internal/state");
-      if (!stateRes.ok) {
-        throw new ORPCError("NOT_FOUND", { message: "Conversation not found" });
-      }
-      const { state } = (await stateRes.json()) as { state: SessionState };
-
+      const { state } = await getSnapshotOrThrow(stub);
       if (state.activeRun) {
-        const gh = context.getGitHub(context.env);
-        await gh.cancelWorkflowRun(state.activeRun.runId);
+        await context.getGitHub(context.env).cancelWorkflowRun(state.activeRun.runId);
       }
-
-      const cancelRes = await stub.fetch("https://do.internal/internal/cancel", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ runId: state.activeRun?.runId }),
-      });
-      return (await cancelRes.json()) as { ok: boolean; state: SessionState };
+      return { state: await stub.markRunCancelled(state.activeRun?.runId) };
     }),
 
     finalize: authed.input(IssueNumberInputSchema).handler(async ({ input, context }) => {
       const stub = getConversationStub(context.env, input.issueNumber);
-      const stateRes = await stub.fetch("https://do.internal/internal/state");
-      if (!stateRes.ok) {
-        throw new ORPCError("NOT_FOUND", { message: "Conversation not found" });
+      const { state, jsx } = await getSnapshotOrThrow(stub);
+      if (state.status === "dispatching" || state.status === "running") {
+        throw new ORPCError("CONFLICT", { message: "Wait for the run to finish before saving" });
       }
-      const { state, jsx } = (await stateRes.json()) as { state: SessionState; jsx: string };
-
       if (!jsx.trim()) {
         throw new ORPCError("BAD_REQUEST", { message: "No JSX to finalize" });
       }
@@ -340,13 +325,14 @@ export const appRouter = {
             type: "generic",
             body: jsx,
           })
-        : { supported: false, artifactId: null, htmlUrl: null, fallbackRequired: true };
+        : null;
 
       const refRun = state.activeRun ?? state.lastCheckpointRun;
       let artifactSaved: "saved" | "failed" = htmlSave.supported ? "saved" : "failed";
       let artifactId = htmlSave.artifactId;
       let artifactUrl = htmlSave.htmlUrl;
-      let sourceArtifactUrl = jsxSave.htmlUrl;
+      let sourceArtifactUrl = jsxSave?.htmlUrl ?? null;
+      let usedActionsArtifactFallback = false;
 
       if (htmlSave.fallbackRequired && refRun) {
         const runArtifacts = await gh.listRunArtifacts(refRun.runId);
@@ -358,39 +344,32 @@ export const appRouter = {
           artifactId = slideArt.id;
           sourceArtifactUrl = slideArt.archiveDownloadUrl;
           artifactUrl = `https://github.com/${context.env.GITHUB_CENTRAL_OWNER}/${context.env.GITHUB_CENTRAL_REPO}/actions/runs/${refRun.runId}`;
+          usedActionsArtifactFallback = true;
         }
       }
 
-      if (refRun) {
-        const confirmRes = await stub.fetch("https://do.internal/internal/confirm-persistence", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            runId: refRun.runId,
-            attempt: refRun.attempt,
-            persistence: {
-              artifactSaved,
-              artifactId,
-              artifactUrl,
-              artifactChecksum: built.checksumSha256,
-              sourceArtifactUrl,
-            },
-            finalStatus: "idle",
-          }),
+      const confirmed = await stub.confirmPersistence({
+        revision: state.revision,
+        run: state.activeRun,
+        persistence: {
+          artifactSaved,
+          artifactId,
+          artifactUrl,
+          artifactChecksum: built.checksumSha256,
+          sourceArtifactUrl,
+        },
+      });
+      if (!confirmed.ok) {
+        throw new ORPCError("CONFLICT", {
+          message: "Slides changed while saving; save again to record the latest revision",
+          data: { error: confirmed.error },
         });
-        const confirm = (await confirmRes.json()) as { state?: SessionState };
-        return {
-          artifact: built,
-          issueArtifactsSupported: htmlSave.supported,
-          usedActionsArtifactFallback: htmlSave.fallbackRequired && artifactSaved === "saved",
-          confirm,
-        };
       }
-
       return {
         artifact: built,
         issueArtifactsSupported: htmlSave.supported,
-        usedActionsArtifactFallback: false,
+        usedActionsArtifactFallback,
+        state: confirmed.state,
       };
     }),
   },

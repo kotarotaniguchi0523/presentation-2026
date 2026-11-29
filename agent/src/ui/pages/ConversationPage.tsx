@@ -1,5 +1,5 @@
 import { Link, getRouteApi, useNavigate } from "@tanstack/solid-router";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/solid-query";
+import { useMutation, useQuery } from "@tanstack/solid-query";
 import {
   AlertDialog,
   AlertDialogBackdrop,
@@ -38,20 +38,13 @@ export function ConversationWorkspacePage() {
   const params = conversationRouteApi.useParams();
   const search = conversationRouteApi.useSearch();
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
 
   const issueNumber = createMemo(() => {
     const n = Number.parseInt(params().issueNumber, 10);
     return Number.isSafeInteger(n) && n > 0 ? n : null;
   });
 
-  const detailQuery = useQuery(() =>
-    ctx().orpc.conversations.get.queryOptions({
-      input: { issueNumber: issueNumber() ?? 1 },
-      enabled: issueNumber() !== null,
-    }),
-  );
-
+  // The DO WebSocket is the single source of conversation state: it sends a full snapshot on connect.
   const live = createConversationSocket(issueNumber);
   let bridge: PreviewBridgeHandle | null = null;
   const [deckState, setDeckState] = createSignal<DeckStateInfo>({
@@ -81,15 +74,6 @@ export function ConversationWorkspacePage() {
   );
 
   createEffect(
-    () => detailQuery.data,
-    (data) => {
-      if (data) {
-        live.syncInitialData(data);
-      }
-    },
-  );
-
-  createEffect(
     () => live.lastError(),
     (err) => {
       if (err) toast.error(err);
@@ -107,10 +91,24 @@ export function ConversationWorkspacePage() {
     },
   );
 
-  const activeState = createMemo(() => live.state() ?? detailQuery.data?.state ?? null);
+  const activeState = live.state;
   const isRunning = createMemo(() => {
     const s = activeState()?.status;
     return s === "running" || s === "dispatching";
+  });
+  const isFinalizing = createMemo(() => activeState()?.status === "finalizing");
+
+  // A run without a connected runner may have ended on GitHub's side (crash, cancel, or the
+  // checkpoint upload after Claude exits). Poll the reconcile endpoint until the DO settles it;
+  // the resulting state arrives over the WebSocket.
+  useQuery(() => {
+    const state = activeState();
+    return ctx().orpc.conversations.reconcile.queryOptions({
+      input: { issueNumber: issueNumber() ?? 1 },
+      enabled:
+        issueNumber() !== null && state?.activeRun != null && state.runnerConnection === "offline",
+      refetchInterval: 10_000,
+    });
   });
 
   const suggestionsQuery = useQuery(() =>
@@ -132,11 +130,6 @@ export function ConversationWorkspacePage() {
       onSuccess: () => {
         setDraft("");
         toast.info("前回セッションを引き継いで新しい Run を起動しました");
-        void queryClient.invalidateQueries({
-          queryKey: ctx().orpc.conversations.get.key({
-            input: { issueNumber: issueNumber() ?? 1 },
-          }),
-        });
       },
       onError: (err) => toast.error(err instanceof Error ? err.message : "継続に失敗しました"),
     }),
@@ -184,7 +177,7 @@ export function ConversationWorkspacePage() {
   const sendPromptText = (text: string) => {
     const num = issueNumber();
     const cleaned = text.trim();
-    if (!cleaned || !num) return;
+    if (!cleaned || !num || isFinalizing()) return;
 
     const viewContext = buildViewContext();
 
@@ -329,9 +322,11 @@ export function ConversationWorkspacePage() {
                   }
                 }}
                 placeholder={
-                  isRunning()
-                    ? "実行中セッションへ追加指示を送信（Ctrl+Enter）"
-                    : "前回のセッションを引き継いで追加指示（Ctrl+Enter）"
+                  isFinalizing()
+                    ? "前回 Run のセッション保存が終わるまでお待ちください"
+                    : isRunning()
+                      ? "実行中セッションへ追加指示を送信（Ctrl+Enter）"
+                      : "前回のセッションを引き継いで追加指示（Ctrl+Enter）"
                 }
               />
             </Field>
@@ -394,10 +389,10 @@ export function ConversationWorkspacePage() {
               <Button
                 type="submit"
                 class="btn-primary btn-sm"
-                disabled={!draft().trim() || continueMut.isPending}
+                disabled={!draft().trim() || continueMut.isPending || isFinalizing()}
                 data-agent-confirm="エージェントへ追加指示を送信します"
               >
-                {isRunning() ? "追加指示を送信" : "継続実行"}
+                {isFinalizing() ? "保存処理中…" : isRunning() ? "追加指示を送信" : "継続実行"}
               </Button>
             </div>
           </form>
@@ -476,7 +471,7 @@ export function ConversationWorkspacePage() {
           <div class="preview-footer">
             <Button
               class="btn-primary btn-sm"
-              disabled={finalizeMut.isPending || deckState().total === 0}
+              disabled={finalizeMut.isPending || isRunning() || deckState().total === 0}
               data-agent-confirm="現在のスライドを GitHub Issue Artifact として確定保存します"
               onClick={() => {
                 const num = issueNumber();
