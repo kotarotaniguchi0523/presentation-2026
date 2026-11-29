@@ -38,13 +38,8 @@ export interface PendingInputRecord {
 export interface DispatchReservation {
   messageId: string;
   previousStatus: ExecutionStatus;
-  /** Epoch ms after which the claim no longer blocks other dispatches. */
+  /** Epoch ms after which the claim is void: it blocks nothing and can no longer attach a run. */
   expiresAt: number;
-  /**
-   * The claim expired and its status was put back. The row stays so a cancel that arrives
-   * later can still stop the slow dispatch from attaching.
-   */
-  settled: boolean;
 }
 
 export interface ResumeBundle {
@@ -116,8 +111,7 @@ export class ConversationStore {
         id INTEGER PRIMARY KEY CHECK (id = 1),
         message_id TEXT NOT NULL,
         previous_status TEXT NOT NULL,
-        expires_at INTEGER NOT NULL,
-        settled INTEGER NOT NULL
+        expires_at INTEGER NOT NULL
       )
     `);
     this.sql.exec(`
@@ -191,26 +185,22 @@ export class ConversationStore {
 
   getDispatchReservation(): DispatchReservation | null {
     const row = this.sql
-      .exec(
-        "SELECT message_id, previous_status, expires_at, settled FROM dispatch_claim WHERE id = 1",
-      )
+      .exec("SELECT message_id, previous_status, expires_at FROM dispatch_claim WHERE id = 1")
       .toArray()[0];
     if (!row) return null;
     return {
       messageId: String(row.message_id),
       previousStatus: row.previous_status as ExecutionStatus,
       expiresAt: Number(row.expires_at),
-      settled: Number(row.settled) === 1,
     };
   }
 
   setDispatchReservation(reservation: DispatchReservation): void {
     this.sql.exec(
-      "INSERT OR REPLACE INTO dispatch_claim (id, message_id, previous_status, expires_at, settled) VALUES (1, ?, ?, ?, ?)",
+      "INSERT OR REPLACE INTO dispatch_claim (id, message_id, previous_status, expires_at) VALUES (1, ?, ?, ?)",
       reservation.messageId,
       reservation.previousStatus,
       reservation.expiresAt,
-      reservation.settled ? 1 : 0,
     );
   }
 

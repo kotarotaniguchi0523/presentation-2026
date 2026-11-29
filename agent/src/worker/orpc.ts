@@ -206,7 +206,12 @@ async function dispatchRun(
 
   // From here a workflow is running: if it cannot be attached (cancelled meanwhile, or the DO
   // call failed), stop it rather than leave a run nobody listens to.
-  const stopOrphan = () => gh.cancelWorkflowRun(runRef.runId).catch(() => undefined);
+  // Resolves to the run id when GitHub would not stop it, so the user can be told.
+  const stopOrphan = () =>
+    gh.cancelWorkflowRun(runRef.runId).then(
+      () => undefined,
+      () => runRef.runId,
+    );
   let registered: Awaited<ReturnType<ConversationStub["registerDispatchedRun"]>>;
   try {
     registered = await stub.registerDispatchedRun({
@@ -219,8 +224,11 @@ async function dispatchRun(
     throw err;
   }
   if (!registered.ok) {
-    await stopOrphan();
-    throw conflict(registered.error);
+    const unstoppedRunId = await stopOrphan();
+    throw new ORPCError("CONFLICT", {
+      message: registered.error,
+      data: { error: registered.error, unstoppedRunId },
+    });
   }
   return registered.state;
 }
@@ -302,21 +310,24 @@ export const appRouter = {
 
     cancel: authed.input(IssueNumberInputSchema).handler(async ({ input, context }) => {
       const stub = getConversationStub(context.env, input.issueNumber);
+      // The conversation always stops when asked; a GitHub run that would not stop (or had
+      // already finished) is reported back rather than failing the cancel.
       const state = orThrowNotFound(await stub.getState());
       const gh = context.getGitHub(context.env);
-      if (state.activeRun) await gh.cancelWorkflowRun(state.activeRun.runId);
+      const unstopped: number[] = [];
+      const stopOnGitHub = (runId: number) =>
+        gh.cancelWorkflowRun(runId).catch(() => {
+          unstopped.push(runId);
+        });
+      if (state.activeRun) await stopOnGitHub(state.activeRun.runId);
       const { state: cancelled, cancelledRun } = orThrowNotFound(
         await stub.markRunCancelled(state.activeRun?.runId),
       );
-      // A dispatch that attached after we read the state was cancelled in the DO; stop it on
-      // GitHub too. The cancel already applies here, so a failure is reported, not thrown.
-      let unstoppedRunId: number | undefined;
+      // A dispatch that attached after we read the state was cancelled in the DO; stop it too.
       if (cancelledRun && cancelledRun.runId !== state.activeRun?.runId) {
-        await gh.cancelWorkflowRun(cancelledRun.runId).catch(() => {
-          unstoppedRunId = cancelledRun.runId;
-        });
+        await stopOnGitHub(cancelledRun.runId);
       }
-      return { state: cancelled, unstoppedRunId };
+      return { state: cancelled, unstoppedRunId: unstopped.at(-1) };
     }),
 
     finalize: authed.input(IssueNumberInputSchema).handler(async ({ input, context }) => {

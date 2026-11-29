@@ -34,6 +34,13 @@ const ACK_LABEL: Record<string, string> = {
   model_accepted: "モデル受理",
 };
 
+/** A GitHub Actions run kept going although nothing listens to it any more. */
+function warnUnstoppedRun(runId: number) {
+  toast.warning("会話は停止しましたが GitHub 側の Run を止められませんでした", {
+    description: `Run #${runId} を GitHub Actions で確認して手動で停止してください。`,
+  });
+}
+
 /** Composer copy per mode: talking to the live run, waiting for its checkpoint, or continuing. */
 const COMPOSER_TEXT = {
   finalizing: {
@@ -153,19 +160,23 @@ export function ConversationWorkspacePage() {
         setDraft("");
         toast.info("前回セッションを引き継いで新しい Run を起動しました");
       },
-      onError: (err) => toast.error(err instanceof Error ? err.message : "継続に失敗しました"),
+      onError: (err) => {
+        const unstopped = (err as { data?: { unstoppedRunId?: unknown } }).data?.unstoppedRunId;
+        if (typeof unstopped === "number") warnUnstoppedRun(unstopped);
+        else toast.error(err instanceof Error ? err.message : "継続に失敗しました");
+      },
     }),
   );
 
   const cancelMut = useMutation(() =>
     ctx().orpc.conversations.cancel.mutationOptions({
       onSuccess: (res) => {
-        if (res.unstoppedRunId === undefined) {
+        if (res.unstoppedRunId !== undefined) {
+          warnUnstoppedRun(res.unstoppedRunId);
+        } else if (res.state.status === "cancelled") {
           toast.info("Workflow Run をキャンセルしました");
         } else {
-          toast.warning("会話は停止しましたが GitHub 側の Run を止められませんでした", {
-            description: `Run #${res.unstoppedRunId} を GitHub Actions で確認して手動で停止してください。`,
-          });
+          toast.info("停止しようとした Run は既に入れ替わっていました");
         }
       },
       onError: (err) => toast.error(err instanceof Error ? err.message : "停止に失敗しました"),

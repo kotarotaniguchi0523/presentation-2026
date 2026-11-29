@@ -216,17 +216,16 @@ export class ConversationCoordinator {
   }
 
   /**
-   * The stored state, after undoing a reservation whose Worker never came back (it died between
-   * reserving and attaching), so the conversation does not sit in "dispatching" with no run.
+   * The stored state, after undoing a reservation whose Worker did not come back in time (it died
+   * or stalled between reserving and attaching), so the conversation does not sit in
+   * "dispatching" with no run. Its late attach is refused (see registerDispatchedRun).
    * While a reservation is live nothing else writes the status, so it is still "dispatching".
    */
   private currentState(): SessionState | null {
     const state = this.store.getState();
     const reservation = this.store.getDispatchReservation();
-    if (!state || !reservation || reservation.settled || Date.now() < reservation.expiresAt) {
-      return state;
-    }
-    this.store.setDispatchReservation({ ...reservation, settled: true });
+    if (!state || !reservation || Date.now() < reservation.expiresAt) return state;
+    this.store.clearDispatchReservation();
     return this.saveAndBroadcast({ ...state, status: reservation.previousStatus });
   }
 
@@ -246,7 +245,6 @@ export class ConversationCoordinator {
       messageId,
       previousStatus: state.status,
       expiresAt: Date.now() + DISPATCH_RESERVATION_TTL_MS,
-      settled: false,
     });
     this.saveAndBroadcast({ ...state, status: "dispatching", activeRun: null });
     return { ok: true };
@@ -256,26 +254,23 @@ export class ConversationCoordinator {
   releaseDispatch(messageId: string): void {
     const reservation = this.store.getDispatchReservation();
     const state = this.store.getState();
-    // After a cancel the reservation is gone, so the status the user asked for stays. (After
-    // expiry the same previous status was already put back; restoring it again changes nothing.)
+    // After a cancel or expiry the reservation is gone, so the status set since then stays.
     if (!state || reservation?.messageId !== messageId) return;
     this.store.clearDispatchReservation();
     this.saveAndBroadcast({ ...state, status: reservation.previousStatus });
   }
 
   /**
-   * Attach the dispatched run. Only the dispatch holding the claim may: one that was released,
-   * cancelled or replaced by a newer dispatch (after its claim expired) is refused, and the
-   * Worker stops its workflow.
+   * Attach the dispatched run. Only the dispatch holding a live claim may: one that was
+   * released, cancelled, replaced, or that outlived its claim (the page has already gone back to
+   * the previous status) is refused, and the Worker stops its workflow.
    */
   registerDispatchedRun(params: {
     runRef: RunRef;
     initialPromptMessageId: string;
     initialPromptText: string;
   }): Result<{ state: SessionState }> {
-    // The stored state, not currentState(): settling an expired claim we are about to consume
-    // would only flash the old status at browsers before the run shows up.
-    const state = this.store.getState();
+    const state = this.currentState();
     if (!state) return { ok: false, error: "not_initialized" };
     if (this.store.getDispatchReservation()?.messageId !== params.initialPromptMessageId) {
       return { ok: false, error: "dispatch_withdrawn" };

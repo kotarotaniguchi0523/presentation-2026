@@ -565,14 +565,15 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
         type: "state",
         state: { status: "cancelled" },
       });
-      // A late register from the dead dispatch can still attach, since nothing else claimed it
+      // The page has gone back to "cancelled": a late attach from that dispatch is refused
       expect(
         coord.registerDispatchedRun({
           runRef: RUN,
           initialPromptMessageId: "m-1",
           initialPromptText: "x",
-        }).ok,
-      ).toBe(true);
+        }),
+      ).toEqual({ ok: false, error: "dispatch_withdrawn" });
+      expect(coord.getState()).toMatchObject({ status: "cancelled", activeRun: null });
     } finally {
       vi.useRealTimers();
     }
@@ -1014,7 +1015,7 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
     }
   });
 
-  it("attaches a slow dispatch after its claim expired without flashing the old status", () => {
+  it("refuses a dispatch that outlived its claim even if nothing read the state meanwhile", () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date("2026-11-29T00:00:00Z"));
@@ -1023,20 +1024,20 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
       coord.attachSocket(browser, { role: "browser", connectedAt: "" });
       expect(coord.reserveDispatch("m-1").ok).toBe(true);
       vi.setSystemTime(new Date("2026-11-29T00:01:30Z"));
-      const before = browser.parsedMessages().length;
       expect(
         coord.registerDispatchedRun({
           runRef: RUN,
           initialPromptMessageId: "m-1",
           initialPromptText: "x",
-        }).ok,
-      ).toBe(true);
-      const states = browser
-        .parsedMessages<{ type: string; state?: { status: string } }>()
-        .slice(before)
-        .filter((m) => m.type === "state")
-        .map((m) => m.state?.status);
-      expect(states).toEqual(["dispatching"]);
+        }),
+      ).toEqual({ ok: false, error: "dispatch_withdrawn" });
+      expect(coord.getState()).toMatchObject({ status: "idle", activeRun: null });
+      expect(
+        browser
+          .parsedMessages<{ type: string; state?: { status: string } }>()
+          .filter((m) => m.type === "state")
+          .at(-1)?.state?.status,
+      ).toBe("idle");
     } finally {
       vi.useRealTimers();
     }

@@ -344,27 +344,42 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     expect(h.calls.cancelled).toEqual([7001]);
   });
 
-  it("leaves the conversation running when GitHub refuses the cancel", async () => {
+  it("stops the conversation and reports the run GitHub would not stop", async () => {
     const h = await createWorkerHarness({
       github: {
         async cancelWorkflowRun() {
-          await new Promise((resolve) => setTimeout(resolve, 0));
+          // GitHub answers after the DO would have: only an awaited call is reported
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          throw new Error("GitHub 409: run already completed");
+        },
+      },
+    });
+    await h.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" });
+    const res = await h.client.conversations.cancel({ issueNumber: 12 });
+    expect(res).toMatchObject({
+      state: { status: "cancelled", activeRun: null },
+      unstoppedRunId: 7001,
+    });
+  });
+
+  it("tells the user about a withdrawn dispatch's workflow that GitHub would not stop", async () => {
+    let harness!: Awaited<ReturnType<typeof createWorkerHarness>>;
+    harness = await createWorkerHarness({
+      github: {
+        async dispatchWorkflow() {
+          await harness.client.conversations.cancel({ issueNumber: 12 });
+          return { repositoryId: "999888", runId: 4343, attempt: 1 };
+        },
+        async cancelWorkflowRun() {
           throw new Error("GitHub 503");
         },
       },
     });
-    const { state: before } = await h.client.conversations.create({
-      title: "T",
-      prompt: "p",
-      messageId: "m-1",
-    });
-    await expect(h.client.conversations.cancel({ issueNumber: 12 })).rejects.toMatchObject({
-      status: 500,
-    });
-    const after = h.conversation(12).getState()!;
-    expect({ status: after.status, activeRun: after.activeRun }).toEqual({
-      status: before.status,
-      activeRun: before.activeRun,
+    await expect(
+      harness.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" }),
+    ).rejects.toMatchObject({
+      status: 409,
+      data: { error: "dispatch_withdrawn", unstoppedRunId: 4343 },
     });
   });
 
