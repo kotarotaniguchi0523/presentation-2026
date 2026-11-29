@@ -1049,6 +1049,54 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
     }
   });
 
+  it("lets a cancel free a conversation stuck in dispatching with no run or claim behind it", () => {
+    const coord = setup();
+    expect(coord.reserveDispatch("m-1").ok).toBe(true);
+    // As if an attach had consumed the claim and then failed before saving the run
+    (
+      coord as unknown as { store: { clearDispatchReservation(): void } }
+    ).store.clearDispatchReservation();
+    expect(coord.getState()).toMatchObject({ status: "dispatching", activeRun: null });
+    expect(coord.markRunCancelled()?.state.status).toBe("cancelled");
+    expect(coord.reserveDispatch("m-2").ok).toBe(true);
+  });
+
+  it("undoes an expired claim before deciding there is something to cancel", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-11-29T00:00:00Z"));
+      const coord = setup();
+      expect(coord.reserveDispatch("m-1").ok).toBe(true);
+      vi.setSystemTime(new Date("2026-11-29T00:01:30Z"));
+      expect(coord.markRunCancelled()).toEqual({
+        state: expect.objectContaining({ status: "idle" }),
+        cancelledRun: null,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still cancels a run that reported a terminal status but was never settled", () => {
+    const coord = setup();
+    const runner = startRun(coord);
+    coord.handleWebSocketMessage(
+      runner,
+      JSON.stringify({
+        type: "runner.event",
+        eventId: "st-x",
+        runId: RUN.runId,
+        attempt: RUN.attempt,
+        revision: 0,
+        payload: { type: "run.status", status: "failed" },
+      }),
+    );
+    expect(coord.markRunCancelled()).toMatchObject({
+      state: { status: "cancelled", activeRun: null },
+      cancelledRun: RUN,
+    });
+  });
+
   it("leaves a conversation with nothing to cancel as it is", () => {
     const coord = setup();
     startRun(coord);

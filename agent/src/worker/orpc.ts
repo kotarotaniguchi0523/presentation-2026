@@ -224,8 +224,13 @@ async function dispatchRun(
     // (Run ids are unique per workflow run, so the id alone identifies it.)
     const stored = await stub.getState().catch(() => undefined);
     if (stored?.activeRun?.runId === runRef.runId) return stored;
-    await stub.releaseDispatch(params.messageId).catch(() => undefined);
+    console.error("registerDispatchedRun failed", err);
+    // Free the conversation only once the workflow is stopped (one run at a time); a claim on a
+    // run GitHub would not stop simply expires.
     const unstoppedRunIds = await stopOrphan();
+    if (unstoppedRunIds.length === 0) {
+      await stub.releaseDispatch(params.messageId).catch(() => undefined);
+    }
     throw new ORPCError("INTERNAL_SERVER_ERROR", {
       message: "Attaching the run failed",
       data: { error: "attach_failed", unstoppedRunIds },
@@ -327,7 +332,7 @@ export const appRouter = {
       if (activeRun) {
         await gh.cancelWorkflowRun(activeRun.runId).catch((err: unknown) => {
           throw new ORPCError("BAD_GATEWAY", {
-            message: `GitHub did not stop Run #${activeRun.runId}; it is still running. Try again.`,
+            message: `GitHub did not confirm that Run #${activeRun.runId} stopped. Try again.`,
             data: { error: "github_cancel_failed", runId: activeRun.runId },
             cause: err,
           });

@@ -423,6 +423,11 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
       message: "Attaching the run failed",
       data: { error: "attach_failed", unstoppedRunIds: [7001] },
     });
+    // The workflow may still be running, so the conversation stays claimed (one run at a time)
+    expect(h.conversation(12).getState()!.status).toBe("dispatching");
+    await expect(
+      h.client.conversations.continue({ issueNumber: 12, prompt: "p", messageId: "m-2" }),
+    ).rejects.toMatchObject({ status: 409 });
   });
 
   it("keeps the run when GitHub refuses to stop it, so a second workflow cannot start", async () => {
@@ -442,7 +447,7 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     });
     await expect(h.client.conversations.cancel({ issueNumber: 12 })).rejects.toMatchObject({
       status: 502,
-      message: "GitHub did not stop Run #7001; it is still running. Try again.",
+      message: "GitHub did not confirm that Run #7001 stopped. Try again.",
       data: { error: "github_cancel_failed", runId: 7001 },
     });
     const after = h.conversation(12).getState()!;

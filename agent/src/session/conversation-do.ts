@@ -374,12 +374,13 @@ export class ConversationCoordinator {
    * cancels that workflow too.
    */
   markRunCancelled(runId?: number): { state: SessionState; cancelledRun: RunRef | null } | null {
-    const state = this.store.getState();
+    const state = this.currentState();
     if (!state) return null;
     // A cancel aimed at a particular run never touches anything newer (including a reservation),
-    // and with nothing running or being dispatched there is nothing to cancel.
-    const nothingToCancel =
-      state.activeRun === null && this.store.getDispatchReservation() === null;
+    // and with nothing attached and nothing in progress (a live claim reads as "dispatching")
+    // there is nothing to cancel. An in-progress status with no run behind it is a stuck
+    // conversation, and cancelling is its way out.
+    const nothingToCancel = state.activeRun === null && !this.isOccupied(state);
     if ((runId !== undefined && state.activeRun?.runId !== runId) || nothingToCancel) {
       return { state, cancelledRun: null };
     }

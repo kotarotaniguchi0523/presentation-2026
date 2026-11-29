@@ -23,7 +23,8 @@ import {
   type PreviewBridgeHandle,
 } from "../SlidePreviewFrame";
 import { isRunStreaming } from "../../protocol";
-import { unstoppedRunsOf, warnUnstoppedRuns } from "../unstopped-runs";
+import { describeRpcError, unstoppedRunsOf } from "../rpc-errors";
+import { warnUnstoppedRuns } from "../unstopped-runs";
 import { createConversationSocket } from "../useConversationSocket";
 import { createVoiceInputController, type VoiceInputState } from "../voice-moonshine";
 
@@ -155,9 +156,8 @@ export function ConversationWorkspacePage() {
         toast.info("前回セッションを引き継いで新しい Run を起動しました");
       },
       onError: (err) => {
-        const unstopped = unstoppedRunsOf(err);
-        if (unstopped.length > 0) warnUnstoppedRuns(unstopped);
-        else toast.error(err instanceof Error ? err.message : "継続に失敗しました");
+        toast.error(describeRpcError(err, "継続に失敗しました"));
+        warnUnstoppedRuns(unstoppedRunsOf(err));
       },
     }),
   );
@@ -165,11 +165,14 @@ export function ConversationWorkspacePage() {
   const cancelMut = useMutation(() =>
     ctx().orpc.conversations.cancel.mutationOptions({
       onSuccess: (res) => {
-        if (res.unstoppedRunIds.length > 0) warnUnstoppedRuns(res.unstoppedRunIds);
-        else if (res.state.status === "cancelled") toast.info("Workflow Run をキャンセルしました");
-        else toast.info("停止しようとした Run は既に終了していたか、別の Run に代わっていました");
+        toast.info(
+          res.state.status === "cancelled"
+            ? "会話の Run を停止しました"
+            : "停止しようとした Run は既に終了していたか、別の Run に代わっていました",
+        );
+        warnUnstoppedRuns(res.unstoppedRunIds);
       },
-      onError: (err) => toast.error(err instanceof Error ? err.message : "停止に失敗しました"),
+      onError: (err) => toast.error(describeRpcError(err, "停止に失敗しました")),
     }),
   );
 

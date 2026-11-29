@@ -147,6 +147,7 @@ describe("Phase C TDD: TanStack Router Valibot search schemas & Moonshine voice 
 
 import { formatPromptWithContext } from "../runner/claude-bridge";
 import { contrastRatio, parseCssColor } from "../src/slides/measure-slide";
+import { describeRpcError, unstoppedRunsOf } from "../src/ui/rpc-errors";
 
 describe("Browser-side suraido.js layout measurement & Claude Code feedback", () => {
   it("computes WCAG contrast ratios accurately for light and dark pairs", () => {
@@ -255,5 +256,30 @@ describe("Browser-side suraido.js layout measurement & Claude Code feedback", ()
     expect(prompt).toContain("Slide 2 (clip_bottom): Slide content overflows bottom by 120px");
     expect(prompt).toContain("Slide 2 (small_text):");
     expect(prompt).toContain("はみ出しを直して");
+  });
+});
+
+describe("RPC error wording on the page", () => {
+  const rpcError = (data: unknown) => Object.assign(new Error("server text"), { data });
+
+  it("explains the server's known failures in Japanese and falls back to the message", () => {
+    expect(describeRpcError(rpcError({ error: "github_cancel_failed", runId: 7 }), "x")).toBe(
+      "GitHub が Run #7 の停止を確認できませんでした。もう一度お試しください。",
+    );
+    expect(describeRpcError(rpcError({ error: "attach_failed" }), "x")).toBe(
+      "Run を会話に接続できませんでした。もう一度お試しください。",
+    );
+    expect(describeRpcError(rpcError({ error: "dispatch_withdrawn" }), "x")).toBe(
+      "この Run の起動は取り消されました。",
+    );
+    expect(describeRpcError(rpcError({ error: "run_already_active" }), "x")).toBe("server text");
+    expect(describeRpcError("not an error", "fallback")).toBe("fallback");
+  });
+
+  it("reads the runs an error says were left running, ignoring anything malformed", () => {
+    expect(unstoppedRunsOf(rpcError({ unstoppedRunIds: [1, "2", 3] }))).toEqual([1, 3]);
+    expect(unstoppedRunsOf(rpcError({ unstoppedRunIds: "1" }))).toEqual([]);
+    expect(unstoppedRunsOf(rpcError(undefined))).toEqual([]);
+    expect(unstoppedRunsOf(null)).toEqual([]);
   });
 });

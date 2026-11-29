@@ -8,9 +8,3 @@ export function warnUnstoppedRuns(runIds: readonly number[]): void {
     });
   }
 }
-
-/** The run ids an RPC error reports as left running (see dispatchRun in worker/orpc.ts). */
-export function unstoppedRunsOf(err: unknown): number[] {
-  const ids = (err as { data?: { unstoppedRunIds?: unknown } } | null)?.data?.unstoppedRunIds;
-  return Array.isArray(ids) ? ids.filter((id): id is number => typeof id === "number") : [];
-}

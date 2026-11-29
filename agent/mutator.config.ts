@@ -13,6 +13,7 @@ export default defineConfig({
     "src/worker/app.ts",
     "src/slides/measure-slide.ts",
     "src/ui/useConversationSocket.ts",
+    "src/ui/rpc-errors.ts",
   ],
   vitestConfig: "vitest.mutator.config.ts",
   concurrency: 2,
