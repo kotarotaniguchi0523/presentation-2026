@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { MAX_EVENT_BUFFER } from "../src/protocol";
+import { MAX_EVENT_BUFFER, MAX_PENDING_INPUTS } from "../src/protocol";
 import {
   ConversationCoordinator,
   type DurableObjectStateLike,
   type WebSocketLike,
 } from "../src/session/conversation-do";
+import { ConversationStore } from "../src/session/storage";
 import { createSqliteStorage } from "./helpers/fake-do";
 
 class MockSocket implements WebSocketLike {
@@ -203,7 +204,7 @@ describe("Phase 1: SQLite-backed Durable Object coordinator", () => {
     expect(runnerWs2.closed?.code).toBe(4001);
   });
 
-  it("compacts SQLite chunks, supports afterSeq browser resume, rejects stale runs, and preserves buffers if artifact save fails", async () => {
+  it("compacts SQLite chunks and supports afterSeq browser resume across the compaction boundary", async () => {
     const { ctx } = createMockDoState();
     const coord = new ConversationCoordinator(ctx, () => 1_700_000_000);
 
@@ -301,85 +302,6 @@ describe("Phase 1: SQLite-backed Durable Object coordinator", () => {
     expect(reconstructed.length).toBe(
       "<Deck><Slide><Heading>".length + (totalChunks - 2) + "</Heading></Slide></Deck>".length,
     );
-
-    // Runner completion keeps the run active as "finalizing" until GitHub reports the workflow done,
-    // because the durable checkpoint is uploaded after Claude exits.
-    coord.handleWebSocketMessage(
-      runnerWs,
-      JSON.stringify({
-        type: "runner.complete",
-        runId: 2001,
-        attempt: 1,
-        exitCode: 0,
-        sessionSaved: true,
-        finalJsx: reconstructed,
-      }),
-    );
-    const finalizing = coord.getSnapshot()!.state;
-    expect(finalizing.status).toBe("finalizing");
-    expect(finalizing.activeRun?.runId).toBe(2001);
-    // The checkpoint only counts once the workflow that uploads it has succeeded
-    expect(finalizing.lastCheckpointRun).toBeNull();
-    expect(coord.reserveDispatch("too-early")).toMatchObject({
-      ok: false,
-      error: "run_already_active",
-    });
-
-    const reconciled = coord.reconcileCompletedRun(2001, 1, "success");
-    expect(reconciled.ok && reconciled.state.status).toBe("idle");
-    expect(reconciled.ok && reconciled.state.activeRun).toBeNull();
-    expect(reconciled.ok && reconciled.state.lastCheckpointRun?.runId).toBe(2001);
-    const revision = coord.getSnapshot()!.state.revision;
-
-    // Failed artifact save MUST NOT purge temporary buffers (Spec §5.1 & §16)
-    const failedSave = coord.confirmPersistence({
-      revision,
-      run: null,
-      persistence: { sessionSaved: "saved", artifactSaved: "failed" },
-    });
-    expect(failedSave.ok).toBe(true);
-    if (failedSave.ok) {
-      expect(failedSave.purged).toBe(false);
-    }
-
-    // Confirmed artifact save purges temporary chunks cleanly
-    const okSave = coord.confirmPersistence({
-      revision,
-      run: null,
-      persistence: {
-        sessionSaved: "saved",
-        artifactSaved: "saved",
-        artifactId: "art-1",
-        artifactUrl: "https://github.com/owner/central/issues/7",
-        artifactChecksum: "abc123",
-      },
-    });
-    expect(okSave.ok).toBe(true);
-    if (okSave.ok) {
-      expect(okSave.purged).toBe(true);
-      expect(okSave.state.lastCheckpointRun?.runId).toBe(2001);
-      expect(okSave.state.status).toBe("idle");
-    }
-
-    // Reserving locks out a second dispatch (double click) before any workflow is started
-    const reservation = coord.reserveDispatch("init-7-run2");
-    expect(reservation.ok).toBe(true);
-    expect(coord.reserveDispatch("init-7-run2-dup")).toMatchObject({ ok: false });
-    expect(coord.reserveDispatch("init-7-run2")).toMatchObject({ ok: false });
-
-    // Subsequent continuation run attaches cleanly and rejects a save built before it started
-    const nextRun = coord.registerDispatchedRun({
-      runRef: { repositoryId: "repo-123", runId: 2002, attempt: 1 },
-      initialPromptMessageId: "init-7-run2",
-      initialPromptText: "Refine slide 1",
-    });
-    expect(nextRun.ok).toBe(true);
-    const staleConfirm = coord.confirmPersistence({
-      revision,
-      run: null,
-      persistence: { artifactSaved: "saved" },
-    });
-    expect(staleConfirm.ok).toBe(false);
   });
 });
 
@@ -681,6 +603,37 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
     expect(coord.isActiveRun({ ...RUN, attempt: 2 })).toBe(false);
   });
 
+  it("keeps the streamed events when the artifact save failed, and folds them once it succeeds", () => {
+    const coord = setup();
+    complete(coord, startRun(coord), true);
+    const { revision, lastSeq } = coord.getState()!;
+    expect(
+      coord.confirmPersistence({ revision, run: RUN, persistence: { artifactSaved: "failed" } }),
+    ).toMatchObject({
+      ok: true,
+      purged: false,
+      state: { persistence: { artifactSaved: "failed" } },
+    });
+    expect(coord.getSnapshot()!.state.lastSeq).toBe(lastSeq);
+    const browser = new MockSocket();
+    coord.attachSocket(browser, { role: "browser", connectedAt: "" });
+    const before = browser.parsedMessages<{ events: unknown[] }>()[0]!.events.length;
+    expect(before).toBeGreaterThan(0);
+
+    expect(
+      coord.confirmPersistence({ revision, run: RUN, persistence: { artifactSaved: "saved" } }),
+    ).toMatchObject({
+      ok: true,
+      purged: true,
+    });
+    const after = new MockSocket();
+    coord.attachSocket(after, { role: "browser", connectedAt: "" });
+    expect(after.parsedMessages<{ events: unknown[]; jsxFinalized: boolean }>()[0]).toMatchObject({
+      events: [],
+      jsxFinalized: true,
+    });
+  });
+
   it("accepts a save of the finalizing run and rejects saves built from an older revision or run", () => {
     const coord = setup();
     complete(coord, startRun(coord), true);
@@ -979,5 +932,251 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("Browser commands", () => {
+  const RUN = { repositoryId: "repo-1", runId: 501, attempt: 1 };
+  type Msg = {
+    type: string;
+    code?: string;
+    message?: string;
+    event?: { event: Record<string, unknown> };
+  };
+
+  function setup(withRun = true) {
+    const { ctx } = createMockDoState();
+    const coord = new ConversationCoordinator(ctx, () => 1_700_000_000);
+    coord.init({
+      repositoryId: "repo-1",
+      issueNumber: 3,
+      issueUrl: null,
+      title: "T",
+      targetRepos: [],
+    });
+    if (withRun) {
+      coord.reserveDispatch("m-run");
+      coord.registerDispatchedRun({
+        runRef: RUN,
+        initialPromptMessageId: "m-run",
+        initialPromptText: "x",
+      });
+    }
+    const browser = new MockSocket();
+    coord.attachSocket(browser, { role: "browser", connectedAt: "" });
+    const send = (cmd: unknown) => coord.handleWebSocketMessage(browser, JSON.stringify(cmd));
+    const last = () => browser.parsedMessages<Msg>().at(-1);
+    return { coord, browser, send, last };
+  }
+
+  function connectRunner(coord: ConversationCoordinator) {
+    const runner = new MockSocket();
+    coord.attachSocket(runner, {
+      role: "runner",
+      connectedAt: "",
+      exp: 1_700_000_999,
+      runId: 501,
+      attempt: 1,
+    });
+    coord.handleWebSocketMessage(
+      runner,
+      JSON.stringify({ type: "runner.hello", runId: 501, attempt: 1, resumed: false }),
+    );
+    return runner;
+  }
+
+  it("rejects malformed commands and input when no run reads it", () => {
+    const { send, last } = setup(false);
+    send({ type: "dance" });
+    expect(last()).toEqual({
+      type: "error",
+      code: "invalid_command",
+      message: "Malformed client command",
+    });
+    send({ type: "input", messageId: "m-1", text: "hi" });
+    expect(last()).toEqual({
+      type: "error",
+      code: "no_active_run",
+      message: "No active run; dispatch a new run via HTTP API to continue the conversation.",
+    });
+    send({ type: "interrupt", commandId: "c-1" });
+    expect(last()).toEqual({
+      type: "error",
+      code: "no_active_run",
+      message: "No active run to interrupt",
+    });
+  });
+
+  it("acknowledges input at the DO, forwards it to a connected runner once, and ignores a re-send", () => {
+    const { coord, browser, send, last } = setup();
+    const runner = connectRunner(coord);
+    send({
+      type: "input",
+      messageId: "in-1",
+      text: "make it shorter",
+      viewContext: { slideIndex: 1, slideCount: 3 },
+    });
+    expect(last()?.event?.event).toEqual({
+      type: "input.ack",
+      messageId: "in-1",
+      stage: "do_accepted",
+    });
+    expect(runner.parsedMessages().filter((m) => m.type === "do.input")).toEqual([
+      {
+        type: "do.input",
+        messageId: "in-1",
+        text: "make it shorter",
+        viewContext: { slideIndex: 1, slideCount: 3 },
+      },
+    ]);
+    const seen = browser.parsedMessages().length;
+    send({ type: "input", messageId: "in-1", text: "make it shorter" });
+    expect(
+      runner.parsedMessages<{ type: string }>().filter((m) => m.type === "do.input"),
+    ).toHaveLength(1);
+    expect(browser.parsedMessages()).toHaveLength(seen); // a re-send is silent, not an error
+    // Each message id gets its own ack event
+    send({ type: "input", messageId: "in-2", text: "and bolder" });
+    expect(last()?.event?.event).toEqual({
+      type: "input.ack",
+      messageId: "in-2",
+      stage: "do_accepted",
+    });
+  });
+
+  it("refuses input once the buffer for an offline runner is full", () => {
+    const { send, last } = setup();
+    for (let i = 0; i < MAX_PENDING_INPUTS; i++)
+      send({ type: "input", messageId: `q-${i}`, text: "x" });
+    expect(last()?.event?.event).toMatchObject({
+      type: "input.ack",
+      messageId: `q-${MAX_PENDING_INPUTS - 1}`,
+    });
+    send({ type: "input", messageId: "q-over", text: "x" });
+    expect(last()).toEqual({
+      type: "error",
+      code: "input_buffer_full",
+      message: "Pending input buffer limit reached",
+    });
+  });
+
+  it("sends an interrupt to the runner once per command, or explains that it is offline", () => {
+    const { coord, send, last } = setup();
+    send({ type: "interrupt", commandId: "c-off" });
+    expect(last()?.event?.event).toEqual({
+      type: "interrupt.result",
+      commandId: "c-off",
+      stopped: false,
+      resumable: false,
+      detail: "Runner is currently offline; use workflow cancellation to stop the CI job.",
+    });
+    send({ type: "interrupt", commandId: "c-off-2" });
+    expect(last()?.event?.event).toMatchObject({ type: "interrupt.result", commandId: "c-off-2" });
+    const runner = connectRunner(coord);
+    send({ type: "interrupt", commandId: "c-1" });
+    send({ type: "interrupt", commandId: "c-1" });
+    expect(runner.parsedMessages().filter((m) => m.type === "do.interrupt")).toEqual([
+      { type: "do.interrupt", commandId: "c-1" },
+    ]);
+  });
+
+  it("answers a resume with the events after the browser's position", () => {
+    const { coord, send, last } = setup();
+    const runner = connectRunner(coord);
+    for (const [i, text] of ["<Deck>", "<Slide>"].entries()) {
+      coord.handleWebSocketMessage(
+        runner,
+        JSON.stringify({
+          type: "runner.event",
+          eventId: `e-${i}`,
+          runId: 501,
+          attempt: 1,
+          revision: 1,
+          payload: { type: "jsx.delta", text },
+        }),
+      );
+    }
+    const { lastSeq } = coord.getState()!;
+    send({ type: "resume", afterSeq: lastSeq - 1 });
+    expect(last()).toMatchObject({
+      type: "snapshot",
+      fullReload: false,
+      events: [{ seq: lastSeq }],
+    });
+  });
+});
+
+describe("ConversationStore.buildResumeBundle", () => {
+  function storeWithEvents(count: number) {
+    const store = new ConversationStore(createSqliteStorage());
+    store.initConversation({
+      repositoryId: "r",
+      issueNumber: 1,
+      issueUrl: null,
+      title: "T",
+      targetRepos: [],
+    });
+    for (let i = 1; i <= count; i++) {
+      store.appendRunEvent({
+        eventId: `e-${i}`,
+        runId: 1,
+        attempt: 1,
+        revision: 1,
+        payload: { type: "jsx.delta", text: `${i},` },
+      });
+    }
+    return store;
+  }
+  const seqs = (bundle: { events: Array<{ seq: number }> }) => bundle.events.map((e) => e.seq);
+
+  it("sends everything on a first connect and only newer events on a resume", () => {
+    const store = storeWithEvents(3);
+    const first = store.buildResumeBundle(0);
+    expect(first).toMatchObject({
+      fullReload: true,
+      jsxSnapshot: "",
+      snapshotSeq: 0,
+      jsxFinalized: false,
+    });
+    expect(seqs(first)).toEqual([1, 2, 3]);
+    expect(first.droppedGap).toBeUndefined();
+    const resumed = store.buildResumeBundle(2);
+    expect(resumed).toMatchObject({ fullReload: false, jsxSnapshot: "" });
+    expect(seqs(resumed)).toEqual([3]);
+  });
+
+  it("falls back to a full reload with the gap named once the browser's position was compacted away", () => {
+    const store = storeWithEvents(MAX_EVENT_BUFFER + 1); // compacts the oldest 100
+    const full = store.buildResumeBundle(0);
+    expect(full.snapshotSeq).toBe(100);
+    expect(full.droppedGap).toBeUndefined(); // a first connect has nothing to miss
+    expect(full.jsxSnapshot.split(",").filter(Boolean)).toHaveLength(100);
+    expect(seqs(full)[0]).toBe(101);
+
+    // The oldest retained event is 101: a browser at 100 can still resume, one at 99 cannot
+    const edge = store.buildResumeBundle(100);
+    expect(edge).toMatchObject({ fullReload: false, jsxSnapshot: "" });
+    expect(edge.droppedGap).toBeUndefined();
+    expect(seqs(edge)[0]).toBe(101);
+    const behind = store.buildResumeBundle(99);
+    expect(behind).toMatchObject({ fullReload: true, droppedGap: { fromSeq: 100, toSeq: 100 } });
+    expect(behind.jsxSnapshot).toBe(full.jsxSnapshot);
+    expect(seqs(behind)[0]).toBe(101);
+  });
+
+  it("reports whether the snapshot is final", () => {
+    const store = storeWithEvents(1);
+    store.markJsxFinalized("<Deck/>");
+    expect(store.buildResumeBundle(0)).toMatchObject({
+      fullReload: true,
+      jsxSnapshot: "<Deck/>",
+      jsxFinalized: true,
+    });
+  });
+
+  it("refuses to build a bundle for a conversation that does not exist", () => {
+    expect(() => new ConversationStore(createSqliteStorage()).buildResumeBundle(0)).toThrow(
+      "Conversation not initialized",
+    );
   });
 });

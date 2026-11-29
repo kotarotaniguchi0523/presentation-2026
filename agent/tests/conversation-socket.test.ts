@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { createRoot, flush } from "solid-js";
+import { createRoot, createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { PreviewHostMessage, RunEvent, SessionState } from "../src/protocol";
 import type { PreviewBridgeHandle } from "../src/ui/SlidePreviewFrame";
@@ -7,6 +7,7 @@ import { createConversationSocket } from "../src/ui/useConversationSocket";
 
 class FakeSocket {
   static instances: FakeSocket[] = [];
+  closed = false;
   static readonly OPEN = 1;
   readyState = 0;
   sent: string[] = [];
@@ -22,6 +23,7 @@ class FakeSocket {
   }
   close() {
     this.readyState = 3;
+    this.closed = true;
   }
   open() {
     this.readyState = FakeSocket.OPEN;
@@ -146,8 +148,9 @@ describe("Conversation WebSocket store", () => {
     dispose();
   });
 
-  it("replaces everything on a full reload", () => {
-    const { live, socket, dispose } = connect();
+  it("replaces everything on a full reload and shows it in an attached preview", () => {
+    const { live, socket, previews, bridge, dispose } = connect();
+    live.setPreviewBridge(bridge);
     socket.receive(
       snapshot({ fullReload: true, jsxSnapshot: "<Old>", snapshotSeq: 5, events: [] }),
     );
@@ -155,6 +158,14 @@ describe("Conversation WebSocket store", () => {
       snapshot({ fullReload: true, jsxSnapshot: "<New>", snapshotSeq: 1, events: [] }),
     );
     expect(live.jsxSnapshot()).toBe("<New>");
+    expect(live.state()).toEqual(STATE);
+    expect(previews.at(-1)).toEqual({
+      channel: "suraido-preview",
+      type: "jsx.snapshot",
+      revision: 1,
+      text: "<New>",
+      finalized: false,
+    });
     // and a later event after the reload's snapshotSeq is applied
     socket.receive({ type: "event", event: delta(2, "<More>") });
     expect(live.jsxSnapshot()).toBe("<New><More>");
@@ -259,7 +270,7 @@ describe("Conversation WebSocket store", () => {
   it("sends input and interrupts only over an open socket", () => {
     const { live, socket, dispose } = connect();
     const id = live.sendInput("add a slide", { slideIndex: 0, slideCount: 1 });
-    expect(id).toEqual(expect.any(String));
+    expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
     expect(JSON.parse(socket.sent[0]!)).toEqual({
       type: "input",
       messageId: id,
@@ -269,7 +280,10 @@ describe("Conversation WebSocket store", () => {
     flush();
     expect(live.chatMessages().at(-1)).toMatchObject({ id, role: "user", text: "add a slide" });
     live.sendInterrupt();
-    expect(JSON.parse(socket.sent[1]!)).toMatchObject({ type: "interrupt" });
+    expect(JSON.parse(socket.sent[1]!)).toEqual({
+      type: "interrupt",
+      commandId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    });
 
     socket.readyState = 3;
     expect(live.sendInput("lost", undefined)).toBeNull();
@@ -277,6 +291,247 @@ describe("Conversation WebSocket store", () => {
     flush();
     expect(socket.sent).toHaveLength(2);
     expect(live.lastError()).toBe("WebSocket が未接続のため中断要求を送信できません");
+    dispose();
+  });
+
+  function mount(issue: () => number | null) {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeSocket);
+    let dispose!: () => void;
+    const live = createRoot((d) => {
+      dispose = d;
+      return createConversationSocket(issue);
+    });
+    return { live, dispose };
+  }
+
+  it("starts empty and disconnected, connects over ws: or wss:, and reports the connection state", () => {
+    const { live, dispose } = mount(() => 4);
+    // Before the first flush nothing has run yet
+    expect([
+      live.state(),
+      live.chatMessages(),
+      live.jsxSnapshot(),
+      live.lastError(),
+      live.droppedGap(),
+    ]).toEqual([null, [], "", null, null]);
+    expect(live.socketState()).toBe("disconnected");
+    flush();
+    expect(live.socketState()).toBe("connecting");
+    const socket = FakeSocket.instances.at(-1)!;
+    expect(socket.url).toBe(`ws://${window.location.host}/ws/browser/4?afterSeq=0`);
+    socket.open();
+    flush();
+    expect(live.socketState()).toBe("connected");
+    socket.onerror?.();
+    flush();
+    expect(live.lastError()).toBe("WebSocket 通信エラーが発生しました");
+    dispose();
+
+    vi.stubGlobal("location", { protocol: "https:", host: "agent.example" });
+    const secure = mount(() => 4);
+    flush();
+    expect(FakeSocket.instances.at(-1)!.url).toBe("wss://agent.example/ws/browser/4?afterSeq=0");
+    secure.dispose();
+  });
+
+  it("reconnects with exponential backoff capped at 15s, and resets the backoff once connected", () => {
+    const { live, dispose } = mount(() => 4);
+    flush();
+    const opened = () => FakeSocket.instances.length;
+    const dropAndWait = (ms: number) => {
+      FakeSocket.instances.at(-1)!.drop();
+      flush();
+      expect(live.socketState()).toBe("reconnecting");
+      vi.advanceTimersByTime(ms - 1);
+      const before = opened();
+      vi.advanceTimersByTime(1);
+      flush();
+      expect(opened()).toBe(before + 1);
+      expect(live.socketState()).toBe("reconnecting");
+    };
+    dropAndWait(1000);
+    dropAndWait(2000);
+    dropAndWait(4000);
+    dropAndWait(8000);
+    dropAndWait(15_000);
+    dropAndWait(15_000);
+    FakeSocket.instances.at(-1)!.open();
+    flush();
+    expect(live.socketState()).toBe("connected");
+    dropAndWait(1000);
+    dispose();
+  });
+
+  it("closes the socket and cancels a pending retry when the page goes away", () => {
+    const { live, dispose } = mount(() => 1);
+    flush();
+    const socket = FakeSocket.instances.at(-1)!;
+    socket.open();
+    socket.drop(); // a retry is now pending
+    flush();
+    expect(live.socketState()).toBe("reconnecting");
+    dispose();
+    expect(socket.closed).toBe(true);
+    vi.advanceTimersByTime(60_000);
+    expect(FakeSocket.instances).toEqual([socket]);
+    // Late events from the closed socket change nothing
+    socket.onopen?.();
+    flush();
+    expect(live.socketState()).toBe("reconnecting");
+    const other = mount(() => 2);
+    flush();
+    const second = FakeSocket.instances.at(-1)!;
+    second.open();
+    flush();
+    other.dispose();
+    second.onclose?.();
+    flush();
+    expect(other.live.socketState()).toBe("connected");
+    vi.advanceTimersByTime(60_000);
+    expect(FakeSocket.instances).toHaveLength(2);
+  });
+
+  it("clears the previous conversation and does not connect without one", () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeSocket);
+    let setNum!: (n: number | null) => void;
+    let dispose!: () => void;
+    const previews: PreviewHostMessage[] = [];
+    const live = createRoot((d) => {
+      dispose = d;
+      const [num, set] = createSignal<number | null>(1);
+      setNum = set;
+      return createConversationSocket(num);
+    });
+    flush();
+    const first = FakeSocket.instances.at(-1)!;
+    first.open();
+    first.receive({
+      ...snapshot({ fullReload: true, jsxSnapshot: "<A>", snapshotSeq: 3, events: [] }),
+      chatMessages: [{ id: "u-1", role: "user", text: "hi", createdAt: "2026-11-29T00:00:00Z" }],
+      droppedGap: { fromSeq: 1, toSeq: 2 },
+    });
+    expect(live.state()?.issueNumber).toBe(1);
+    first.onerror?.();
+    first.receive({ type: "event", event: delta(4, "<B>") });
+    live.setPreviewBridge({ post: (m) => previews.push(m), navigate() {} });
+    first.drop();
+
+    setNum(2);
+    flush();
+    expect(first.closed).toBe(true);
+    const second = FakeSocket.instances.at(-1)!;
+    expect(second.url).toMatch(/\/ws\/browser\/2\?afterSeq=0$/);
+    expect([
+      live.state(),
+      live.chatMessages(),
+      live.jsxSnapshot(),
+      live.lastError(),
+      live.droppedGap(),
+    ]).toEqual([null, [], "", null, null]);
+    expect(previews.at(-1)).toEqual({
+      channel: "suraido-preview",
+      type: "jsx.snapshot",
+      revision: 0,
+      text: "",
+      finalized: false,
+    });
+    vi.advanceTimersByTime(60_000); // the first conversation's retry never fires
+    expect(FakeSocket.instances.filter((s) => s.url.includes("/ws/browser/1"))).toHaveLength(1);
+
+    setNum(null);
+    flush();
+    expect(second.closed).toBe(true);
+    expect(live.socketState()).toBe("disconnected");
+    expect(FakeSocket.instances.at(-1)).toBe(second);
+    dispose();
+  });
+
+  it("ignores binary frames and ends the preview when the run finishes or starts finalizing", () => {
+    const { live, socket, previews, bridge, dispose } = connect();
+    live.setPreviewBridge(bridge);
+    socket.receive(snapshot({ fullReload: true, jsxSnapshot: "<A>", snapshotSeq: 1, events: [] }));
+    socket.onmessage?.({ data: new ArrayBuffer(4) as unknown as string });
+    flush();
+    expect(live.jsxSnapshot()).toBe("<A>");
+    socket.receive(event(2, { type: "run.status", status: "running" }));
+    expect(previews.at(-1)?.type).toBe("jsx.snapshot");
+    socket.receive(event(3, { type: "run.status", status: "finalizing" }));
+    expect(previews.at(-1)).toEqual({ channel: "suraido-preview", type: "end", revision: 2 });
+    // A preview that reloads afterwards gets the deck as final
+    live.setPreviewBridge(bridge);
+    expect(previews.at(-1)).toMatchObject({ type: "jsx.snapshot", finalized: true });
+    // Dropping the bridge does not replay to anything
+    const count = previews.length;
+    live.setPreviewBridge(null);
+    expect(previews).toHaveLength(count);
+    dispose();
+  });
+
+  it("describes every interrupt outcome and keeps one copy of a re-sent chat message", () => {
+    const { live, socket, dispose } = connect();
+    socket.receive(snapshot({ fullReload: true, jsxSnapshot: "", snapshotSeq: 1, events: [] }));
+    socket.receive(
+      event(2, {
+        type: "interrupt.result",
+        commandId: "a",
+        stopped: true,
+        resumable: false,
+        detail: "SIGINT",
+      }),
+    );
+    socket.receive(
+      event(3, {
+        type: "interrupt.result",
+        commandId: "b",
+        stopped: false,
+        resumable: false,
+        detail: "no child",
+      }),
+    );
+    socket.receive(
+      event(4, { type: "interrupt.result", commandId: "c", stopped: false, resumable: false }),
+    );
+    expect(live.chatMessages().map((m) => [m.id, m.text])).toEqual([
+      ["sys-2", "中断しました (新規Runが必要): SIGINT"],
+      ["sys-3", "中断失敗: no child"],
+      ["sys-4", "中断失敗: unknown"],
+    ]);
+    socket.receive(event(5, { type: "text.delta", text: "a" }));
+    expect(live.chatMessages().at(-1)).toMatchObject({ id: "assistant-5", role: "assistant" });
+
+    const message = { id: "u-9", role: "user", text: "first", createdAt: "2026-11-29T00:00:00Z" };
+    socket.receive({ type: "chat.append", message });
+    socket.receive({
+      type: "chat.append",
+      message: { ...message, text: "updated", ackStage: "do_accepted" },
+    });
+    expect(live.chatMessages().filter((m) => m.id === "u-9")).toEqual([
+      { ...message, text: "updated", ackStage: "do_accepted" },
+    ]);
+    socket.receive({ type: "error", message: "rate limited", code: "x" });
+    expect(live.lastError()).toBe("rate limited");
+    socket.onmessage?.({ data: "{not json" });
+    flush();
+    expect(live.lastError()).toBe("rate limited");
+    dispose();
+  });
+
+  it("falls back to time-based ids where crypto.randomUUID is unavailable, and says why input was lost", () => {
+    const { live, socket, dispose } = connect();
+    vi.stubGlobal("crypto", {});
+    vi.setSystemTime(1_700_000_000_000);
+    expect(live.sendInput("x")).toBe("msg-1700000000000");
+    live.sendInterrupt();
+    expect(JSON.parse(socket.sent[1]!)).toEqual({
+      type: "interrupt",
+      commandId: "int-1700000000000",
+    });
+    socket.readyState = 3;
+    expect(live.sendInput("y")).toBeNull();
+    flush();
+    expect(live.lastError()).toBe("WebSocket が未接続のため直接入力できません");
     dispose();
   });
 });

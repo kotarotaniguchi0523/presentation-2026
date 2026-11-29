@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, type Accessor } from "solid-js";
+import { createEffect, createSignal, type Accessor } from "solid-js";
 import * as v from "valibot";
 import {
   DoToBrowserMessageSchema,
@@ -187,15 +187,7 @@ export function createConversationSocket(
   createEffect(
     () => issueNumber(),
     (num) => {
-      if (reconnectTimer !== null) {
-        window.clearTimeout(reconnectTimer);
-        reconnectTimer = null;
-      }
-      if (ws) {
-        ws.close();
-        ws = null;
-      }
-
+      // The previous conversation's socket and retry timer were stopped by the cleanup returned below.
       lastSeq = 0;
       reconnectAttempt = 0;
       currentRevision = 0;
@@ -214,8 +206,8 @@ export function createConversationSocket(
       }
 
       let disposed = false;
+      // Only called at start and by the retry timer, which the cleanup cancels.
       const connect = () => {
-        if (disposed) return;
         setSocketState(reconnectAttempt > 0 ? "reconnecting" : "connecting");
         const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
         const url = `${protocol}//${window.location.host}/ws/browser/${num}?afterSeq=${lastSeq}`;
@@ -245,7 +237,9 @@ export function createConversationSocket(
       };
 
       connect();
-      onCleanup(() => {
+      // Solid 2.0 runs the cleanup an effect *returns* (onCleanup is ignored in the apply phase):
+      // before the next conversation connects, and when the page goes away.
+      return () => {
         disposed = true;
         if (reconnectTimer !== null) {
           window.clearTimeout(reconnectTimer);
@@ -255,7 +249,7 @@ export function createConversationSocket(
           ws.close();
           ws = null;
         }
-      });
+      };
     },
   );
 
@@ -268,9 +262,7 @@ export function createConversationSocket(
     jsxSnapshot,
     setPreviewBridge(bridge) {
       previewBridge = bridge;
-      if (bridge) {
-        replayPreviewSnapshot();
-      }
+      replayPreviewSnapshot();
     },
     sendInput(text, viewContext) {
       if (!ws || ws.readyState !== WebSocket.OPEN) {
