@@ -315,11 +315,12 @@ describe.skipIf(!fs.existsSync(CHROME_PATH) || !fs.existsSync(DIST_CLIENT))(
         expect(homeAgentCheck.labels).toContain("タイトル（任意）");
         expect(homeAgentCheck.labels).toContain("初期プロンプト");
         expect(homeAgentCheck.labels).toContain("スライド制作を開始");
+        expect(homeAgentCheck.labels).toContain("プロンプト比較");
         expect(homeAgentCheck.fillOk).toBe(true);
         expect(homeAgentCheck.confirmBlockedOk).toBe(false);
         expect(await page.getByLabel("タイトル（任意）").inputValue()).toBe("UI SDK Agent Deck");
 
-        // 2. Navigate to /conversations/1 via TanStack Router link
+        // 2. Navigate to /conversations/1 via TanStack Router link wrapped in @ui-sdk/solid Button
         await page.getByRole("link", { name: /#1 Live Streaming Deck/ }).click();
         await page.waitForURL("**/conversations/1**", { timeout: 15000 });
         await page.waitForSelector('iframe.preview-iframe[data-ready="true"]', { timeout: 15000 });
@@ -352,8 +353,21 @@ describe.skipIf(!fs.existsSync(CHROME_PATH) || !fs.existsSync(DIST_CLIENT))(
           "2枚目に比較表を追加して",
         );
 
-        // 3. Navigate to /compare and verify agent.act + side-by-side prompt comparison & dual iframes
-        await page.getByRole("link", { name: "プロンプト比較" }).click();
+        // 3. Navigate to /compare directly via agent.act() on Button-wrapped TanStack Router Link
+        const navCompareOk = await page.evaluate(async () => {
+          const w = window as unknown as {
+            agent: {
+              act(input: {
+                steps: Array<{ ref: string; action: string; args?: unknown[] }>;
+              }): Promise<{ ok: boolean }>;
+            };
+          };
+          const res = await w.agent.act({
+            steps: [{ ref: "プロンプト比較", action: "press" }],
+          });
+          return res.ok;
+        });
+        expect(navCompareOk).toBe(true);
         await page.waitForURL("**/compare**", { timeout: 15000 });
         const compareAgentOk = await page.evaluate(async () => {
           const w = window as unknown as {

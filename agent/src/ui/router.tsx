@@ -6,6 +6,8 @@ import {
   createRouter,
 } from "@tanstack/solid-router";
 import { useQuery, type QueryClient } from "@tanstack/solid-query";
+import { Button } from "@ui-sdk/solid/button";
+import { Toast, ToastClose, ToastDescription, ToastRegion, ToastTitle } from "@ui-sdk/solid/toast";
 import { Toggle } from "@ui-sdk/solid/toggle";
 import { For, Loading, Show, createSignal } from "solid-js";
 import type { AppOrpcUtils } from "./orpc-client";
@@ -37,21 +39,31 @@ function RootLayout() {
           >
             ☰
           </Toggle>
-          <Link to="/" class="topbar-brand">
+          <Button class="topbar-brand" render={(props) => <Link {...props} to="/" />}>
             GitHub-native Generative Agent
-          </Link>
+          </Button>
           <nav class="topbar-nav" aria-label="メインナビゲーション">
-            <Link to="/" class="nav-link" activeProps={{ class: "nav-link is-active" }}>
-              新規会話
-            </Link>
-            <Link
-              to="/compare"
-              search={{ left: undefined, right: undefined }}
+            <Button
               class="nav-link"
-              activeProps={{ class: "nav-link is-active" }}
+              render={(props) => (
+                <Link {...props} to="/" activeProps={{ class: "nav-link is-active" }} />
+              )}
+            >
+              新規会話
+            </Button>
+            <Button
+              class="nav-link"
+              render={(props) => (
+                <Link
+                  {...props}
+                  to="/compare"
+                  search={{ left: undefined, right: undefined }}
+                  activeProps={{ class: "nav-link is-active" }}
+                />
+              )}
             >
               プロンプト比較
-            </Link>
+            </Button>
           </nav>
         </div>
         <div class="topbar-right">
@@ -69,9 +81,14 @@ function RootLayout() {
         <aside class={`sidebar ${sidebarOpen() ? "is-open" : ""}`}>
           <div class="sidebar-header">
             <h2>会話一覧</h2>
-            <Link to="/" class="btn-primary btn-sm" onClick={() => setSidebarOpen(false)}>
+            <Button
+              class="btn-primary btn-sm"
+              aria-label="新しい会話を作成"
+              onClick={() => setSidebarOpen(false)}
+              render={(props) => <Link {...props} to="/" />}
+            >
               + 新規
-            </Link>
+            </Button>
           </div>
           <ul class="conv-list">
             <Loading fallback={<li class="muted-empty">読み込み中…</li>}>
@@ -82,19 +99,24 @@ function RootLayout() {
                 <For each={listQuery.data.conversations}>
                   {(c) => (
                     <li>
-                      <Link
-                        to="/conversations/$issueNumber"
-                        params={{ issueNumber: String(c.issueNumber) }}
-                        search={{ tab: "chat", slide: 0 }}
+                      <Button
                         class="conv-item"
-                        activeProps={{ class: "conv-item is-active" }}
                         onClick={() => setSidebarOpen(false)}
+                        render={(props) => (
+                          <Link
+                            {...props}
+                            to="/conversations/$issueNumber"
+                            params={{ issueNumber: String(c.issueNumber) }}
+                            search={{ tab: "chat", slide: 0 }}
+                            activeProps={{ class: "conv-item is-active" }}
+                          />
+                        )}
                       >
                         <span class="conv-title">
                           #{c.issueNumber} {c.title}
                         </span>
                         <span class="conv-meta">{new Date(c.updatedAt).toLocaleString()}</span>
-                      </Link>
+                      </Button>
                     </li>
                   )}
                 </For>
@@ -109,6 +131,20 @@ function RootLayout() {
           </Loading>
         </main>
       </div>
+
+      <ToastRegion class="ui-toast-region">
+        {() => (
+          <Toast class="ui-toast">
+            <div class="ui-toast-body">
+              <ToastTitle class="ui-toast-title" />
+              <ToastDescription class="ui-toast-desc" />
+            </div>
+            <ToastClose class="ui-toast-close" aria-label="通知を閉じる">
+              ×
+            </ToastClose>
+          </Toast>
+        )}
+      </ToastRegion>
     </div>
   );
 }

@@ -5,6 +5,7 @@ import { Checkbox, CheckboxGroup, CheckboxIndicator } from "@ui-sdk/solid/checkb
 import { Field, FieldLabel } from "@ui-sdk/solid/field";
 import { Input } from "@ui-sdk/solid/input";
 import { Textarea } from "@ui-sdk/solid/textarea";
+import { toast } from "@ui-sdk/solid/toast";
 import { Toggle } from "@ui-sdk/solid/toggle";
 import { For, Show, createSignal, onCleanup } from "solid-js";
 import { createVoiceInputController, type VoiceInputState } from "../voice-moonshine";
@@ -20,7 +21,6 @@ export function HomeNewConversationPage() {
   const [title, setTitle] = createSignal("");
   const [prompt, setPrompt] = createSignal("");
   const [selectedRepos, setSelectedRepos] = createSignal<string[]>([]);
-  const [errorMsg, setErrorMsg] = createSignal<string | null>(null);
   const [voiceState, setVoiceState] = createSignal<VoiceInputState>({
     status: "idle",
     progress: 0,
@@ -44,6 +44,7 @@ export function HomeNewConversationPage() {
         await queryClient.invalidateQueries({
           queryKey: ctx().orpc.conversations.list.key(),
         });
+        toast.success(`Issue #${data.issue.issueNumber} でスライド制作を開始しました`);
         await navigate({
           to: "/conversations/$issueNumber",
           params: { issueNumber: String(data.issue.issueNumber) },
@@ -51,7 +52,7 @@ export function HomeNewConversationPage() {
         });
       },
       onError: (err) => {
-        setErrorMsg(err instanceof Error ? err.message : "会話の作成に失敗しました");
+        toast.error(err instanceof Error ? err.message : "会話の作成に失敗しました");
       },
     }),
   );
@@ -60,7 +61,6 @@ export function HomeNewConversationPage() {
     ev.preventDefault();
     const p = prompt().trim();
     if (!p) return;
-    setErrorMsg(null);
     const t = title().trim() || p.slice(0, 48);
     const messageId =
       typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `msg-${Date.now()}`;
@@ -80,14 +80,6 @@ export function HomeNewConversationPage() {
           自然言語の指示と調査対象リポジトリを指定すると、GitHub Actions 上の Claude Code
           がリアルタイムでスライドを生成します。
         </p>
-
-        <Show when={errorMsg()}>
-          {(msg) => (
-            <div class="alert alert-error" role="alert">
-              {msg()}
-            </div>
-          )}
-        </Show>
 
         <form class="new-conv-form" onSubmit={handleSubmit}>
           <Field name="title" class="ui-field">

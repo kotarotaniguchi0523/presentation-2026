@@ -13,6 +13,7 @@ import { Button } from "@ui-sdk/solid/button";
 import { Field, FieldLabel } from "@ui-sdk/solid/field";
 import { Tabs, TabsList, TabsTab } from "@ui-sdk/solid/tabs";
 import { Textarea } from "@ui-sdk/solid/textarea";
+import { toast } from "@ui-sdk/solid/toast";
 import { Toggle } from "@ui-sdk/solid/toggle";
 import { Toolbar, ToolbarButton } from "@ui-sdk/solid/toolbar";
 import { For, Loading, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
@@ -64,7 +65,6 @@ export function ConversationWorkspacePage() {
     errors: [],
   });
   const [draft, setDraft] = createSignal("");
-  const [actionMsg, setActionMsg] = createSignal<string | null>(null);
   const [voiceState, setVoiceState] = createSignal<VoiceInputState>({
     status: "idle",
     progress: 0,
@@ -76,7 +76,6 @@ export function ConversationWorkspacePage() {
     () => issueNumber(),
     () => {
       setDraft("");
-      setActionMsg(null);
     },
   );
 
@@ -85,6 +84,24 @@ export function ConversationWorkspacePage() {
     (data) => {
       if (data) {
         live.syncInitialData(data);
+      }
+    },
+  );
+
+  createEffect(
+    () => live.lastError(),
+    (err) => {
+      if (err) toast.error(err);
+    },
+  );
+
+  createEffect(
+    () => live.droppedGap(),
+    (gap) => {
+      if (gap) {
+        toast.warning("一部イベントが圧縮されました", {
+          description: `seq ${gap.fromSeq}–${gap.toSeq} は最新スナップショットで復元済みです。`,
+        });
       }
     },
   );
@@ -113,34 +130,34 @@ export function ConversationWorkspacePage() {
     ctx().orpc.conversations.continue.mutationOptions({
       onSuccess: () => {
         setDraft("");
-        setActionMsg("前回セッションを引き継いで新しい Run を起動しました");
+        toast.info("前回セッションを引き継いで新しい Run を起動しました");
         void queryClient.invalidateQueries({
           queryKey: ctx().orpc.conversations.get.key({
             input: { issueNumber: issueNumber() ?? 1 },
           }),
         });
       },
-      onError: (err) => setActionMsg(err instanceof Error ? err.message : "継続に失敗しました"),
+      onError: (err) => toast.error(err instanceof Error ? err.message : "継続に失敗しました"),
     }),
   );
 
   const cancelMut = useMutation(() =>
     ctx().orpc.conversations.cancel.mutationOptions({
-      onSuccess: () => setActionMsg("Workflow Run をキャンセルしました"),
-      onError: (err) => setActionMsg(err instanceof Error ? err.message : "停止に失敗しました"),
+      onSuccess: () => toast.info("Workflow Run をキャンセルしました"),
+      onError: (err) => toast.error(err instanceof Error ? err.message : "停止に失敗しました"),
     }),
   );
 
   const finalizeMut = useMutation(() =>
     ctx().orpc.conversations.finalize.mutationOptions({
       onSuccess: (res) => {
-        setActionMsg(
+        toast.success(
           res.issueArtifactsSupported
             ? `GitHub Issue Artifact に保存しました (${res.artifact.slideCount} 枚)`
             : "HTML ビルド完了（Actions Artifact フォールバック確認済み）",
         );
       },
-      onError: (err) => setActionMsg(err instanceof Error ? err.message : "確定保存に失敗しました"),
+      onError: (err) => toast.error(err instanceof Error ? err.message : "確定保存に失敗しました"),
     }),
   );
 
@@ -228,29 +245,17 @@ export function ConversationWorkspacePage() {
             </div>
             <Show when={issueNumber()}>
               {(num) => (
-                <Link
-                  to="/compare"
-                  search={{ left: num(), right: undefined }}
+                <Button
                   class="btn-ghost btn-sm"
+                  render={(props) => (
+                    <Link {...props} to="/compare" search={{ left: num(), right: undefined }} />
+                  )}
                 >
                   他案と比較
-                </Link>
+                </Button>
               )}
             </Show>
           </div>
-
-          <Show when={live.lastError()}>
-            {(err) => <div class="alert alert-error">{err()}</div>}
-          </Show>
-          <Show when={live.droppedGap()}>
-            {(gap) => (
-              <div class="alert alert-warn">
-                一部イベント（seq {gap().fromSeq}–{gap().toSeq}
-                ）が圧縮されました。最新スナップショットで復元済みです。
-              </div>
-            )}
-          </Show>
-          <Show when={actionMsg()}>{(msg) => <div class="alert alert-info">{msg()}</div>}</Show>
 
           <div class="messages">
             <For each={live.chatMessages()}>
