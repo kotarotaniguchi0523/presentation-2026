@@ -368,6 +368,32 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     });
   });
 
+  it("also cancels on GitHub a run that attached while the cancel was in flight", async () => {
+    const h = await createWorkerHarness();
+    const coord = h.conversation(12);
+    coord.init({
+      repositoryId: "999888",
+      issueNumber: 12,
+      issueUrl: null,
+      title: "T",
+      targetRepos: [],
+    });
+    expect(coord.reserveDispatch("m-1").ok).toBe(true);
+    const markRunCancelled = coord.markRunCancelled.bind(coord);
+    coord.markRunCancelled = (runId) => {
+      // The dispatch's register lands between the handler's state read and its cancel
+      coord.registerDispatchedRun({
+        runRef: { repositoryId: "999888", runId: 9001, attempt: 1 },
+        initialPromptMessageId: "m-1",
+        initialPromptText: "p",
+      });
+      return markRunCancelled(runId);
+    };
+    const res = await h.client.conversations.cancel({ issueNumber: 12 });
+    expect(res.state).toMatchObject({ status: "cancelled", activeRun: null });
+    expect(h.calls.cancelled).toEqual([9001]);
+  });
+
   it("cancels the GitHub run and marks the conversation cancelled", async () => {
     const h = await createWorkerHarness();
     await h.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" });

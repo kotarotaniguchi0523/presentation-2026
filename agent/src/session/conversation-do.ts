@@ -223,10 +223,10 @@ export class ConversationCoordinator {
   private currentState(): SessionState | null {
     const state = this.store.getState();
     const reservation = this.store.getDispatchReservation();
-    if (!state || !reservation || Date.now() < reservation.expiresAt) {
+    if (!state || !reservation || reservation.settled || Date.now() < reservation.expiresAt) {
       return state;
     }
-    this.store.clearDispatchReservation();
+    this.store.setDispatchReservation({ ...reservation, settled: true });
     return this.saveAndBroadcast({ ...state, status: reservation.previousStatus });
   }
 
@@ -246,6 +246,7 @@ export class ConversationCoordinator {
       messageId,
       previousStatus: state.status,
       expiresAt: Date.now() + DISPATCH_RESERVATION_TTL_MS,
+      settled: false,
     });
     this.saveAndBroadcast({ ...state, status: "dispatching", activeRun: null });
     return { ok: true };
@@ -255,7 +256,8 @@ export class ConversationCoordinator {
   releaseDispatch(messageId: string): void {
     const reservation = this.store.getDispatchReservation();
     const state = this.store.getState();
-    // After a cancel the reservation is gone, so the status the user asked for stays.
+    // After a cancel the reservation is gone, so the status the user asked for stays. (After
+    // expiry the same previous status was already put back; restoring it again changes nothing.)
     if (!state || reservation?.messageId !== messageId) return;
     this.store.clearDispatchReservation();
     this.saveAndBroadcast({ ...state, status: reservation.previousStatus });
@@ -371,11 +373,18 @@ export class ConversationCoordinator {
     return { ok: true, state: updated, purged };
   }
 
-  markRunCancelled(runId?: number): SessionState | null {
+  /**
+   * Cancel the active run (or the dispatch still being made). Returns the run it stopped, which
+   * can differ from the one the caller saw if a dispatch attached in between: the Worker then
+   * cancels that workflow too.
+   */
+  markRunCancelled(runId?: number): { state: SessionState; cancelledRun: RunRef | null } | null {
     const state = this.store.getState();
     if (!state) return null;
     // A cancel aimed at a particular run never touches anything newer (including a reservation).
-    if (runId !== undefined && state.activeRun?.runId !== runId) return state;
+    if (runId !== undefined && state.activeRun?.runId !== runId) {
+      return { state, cancelledRun: null };
+    }
 
     const active = state.activeRun;
     if (active) {
@@ -406,12 +415,13 @@ export class ConversationCoordinator {
       this.store.recordIdempotencyKey(`dispatch-cancelled:${reservation.messageId}`);
       this.store.clearDispatchReservation();
     }
-    return this.saveAndBroadcast({
+    const updated = this.saveAndBroadcast({
       ...this.store.getState()!,
       status: "cancelled",
       activeRun: null,
       runnerConnection: "offline",
     });
+    return { state: updated, cancelledRun: active };
   }
 
   private handleBrowserMessage(ws: WebSocketLike, json: unknown): void {

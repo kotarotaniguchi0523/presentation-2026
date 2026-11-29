@@ -423,7 +423,10 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
   it("cancelling frees the conversation for the next dispatch", () => {
     const coord = setup();
     expect(coord.reserveDispatch("m-1").ok).toBe(true);
-    expect(coord.markRunCancelled()?.status).toBe("cancelled");
+    expect(coord.markRunCancelled()).toMatchObject({
+      state: { status: "cancelled" },
+      cancelledRun: null,
+    });
     expect(coord.reserveDispatch("m-2")).toEqual({ ok: true });
   });
 
@@ -889,9 +892,9 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
   it("ignores a cancel for a run that is no longer the active one", () => {
     const coord = setup();
     startRun(coord);
-    expect(coord.markRunCancelled(RUN.runId + 1)).toMatchObject({
-      status: "running",
-      activeRun: RUN,
+    expect(coord.markRunCancelled(RUN.runId + 1)).toEqual({
+      state: expect.objectContaining({ status: "running", activeRun: RUN }),
+      cancelledRun: null,
     });
   });
 
@@ -971,13 +974,49 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
   it("ignores a cancel aimed at an older run while a new dispatch is reserved", () => {
     const coord = setup();
     expect(coord.reserveDispatch("m-1").ok).toBe(true);
-    expect(coord.markRunCancelled(RUN.runId)).toMatchObject({ status: "dispatching" });
+    expect(coord.markRunCancelled(RUN.runId)).toEqual({
+      state: expect.objectContaining({ status: "dispatching" }),
+      cancelledRun: null,
+    });
     const attached = coord.registerDispatchedRun({
       runRef: { ...RUN, runId: 777 },
       initialPromptMessageId: "m-1",
       initialPromptText: "x",
     });
     expect(attached.ok).toBe(true);
+  });
+
+  it("reports which run a cancel stopped", () => {
+    const coord = setup();
+    startRun(coord);
+    expect(coord.markRunCancelled()).toMatchObject({
+      state: { status: "cancelled" },
+      cancelledRun: RUN,
+    });
+  });
+
+  it("still stops a slow dispatch from attaching when the cancel comes after its reservation expired", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-11-29T00:00:00Z"));
+      const coord = setup();
+      expect(coord.reserveDispatch("m-slow").ok).toBe(true);
+      vi.setSystemTime(new Date("2026-11-29T00:01:30Z"));
+      expect(coord.getState()!.status).toBe("idle"); // the expired claim was undone
+      coord.markRunCancelled();
+      expect(
+        coord.registerDispatchedRun({
+          runRef: RUN,
+          initialPromptMessageId: "m-slow",
+          initialPromptText: "x",
+        }),
+      ).toEqual({ ok: false, error: "dispatch_cancelled" });
+
+      // A new dispatch is still possible afterwards
+      expect(coord.reserveDispatch("m-2").ok).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -1207,7 +1246,10 @@ describe("ConversationStore.buildResumeBundle", () => {
     const store = storeWithEvents(MAX_EVENT_BUFFER + 1); // over the buffer: the oldest get compacted
     const full = store.buildResumeBundle(0);
     const compacted = full.snapshotSeq;
+    // Compaction keeps the retained events within the buffer
     expect(compacted).toBeGreaterThan(0);
+    expect(seqs(full)).toHaveLength(MAX_EVENT_BUFFER + 1 - compacted);
+    expect(seqs(full).length).toBeLessThanOrEqual(MAX_EVENT_BUFFER);
     expect(full.droppedGap).toBeUndefined(); // a first connect has nothing to miss
     expect(full.jsxSnapshot.split(",").filter(Boolean)).toHaveLength(compacted);
     expect(seqs(full)[0]).toBe(compacted + 1);

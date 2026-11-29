@@ -303,10 +303,16 @@ export const appRouter = {
     cancel: authed.input(IssueNumberInputSchema).handler(async ({ input, context }) => {
       const stub = getConversationStub(context.env, input.issueNumber);
       const state = orThrowNotFound(await stub.getState());
-      if (state.activeRun) {
-        await context.getGitHub(context.env).cancelWorkflowRun(state.activeRun.runId);
+      const gh = context.getGitHub(context.env);
+      if (state.activeRun) await gh.cancelWorkflowRun(state.activeRun.runId);
+      const { state: cancelled, cancelledRun } = orThrowNotFound(
+        await stub.markRunCancelled(state.activeRun?.runId),
+      );
+      // A dispatch that attached after we read the state was cancelled in the DO; stop it on GitHub.
+      if (cancelledRun && cancelledRun.runId !== state.activeRun?.runId) {
+        await gh.cancelWorkflowRun(cancelledRun.runId);
       }
-      return { state: await stub.markRunCancelled(state.activeRun?.runId) };
+      return { state: cancelled };
     }),
 
     finalize: authed.input(IssueNumberInputSchema).handler(async ({ input, context }) => {

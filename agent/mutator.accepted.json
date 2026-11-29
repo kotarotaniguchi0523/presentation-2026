@@ -25,7 +25,7 @@
   },
   "1sja4omp3y5": {
     "reason": "not reachable: a browser socket is only accepted for an initialized conversation and state is never deleted",
-    "where": "src/session/conversation-do.ts:432:15 \"not_initialized\" -> \"\""
+    "where": "src/session/conversation-do.ts:443:15 \"not_initialized\" -> \"\""
   },
   "1t0bxx3kto3": {
     "reason": "equivalent: the conversation effect resets currentJsx before anything reads it, so its declared initial value is never observed",
@@ -41,7 +41,7 @@
   },
   "1wspps16yf8": {
     "reason": "equivalent: sent pending inputs are never read again (getUnsentPendingInputs filters sent_to_runner = 0); the delete only bounds storage",
-    "where": "src/session/storage.ts:596:5 this.sql.exec(\"DELETE FROM pending_inputs WHERE sent_to_run… -> ;"
+    "where": "src/session/storage.ts:601:5 this.sql.exec(\"DELETE FROM pending_inputs WHERE sent_to_run… -> ;"
   },
   "220k9hxxo5v": {
     "reason": "equivalent: the per-pass background cache only saves getComputedStyle calls; not storing recomputes the same value",
@@ -77,7 +77,7 @@
   },
   "dhbex61wgo": {
     "reason": "equivalent: when a snapshot is needed every event at or below snapshot_seq has been compacted away, so querying from afterSeq returns the same rows",
-    "where": "src/session/storage.ts:536:26 needsSnapshot -> false"
+    "where": "src/session/storage.ts:541:26 needsSnapshot -> false"
   },
   "gjotwqzdel": {
     "reason": "equivalent: split always yields at least one element, so the channels default never applies",
@@ -85,7 +85,7 @@
   },
   "kqj9rdrwv8": {
     "reason": "not reachable: a browser socket is only accepted for an initialized conversation and state is never deleted",
-    "where": "src/session/conversation-do.ts:433:18 \"Conversation not initialized\" -> \"\""
+    "where": "src/session/conversation-do.ts:444:18 \"Conversation not initialized\" -> \"\""
   },
   "mmc1ojeghp": {
     "reason": "equivalent: the regex has no optional groups, so m[2] is always defined and the ?? fallback never runs",
@@ -97,6 +97,6 @@
   },
   "uzizp0spum": {
     "reason": "not reachable: a browser socket is only accepted for an initialized conversation and state is never deleted",
-    "where": "src/session/conversation-do.ts:430:7 this.sendBrowser(ws, { type: \"error\", code: \"not_initialize… -> ;"
+    "where": "src/session/conversation-do.ts:441:7 this.sendBrowser(ws, { type: \"error\", code: \"not_initialize… -> ;"
   }
 }
