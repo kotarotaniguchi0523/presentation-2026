@@ -5,8 +5,8 @@ import { describe, expect, it } from "vite-plus/test";
 import { compareSlideDecks } from "../src/slides/compare";
 import { JwksCache } from "../src/worker/auth";
 import type { GitHubClient } from "../src/worker/github";
-import { createWorkerApp, type WorkerEnv } from "../src/worker/app";
-import type { AppRouter } from "../src/worker/orpc";
+import { createWorkerApp } from "../src/worker/app";
+import type { AppRouter, WorkerEnv } from "../src/worker/orpc";
 import { suggestNextPrompts } from "../src/worker/suggestions";
 import { createFakeDoNamespace } from "./helpers/fake-do";
 

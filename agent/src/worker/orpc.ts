@@ -6,6 +6,7 @@ import {
   PositiveIntSchema,
   RepoFullNameSchema,
   TargetRepoEntrySchema,
+  isRunStreaming,
   makeConversationId,
   type RunRef,
   type SessionState,
@@ -119,10 +120,13 @@ export function getConversationStub(env: WorkerEnv, issueNumber: number): Conver
   return env.CONVERSATION_SESSION.get(env.CONVERSATION_SESSION.idFromName(conversationId));
 }
 
-async function getSnapshotOrThrow(stub: ConversationStub) {
-  const snapshot = await stub.getSnapshot();
-  if (!snapshot) throw new ORPCError("NOT_FOUND", { message: "Conversation not found" });
-  return snapshot;
+function orThrowNotFound<T>(value: T | null): T {
+  if (value === null) throw new ORPCError("NOT_FOUND", { message: "Conversation not found" });
+  return value;
+}
+
+function conflict(error: string, message = error): ORPCError<"CONFLICT", { error: string }> {
+  return new ORPCError("CONFLICT", { message, data: { error } });
 }
 
 function checkTargetRepos(env: WorkerEnv, requested: readonly string[]): string[] {
@@ -183,12 +187,7 @@ async function dispatchRun(
   },
 ): Promise<SessionState> {
   const reservation = await stub.reserveDispatch(params.messageId);
-  if (!reservation.ok) {
-    throw new ORPCError("CONFLICT", {
-      message: reservation.error,
-      data: { error: reservation.error },
-    });
-  }
+  if (!reservation.ok) throw conflict(reservation.error);
 
   let runRef: RunRef;
   try {
@@ -200,7 +199,7 @@ async function dispatchRun(
       workerWsUrl: `${wsOrigin(ctx.requestUrl)}/ws/runner/${params.issueNumber}`,
     });
   } catch (err) {
-    await stub.releaseDispatch(reservation.previousStatus);
+    await stub.releaseDispatch(params.messageId);
     throw err;
   }
 
@@ -209,12 +208,7 @@ async function dispatchRun(
     initialPromptMessageId: params.messageId,
     initialPromptText: params.prompt,
   });
-  if (!registered.ok) {
-    throw new ORPCError("CONFLICT", {
-      message: registered.error,
-      data: { error: registered.error },
-    });
-  }
+  if (!registered.ok) throw conflict(registered.error);
   return registered.state;
 }
 
@@ -265,21 +259,24 @@ export const appRouter = {
 
     get: authed.input(IssueNumberInputSchema).handler(async ({ input, context }) => {
       const stub = getConversationStub(context.env, input.issueNumber);
-      const snapshot = await getSnapshotOrThrow(stub);
+      const snapshot = orThrowNotFound(await stub.getSnapshot());
       const state = await reconcileIfRunnerOffline(context, stub, snapshot.state);
       return { ...snapshot, state };
     }),
 
     reconcile: authed.input(IssueNumberInputSchema).handler(async ({ input, context }) => {
       const stub = getConversationStub(context.env, input.issueNumber);
-      const { state } = await getSnapshotOrThrow(stub);
+      const state = orThrowNotFound(await stub.getState());
       return { state: await reconcileIfRunnerOffline(context, stub, state) };
     }),
 
     continue: authed.input(ContinueConversationInputSchema).handler(async ({ input, context }) => {
       const stub = getConversationStub(context.env, input.issueNumber);
-      const snapshot = await getSnapshotOrThrow(stub);
-      const state = await reconcileIfRunnerOffline(context, stub, snapshot.state);
+      const state = await reconcileIfRunnerOffline(
+        context,
+        stub,
+        orThrowNotFound(await stub.getState()),
+      );
       const nextState = await dispatchRun(context, stub, {
         issueNumber: input.issueNumber,
         prompt: input.prompt,
@@ -292,7 +289,7 @@ export const appRouter = {
 
     cancel: authed.input(IssueNumberInputSchema).handler(async ({ input, context }) => {
       const stub = getConversationStub(context.env, input.issueNumber);
-      const { state } = await getSnapshotOrThrow(stub);
+      const state = orThrowNotFound(await stub.getState());
       if (state.activeRun) {
         await context.getGitHub(context.env).cancelWorkflowRun(state.activeRun.runId);
       }
@@ -301,9 +298,9 @@ export const appRouter = {
 
     finalize: authed.input(IssueNumberInputSchema).handler(async ({ input, context }) => {
       const stub = getConversationStub(context.env, input.issueNumber);
-      const { state, jsx } = await getSnapshotOrThrow(stub);
-      if (state.status === "dispatching" || state.status === "running") {
-        throw new ORPCError("CONFLICT", { message: "Wait for the run to finish before saving" });
+      const { state, jsx } = orThrowNotFound(await stub.getSnapshot());
+      if (isRunStreaming(state.status)) {
+        throw conflict("run_in_progress", "Wait for the run to finish before saving");
       }
       if (!jsx.trim()) {
         throw new ORPCError("BAD_REQUEST", { message: "No JSX to finalize" });
@@ -360,10 +357,10 @@ export const appRouter = {
         },
       });
       if (!confirmed.ok) {
-        throw new ORPCError("CONFLICT", {
-          message: "Slides changed while saving; save again to record the latest revision",
-          data: { error: confirmed.error },
-        });
+        throw conflict(
+          confirmed.error,
+          "Slides changed while saving; save again to record the latest revision",
+        );
       }
       return {
         artifact: built,

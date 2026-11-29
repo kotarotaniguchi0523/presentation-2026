@@ -1,6 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
-import type { ExecutionStatus, RunRef } from "../protocol";
-import { ConversationCoordinator, type InitParams } from "./conversation-do";
+import { ConversationCoordinator } from "./conversation-do";
+
+type Args<K extends keyof ConversationCoordinator> = ConversationCoordinator[K] extends (
+  ...args: infer A
+) => unknown
+  ? A
+  : never;
 
 /**
  * Cloudflare Durable Object entrypoint wrapping `ConversationCoordinator`.
@@ -17,39 +22,40 @@ export class ConversationSessionDO extends DurableObject {
     this.coordinator = new ConversationCoordinator(ctx);
   }
 
-  init(params: InitParams) {
-    return this.coordinator.init(params);
+  init(...args: Args<"init">) {
+    return this.coordinator.init(...args);
+  }
+  getState() {
+    return this.coordinator.getState();
   }
   getSnapshot() {
     return this.coordinator.getSnapshot();
   }
-  isActiveRun(run: RunRef) {
-    return this.coordinator.isActiveRun(run);
+  isActiveRun(...args: Args<"isActiveRun">) {
+    return this.coordinator.isActiveRun(...args);
   }
-  reserveDispatch(messageId: string) {
-    return this.coordinator.reserveDispatch(messageId);
+  reserveDispatch(...args: Args<"reserveDispatch">) {
+    return this.coordinator.reserveDispatch(...args);
   }
-  releaseDispatch(previousStatus: ExecutionStatus) {
-    this.coordinator.releaseDispatch(previousStatus);
+  releaseDispatch(...args: Args<"releaseDispatch">) {
+    this.coordinator.releaseDispatch(...args);
   }
-  registerDispatchedRun(params: Parameters<ConversationCoordinator["registerDispatchedRun"]>[0]) {
-    return this.coordinator.registerDispatchedRun(params);
+  registerDispatchedRun(...args: Args<"registerDispatchedRun">) {
+    return this.coordinator.registerDispatchedRun(...args);
   }
-  confirmPersistence(params: Parameters<ConversationCoordinator["confirmPersistence"]>[0]) {
-    return this.coordinator.confirmPersistence(params);
+  confirmPersistence(...args: Args<"confirmPersistence">) {
+    return this.coordinator.confirmPersistence(...args);
   }
-  markRunCancelled(runId?: number) {
-    return this.coordinator.markRunCancelled(runId);
+  markRunCancelled(...args: Args<"markRunCancelled">) {
+    return this.coordinator.markRunCancelled(...args);
   }
-  reconcileCompletedRun(runId: number, attempt: number, conclusion: string | null) {
-    return this.coordinator.reconcileCompletedRun(runId, attempt, conclusion);
+  reconcileCompletedRun(...args: Args<"reconcileCompletedRun">) {
+    return this.coordinator.reconcileCompletedRun(...args);
   }
 
   override fetch(request: Request): Response {
+    // Only the Worker's /ws/* routes call this, after checking the upgrade and authenticating.
     const role = request.headers.get("X-Socket-Role");
-    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
-      return new Response("Expected WebSocket upgrade", { status: 426 });
-    }
     if (role !== "browser" && role !== "runner") {
       return new Response("Missing internal socket role", { status: 400 });
     }

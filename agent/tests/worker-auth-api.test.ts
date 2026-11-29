@@ -4,8 +4,8 @@ import type { RouterClient } from "@orpc/server";
 import { describe, expect, it } from "vite-plus/test";
 import { JwksCache, verifyCloudflareAccessJwt, verifyGitHubOidcJwt } from "../src/worker/auth";
 import { buildAwContextPayload, type GitHubClient } from "../src/worker/github";
-import { createWorkerApp, type WorkerEnv } from "../src/worker/app";
-import type { AppRouter } from "../src/worker/orpc";
+import { createWorkerApp } from "../src/worker/app";
+import type { AppRouter, WorkerEnv } from "../src/worker/orpc";
 import { createFakeDoNamespace } from "./helpers/fake-do";
 
 function b64u(input: Uint8Array | string): string {

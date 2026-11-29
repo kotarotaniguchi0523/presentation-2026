@@ -5,6 +5,7 @@ import {
   makeConversationId,
   type AckStage,
   type ChatRecord,
+  type ExecutionStatus,
   type PersistenceState,
   type RunEvent,
   type RunEventPayload,
@@ -31,6 +32,14 @@ export interface PendingInputRecord {
   viewContext?: ViewContext;
   sentToRunner: boolean;
   createdAt: string;
+}
+
+/** A dispatch the Worker has claimed but not yet attached a run to (see `reserveDispatch`). */
+export interface DispatchReservation {
+  messageId: string;
+  previousStatus: ExecutionStatus;
+  /** Epoch ms after which the claim no longer blocks other dispatches. */
+  expiresAt: number;
 }
 
 export interface ResumeBundle {
@@ -98,6 +107,14 @@ export class ConversationStore {
       )
     `);
     this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS dispatch_reservation (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        message_id TEXT NOT NULL,
+        previous_status TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+      )
+    `);
+    this.sql.exec(`
       CREATE TABLE IF NOT EXISTS idempotency_keys (
         key TEXT PRIMARY KEY,
         created_at TEXT NOT NULL
@@ -159,9 +176,36 @@ export class ConversationStore {
     return state;
   }
 
-  saveState(state: SessionState): void {
+  /** Persist `state` (stamping `updatedAt`) and return what was stored. */
+  saveState(state: SessionState): SessionState {
     const stamped: SessionState = { ...state, updatedAt: new Date().toISOString() };
     this.sql.exec("UPDATE session_meta SET state_json = ? WHERE id = 1", JSON.stringify(stamped));
+    return stamped;
+  }
+
+  getDispatchReservation(): DispatchReservation | null {
+    const row = this.sql
+      .exec("SELECT message_id, previous_status, expires_at FROM dispatch_reservation WHERE id = 1")
+      .toArray()[0];
+    if (!row) return null;
+    return {
+      messageId: String(row.message_id),
+      previousStatus: row.previous_status as ExecutionStatus,
+      expiresAt: Number(row.expires_at),
+    };
+  }
+
+  setDispatchReservation(reservation: DispatchReservation): void {
+    this.sql.exec(
+      "INSERT OR REPLACE INTO dispatch_reservation (id, message_id, previous_status, expires_at) VALUES (1, ?, ?, ?)",
+      reservation.messageId,
+      reservation.previousStatus,
+      reservation.expiresAt,
+    );
+  }
+
+  clearDispatchReservation(): void {
+    this.sql.exec("DELETE FROM dispatch_reservation");
   }
 
   hasIdempotencyKey(key: string): boolean {
@@ -520,16 +564,18 @@ export class ConversationStore {
   /**
    * Purge temporary event chunks ONLY after GitHub persistence (artifact + session) is confirmed (Spec §5.1 & §10).
    */
-  purgeTemporaryBuffersIfConfirmed(persistence: Partial<PersistenceState>): boolean {
+  purgeTemporaryBuffersIfConfirmed(persistence: Partial<PersistenceState>): {
+    state: SessionState;
+    purged: boolean;
+  } | null {
     const state = this.getState();
-    if (!state) return false;
+    if (!state) return null;
     const nextPersistence: PersistenceState = { ...state.persistence, ...persistence };
-    const nextState: SessionState = { ...state, persistence: nextPersistence };
-    this.saveState(nextState);
+    const nextState = this.saveState({ ...state, persistence: nextPersistence });
 
     // Only purge temporary delta chunks when artifact save is explicitly confirmed
     if (nextPersistence.artifactSaved !== "saved") {
-      return false;
+      return { state: nextState, purged: false };
     }
 
     const { jsx } = this.getCurrentJsx();
@@ -541,7 +587,7 @@ export class ConversationStore {
     );
     this.sql.exec("DELETE FROM event_chunks");
     this.sql.exec("DELETE FROM pending_inputs WHERE sent_to_runner = 1");
-    return true;
+    return { state: nextState, purged: true };
   }
 
   private getMetaRow(): Record<string, unknown> {

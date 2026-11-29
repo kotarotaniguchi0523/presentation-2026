@@ -4,10 +4,10 @@ import {
   MAX_WS_MESSAGE_BYTES,
   RunnerToDoMessageSchema,
   byteLengthUtf8,
+  isRunStreaming,
   type ChatRecord,
   type DoToBrowserMessage,
   type DoToRunnerMessage,
-  type ExecutionStatus,
   type PersistenceState,
   type RunRef,
   type SessionState,
@@ -56,23 +56,10 @@ export interface ConversationSnapshot {
   chatMessages: ChatRecord[];
 }
 
-type Result<T> = ({ ok: true } & T) | { ok: false; error: string; state: SessionState | null };
+type Result<T> = ({ ok: true } & T) | { ok: false; error: string };
 
 function isSameRun(a: RunRef | null, runId: number, attempt: number): boolean {
   return a !== null && a.runId === runId && a.attempt === attempt;
-}
-
-function isRunActive(state: SessionState, nowMs: number): boolean {
-  if (state.activeRun !== null) {
-    return (
-      state.status === "dispatching" || state.status === "running" || state.status === "finalizing"
-    );
-  }
-  // A reservation (dispatching without a run yet) expires so a crashed dispatch cannot wedge the conversation.
-  return (
-    state.status === "dispatching" &&
-    nowMs - Date.parse(state.updatedAt) < DISPATCH_RESERVATION_TTL_MS
-  );
 }
 
 /**
@@ -103,6 +90,10 @@ export class ConversationCoordinator {
     return this.store.initConversation(params);
   }
 
+  getState(): SessionState | null {
+    return this.store.getState();
+  }
+
   getSnapshot(): ConversationSnapshot | null {
     const state = this.store.getState();
     if (!state) return null;
@@ -113,11 +104,7 @@ export class ConversationCoordinator {
   /** Whether a runner presenting these OIDC claims may attach to this conversation. */
   isActiveRun(run: RunRef): boolean {
     const active = this.store.getState()?.activeRun ?? null;
-    return (
-      active !== null &&
-      active.repositoryId === run.repositoryId &&
-      isSameRun(active, run.runId, run.attempt)
-    );
+    return isSameRun(active, run.runId, run.attempt) && active?.repositoryId === run.repositoryId;
   }
 
   /**
@@ -154,9 +141,7 @@ export class ConversationCoordinator {
       this.ctx.acceptWebSocket(ws, ["runner"]);
       ws.serializeAttachment(attachment);
 
-      const updated: SessionState = { ...state, runnerConnection: "online" };
-      this.store.saveState(updated);
-      this.broadcastToBrowsers({ type: "state", state: updated });
+      this.saveAndBroadcast({ ...state, runnerConnection: "online" });
       return;
     }
 
@@ -207,54 +192,70 @@ export class ConversationCoordinator {
       const state = this.store.getState();
       if (state && state.runnerConnection !== "offline") {
         // Spec §5.2: Disconnect sets connection offline ONLY; it does NOT mark the Run as failed.
-        const updated: SessionState = { ...state, runnerConnection: "offline" };
-        this.store.saveState(updated);
-        this.broadcastToBrowsers({ type: "state", state: updated });
+        this.saveAndBroadcast({ ...state, runnerConnection: "offline" });
       }
     }
+  }
+
+  /**
+   * Whether a run occupies the conversation: an attached run that has not ended, or a dispatch
+   * reservation that has not expired (a Worker that died mid-dispatch cannot wedge it).
+   */
+  private isOccupied(state: SessionState): boolean {
+    if (
+      state.activeRun !== null &&
+      (isRunStreaming(state.status) || state.status === "finalizing")
+    ) {
+      return true;
+    }
+    const reservation = this.store.getDispatchReservation();
+    return reservation !== null && Date.now() < reservation.expiresAt;
   }
 
   /**
    * Claim the conversation for a new run BEFORE the Worker dispatches a workflow, so a double
    * click or a still-finalizing run cannot leave an orphaned GitHub Actions run behind.
    */
-  reserveDispatch(
-    messageId: string,
-  ): Result<{ state: SessionState; previousStatus: ExecutionStatus }> {
+  reserveDispatch(messageId: string): Result<object> {
     const state = this.store.getState();
-    if (!state) return { ok: false, error: "not_initialized", state: null };
+    if (!state) return { ok: false, error: "not_initialized" };
     // Spec §4.2: At most 1 active run per conversation
-    if (isRunActive(state, Date.now())) {
-      return { ok: false, error: "run_already_active", state };
-    }
+    if (this.isOccupied(state)) return { ok: false, error: "run_already_active" };
     if (!this.store.recordIdempotencyKey(`dispatch:${messageId}`)) {
-      return { ok: false, error: "duplicate_dispatch", state };
+      return { ok: false, error: "duplicate_dispatch" };
     }
-    const reserved: SessionState = { ...state, status: "dispatching", activeRun: null };
-    this.store.saveState(reserved);
-    this.broadcastToBrowsers({ type: "state", state: reserved });
-    return { ok: true, state: reserved, previousStatus: state.status };
+    this.store.setDispatchReservation({
+      messageId,
+      previousStatus: state.status,
+      expiresAt: Date.now() + DISPATCH_RESERVATION_TTL_MS,
+    });
+    this.saveAndBroadcast({ ...state, status: "dispatching", activeRun: null });
+    return { ok: true };
   }
 
-  /** Undo `reserveDispatch` when the workflow dispatch itself failed. */
-  releaseDispatch(previousStatus: ExecutionStatus): void {
+  /** Undo `reserveDispatch(messageId)` when the workflow dispatch itself failed. */
+  releaseDispatch(messageId: string): void {
+    const reservation = this.store.getDispatchReservation();
     const state = this.store.getState();
-    if (!state || state.status !== "dispatching" || state.activeRun !== null) return;
-    const released: SessionState = { ...state, status: previousStatus };
-    this.store.saveState(released);
-    this.broadcastToBrowsers({ type: "state", state: released });
+    if (!state || reservation?.messageId !== messageId) return;
+    this.store.clearDispatchReservation();
+    this.saveAndBroadcast({ ...state, status: reservation.previousStatus });
   }
 
+  /** Attach the dispatched run; consumes the reservation made under the same message id. */
   registerDispatchedRun(params: {
     runRef: RunRef;
     initialPromptMessageId: string;
     initialPromptText: string;
   }): Result<{ state: SessionState }> {
     const state = this.store.getState();
-    if (!state) return { ok: false, error: "not_initialized", state: null };
-    if (state.activeRun !== null && isRunActive(state, Date.now())) {
-      return { ok: false, error: "run_already_active", state };
+    if (!state) return { ok: false, error: "not_initialized" };
+    const reservation = this.store.getDispatchReservation();
+    const ownsReservation = reservation?.messageId === params.initialPromptMessageId;
+    if (!ownsReservation && this.isOccupied(state)) {
+      return { ok: false, error: "run_already_active" };
     }
+    this.store.clearDispatchReservation();
 
     // Spec §4.2: Record initial prompt in chat history WITHOUT enqueueing into pending_inputs
     // so it is NOT double-sent as both initial dispatch prompt and follow-up stdin input!
@@ -279,25 +280,18 @@ export class ConversationCoordinator {
         artifactSaved: "unknown",
       },
     };
-    this.store.saveState(updated);
-    this.broadcastToBrowsers({ type: "state", state: updated });
-    return { ok: true, state: updated };
+    return { ok: true, state: this.saveAndBroadcast(updated) };
   }
 
+  /** Settle the active run from GitHub's view of the workflow once it has completed. */
   reconcileCompletedRun(
     runId: number,
     attempt: number,
     conclusion: string | null,
-  ): { ok: true; state: SessionState; reconciled: boolean } | { ok: false; error: string } {
+  ): Result<{ state: SessionState }> {
     const state = this.store.getState();
     if (!state) return { ok: false, error: "not_initialized" };
-    if (
-      !state.activeRun ||
-      state.activeRun.runId !== runId ||
-      state.activeRun.attempt !== attempt
-    ) {
-      return { ok: true, state, reconciled: false };
-    }
+    if (!isSameRun(state.activeRun, runId, attempt)) return { ok: true, state };
 
     const mappedStatus =
       conclusion === "cancelled" ? "cancelled" : conclusion === "success" ? "idle" : "failed";
@@ -315,16 +309,13 @@ export class ConversationCoordinator {
     });
     this.broadcastToBrowsers({ type: "event", event });
 
-    const refreshed = this.store.getState()!;
-    const updated: SessionState = {
-      ...refreshed,
+    const updated = this.saveAndBroadcast({
+      ...this.store.getState()!,
       status: mappedStatus,
       activeRun: null,
       runnerConnection: "offline",
-    };
-    this.store.saveState(updated);
-    this.broadcastToBrowsers({ type: "state", state: updated });
-    return { ok: true, state: updated, reconciled: true };
+    });
+    return { ok: true, state: updated };
   }
 
   /**
@@ -338,16 +329,17 @@ export class ConversationCoordinator {
     persistence: Partial<PersistenceState>;
   }): Result<{ state: SessionState; purged: boolean }> {
     const state = this.store.getState();
-    if (!state) return { ok: false, error: "not_initialized", state: null };
+    if (!state) return { ok: false, error: "not_initialized" };
     const runChanged =
       state.activeRun !== null &&
       (params.run === null || !isSameRun(state.activeRun, params.run.runId, params.run.attempt));
     if (state.revision !== params.revision || runChanged) {
-      return { ok: false, error: "stale_persistence_rejected", state };
+      return { ok: false, error: "stale_persistence_rejected" };
     }
 
-    const purged = this.store.purgeTemporaryBuffersIfConfirmed(params.persistence);
-    const updated = this.store.getState()!;
+    const { state: updated, purged } = this.store.purgeTemporaryBuffersIfConfirmed(
+      params.persistence,
+    )!;
     this.broadcastToBrowsers({ type: "state", state: updated });
     return { ok: true, state: updated, purged };
   }
@@ -375,14 +367,6 @@ export class ConversationCoordinator {
       this.broadcastToBrowsers({ type: "event", event });
     }
 
-    const refreshed = this.store.getState()!;
-    const updated: SessionState = {
-      ...refreshed,
-      status: "cancelled",
-      activeRun: null,
-      runnerConnection: "offline",
-    };
-    this.store.saveState(updated);
     for (const r of this.ctx.getWebSockets("runner")) {
       try {
         r.close(1000, "run_cancelled");
@@ -390,8 +374,13 @@ export class ConversationCoordinator {
         // ignore
       }
     }
-    this.broadcastToBrowsers({ type: "state", state: updated });
-    return updated;
+    this.store.clearDispatchReservation();
+    return this.saveAndBroadcast({
+      ...this.store.getState()!,
+      status: "cancelled",
+      activeRun: null,
+      runnerConnection: "offline",
+    });
   }
 
   private handleBrowserMessage(ws: WebSocketLike, json: unknown): void {
@@ -542,13 +531,7 @@ export class ConversationCoordinator {
           ws.close(4003, "run_mismatch");
           return;
         }
-        const updated: SessionState = {
-          ...state,
-          status: "running",
-          runnerConnection: "online",
-        };
-        this.store.saveState(updated);
-        this.broadcastToBrowsers({ type: "state", state: updated });
+        this.saveAndBroadcast({ ...state, status: "running", runnerConnection: "online" });
         // Flush any follow-up inputs buffered while CI was booting
         this.flushPendingInputsToRunner();
         break;
@@ -639,9 +622,7 @@ export class ConversationCoordinator {
         for (const { event, duplicate } of [persisted, finalizing]) {
           if (!duplicate) this.broadcastToBrowsers({ type: "event", event });
         }
-        const updated: SessionState = { ...this.store.getState()!, runnerConnection: "offline" };
-        this.store.saveState(updated);
-        this.broadcastToBrowsers({ type: "state", state: updated });
+        this.saveAndBroadcast({ ...this.store.getState()!, runnerConnection: "offline" });
         break;
       }
     }
@@ -662,6 +643,12 @@ export class ConversationCoordinator {
       });
       this.store.markPendingInputSent(item.messageId);
     }
+  }
+
+  private saveAndBroadcast(state: SessionState): SessionState {
+    const saved = this.store.saveState(state);
+    this.broadcastToBrowsers({ type: "state", state: saved });
+    return saved;
   }
 
   private sendBrowser(ws: WebSocketLike, msg: DoToBrowserMessage): void {

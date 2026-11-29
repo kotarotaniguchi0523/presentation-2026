@@ -63,9 +63,8 @@ export function SlidePreviewFrame(props: SlidePreviewFrameProps) {
     setFrameReady(false);
 
     const channel = new MessageChannel();
-    const ownPort = channel.port1;
-    port = ownPort;
-    ownPort.onmessage = (event: MessageEvent) => {
+    port = channel.port1;
+    port.onmessage = (event: MessageEvent) => {
       const parsed = v.safeParse(PreviewFrameMessageSchema, event.data);
       if (!parsed.success) return;
       const msg = parsed.output;
@@ -77,7 +76,7 @@ export function SlidePreviewFrame(props: SlidePreviewFrameProps) {
         props.onDeckStateChange?.({ ...rest, layoutIssues: layoutIssues ?? [] });
       }
     };
-    ownPort.start();
+    port.start();
     win.postMessage({ channel: PREVIEW_CHANNEL, type: "port.init" }, "*", [channel.port2]);
   };
 

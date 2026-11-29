@@ -94,6 +94,10 @@
   pointer-events: none;
 }
 
+.genui-measure .stage {
+  contain: strict;
+}
+
 .genui-measure .step {
   opacity: 1;
   transition: none;

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { MAX_EVENT_BUFFER } from "../src/protocol";
 import {
   ConversationCoordinator,
@@ -379,10 +379,14 @@ describe("Phase 1: SQLite-backed Durable Object coordinator", () => {
     });
     expect(staleConfirm.ok).toBe(false);
   });
+});
 
-  it("releases a dispatch reservation when the workflow dispatch fails", () => {
+describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale saves", () => {
+  const RUN = { repositoryId: "repo-1", runId: 501, attempt: 1 };
+
+  function setup() {
     const { ctx } = createMockDoState();
-    const coord = new ConversationCoordinator(ctx);
+    const coord = new ConversationCoordinator(ctx, () => 1_700_000_000);
     coord.init({
       repositoryId: "repo-1",
       issueNumber: 3,
@@ -390,10 +394,229 @@ describe("Phase 1: SQLite-backed Durable Object coordinator", () => {
       title: "T",
       targetRepos: [],
     });
-    const reservation = coord.reserveDispatch("m-1");
-    expect(reservation.ok && reservation.state.status).toBe("dispatching");
-    coord.releaseDispatch("idle");
-    expect(coord.getSnapshot()!.state.status).toBe("idle");
-    expect(coord.reserveDispatch("m-2").ok).toBe(true);
+    return coord;
+  }
+
+  /** Dispatch RUN through the real reserve → register path and connect its runner. */
+  function startRun(coord: ConversationCoordinator) {
+    expect(coord.reserveDispatch("m-run").ok).toBe(true);
+    const registered = coord.registerDispatchedRun({
+      runRef: RUN,
+      initialPromptMessageId: "m-run",
+      initialPromptText: "Create slides",
+    });
+    expect(registered.ok).toBe(true);
+    const runner = new MockSocket();
+    coord.attachSocket(runner, {
+      role: "runner",
+      connectedAt: "",
+      exp: 1_700_000_999,
+      runId: RUN.runId,
+      attempt: RUN.attempt,
+    });
+    coord.handleWebSocketMessage(
+      runner,
+      JSON.stringify({
+        type: "runner.hello",
+        runId: RUN.runId,
+        attempt: RUN.attempt,
+        resumed: false,
+      }),
+    );
+    return runner;
+  }
+
+  function complete(coord: ConversationCoordinator, runner: MockSocket, sessionSaved: boolean) {
+    coord.handleWebSocketMessage(
+      runner,
+      JSON.stringify({
+        type: "runner.complete",
+        runId: RUN.runId,
+        attempt: RUN.attempt,
+        exitCode: 3,
+        sessionSaved,
+      }),
+    );
+  }
+
+  it("restores the previous status when the owner releases a failed dispatch, and only the owner", () => {
+    const coord = setup();
+    coord.markRunCancelled();
+    expect(coord.reserveDispatch("m-1").ok).toBe(true);
+    expect(coord.getState()!.status).toBe("dispatching");
+
+    coord.releaseDispatch("someone-else");
+    expect(coord.getState()!.status).toBe("dispatching");
+    expect(coord.reserveDispatch("m-2")).toEqual({ ok: false, error: "run_already_active" });
+
+    coord.releaseDispatch("m-1");
+    expect(coord.getState()!.status).toBe("cancelled");
+    expect(coord.reserveDispatch("m-2")).toEqual({ ok: true });
+  });
+
+  it("rejects a reused message id even after the conversation frees up", () => {
+    const coord = setup();
+    expect(coord.reserveDispatch("m-1").ok).toBe(true);
+    coord.releaseDispatch("m-1");
+    expect(coord.reserveDispatch("m-1")).toEqual({ ok: false, error: "duplicate_dispatch" });
+  });
+
+  it("lets only the reserving dispatch attach its run", () => {
+    const coord = setup();
+    expect(coord.reserveDispatch("m-1").ok).toBe(true);
+    const intruder = coord.registerDispatchedRun({
+      runRef: { ...RUN, runId: 999 },
+      initialPromptMessageId: "m-other",
+      initialPromptText: "x",
+    });
+    expect(intruder).toEqual({ ok: false, error: "run_already_active" });
+
+    const owner = coord.registerDispatchedRun({
+      runRef: RUN,
+      initialPromptMessageId: "m-1",
+      initialPromptText: "x",
+    });
+    expect(owner.ok && owner.state.activeRun).toEqual(RUN);
+    expect(owner.ok && owner.state.status).toBe("dispatching");
+    expect(coord.reserveDispatch("m-2")).toEqual({ ok: false, error: "run_already_active" });
+  });
+
+  it("expires an abandoned reservation after exactly 60 seconds", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-11-29T00:00:00Z"));
+      const coord = setup();
+      expect(coord.reserveDispatch("m-1").ok).toBe(true);
+      vi.setSystemTime(new Date("2026-11-29T00:00:59.999Z"));
+      expect(coord.reserveDispatch("m-2")).toEqual({ ok: false, error: "run_already_active" });
+      vi.setSystemTime(new Date("2026-11-29T00:01:00Z"));
+      expect(coord.reserveDispatch("m-3")).toEqual({ ok: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancelling clears a pending reservation", () => {
+    const coord = setup();
+    expect(coord.reserveDispatch("m-1").ok).toBe(true);
+    expect(coord.markRunCancelled()?.status).toBe("cancelled");
+    expect(coord.reserveDispatch("m-2")).toEqual({ ok: true });
+  });
+
+  it("keeps a completed run active as finalizing until GitHub reports the workflow done", () => {
+    const coord = setup();
+    const runner = startRun(coord);
+    expect(coord.getState()).toMatchObject({ status: "running", runnerConnection: "online" });
+    const browser = new MockSocket();
+    coord.attachSocket(browser, { role: "browser", connectedAt: "" });
+
+    complete(coord, runner, true);
+    // Browsers get a run.status event, which is what ends the preview stream
+    const statusEvents = browser
+      .parsedMessages<{ type: string; event?: { event: { type: string; status?: string } } }>()
+      .filter((m) => m.type === "event" && m.event?.event.type === "run.status")
+      .map((m) => m.event?.event.status);
+    expect(statusEvents).toEqual(["finalizing"]);
+    expect(coord.getState()).toMatchObject({
+      status: "finalizing",
+      activeRun: RUN,
+      runnerConnection: "offline",
+      lastCheckpointRun: RUN,
+      persistence: { sessionSaved: "saved" },
+    });
+    expect(coord.reserveDispatch("m-next")).toEqual({ ok: false, error: "run_already_active" });
+
+    // A different run's completion report changes nothing
+    expect(coord.reconcileCompletedRun(RUN.runId, 2, "success")).toMatchObject({
+      ok: true,
+      state: { status: "finalizing", activeRun: RUN },
+    });
+    expect(coord.reconcileCompletedRun(RUN.runId, RUN.attempt, "success")).toMatchObject({
+      ok: true,
+      state: { status: "idle", activeRun: null, runnerConnection: "offline" },
+    });
+    expect(coord.reserveDispatch("m-next")).toEqual({ ok: true });
+  });
+
+  it("records a failed session save without moving the checkpoint", () => {
+    const coord = setup();
+    complete(coord, startRun(coord), false);
+    expect(coord.getState()).toMatchObject({
+      status: "finalizing",
+      lastCheckpointRun: null,
+      persistence: { sessionSaved: "failed" },
+    });
+  });
+
+  it.each([
+    ["success", "idle"],
+    ["cancelled", "cancelled"],
+    ["failure", "failed"],
+    [null, "failed"],
+  ] as const)("maps a GitHub conclusion of %s to %s", (conclusion, status) => {
+    const coord = setup();
+    startRun(coord);
+    expect(coord.reconcileCompletedRun(RUN.runId, RUN.attempt, conclusion)).toMatchObject({
+      ok: true,
+      state: { status, activeRun: null },
+    });
+  });
+
+  it("authorizes a runner socket only for the exact active run of this repository", () => {
+    const coord = setup();
+    expect(coord.isActiveRun(RUN)).toBe(false);
+    startRun(coord);
+    expect(coord.isActiveRun(RUN)).toBe(true);
+    expect(coord.isActiveRun({ ...RUN, repositoryId: "other-repo" })).toBe(false);
+    expect(coord.isActiveRun({ ...RUN, runId: RUN.runId + 1 })).toBe(false);
+    expect(coord.isActiveRun({ ...RUN, attempt: 2 })).toBe(false);
+  });
+
+  it("accepts a save of the finalizing run and rejects saves built from an older revision or run", () => {
+    const coord = setup();
+    complete(coord, startRun(coord), true);
+    const { revision } = coord.getState()!;
+
+    expect(
+      coord.confirmPersistence({ revision, run: { ...RUN, attempt: 2 }, persistence: {} }),
+    ).toEqual({ ok: false, error: "stale_persistence_rejected" });
+    expect(coord.confirmPersistence({ revision, run: null, persistence: {} })).toEqual({
+      ok: false,
+      error: "stale_persistence_rejected",
+    });
+
+    const saved = coord.confirmPersistence({
+      revision,
+      run: RUN,
+      persistence: { artifactSaved: "saved", artifactId: "art-9" },
+    });
+    expect(saved).toMatchObject({
+      ok: true,
+      purged: true,
+      state: { status: "finalizing", activeRun: RUN, persistence: { artifactId: "art-9" } },
+    });
+
+    coord.reconcileCompletedRun(RUN.runId, RUN.attempt, "success");
+    expect(
+      coord.confirmPersistence({ revision: revision + 1, run: null, persistence: {} }),
+    ).toEqual({ ok: false, error: "stale_persistence_rejected" });
+    expect(coord.confirmPersistence({ revision, run: null, persistence: {} }).ok).toBe(true);
+  });
+
+  it("reports an uninitialized conversation instead of throwing", () => {
+    const { ctx } = createMockDoState();
+    const coord = new ConversationCoordinator(ctx);
+    expect(coord.getState()).toBeNull();
+    expect(coord.getSnapshot()).toBeNull();
+    expect(coord.reserveDispatch("m")).toEqual({ ok: false, error: "not_initialized" });
+    expect(coord.markRunCancelled()).toBeNull();
+    expect(coord.reconcileCompletedRun(1, 1, "success")).toEqual({
+      ok: false,
+      error: "not_initialized",
+    });
+    expect(coord.confirmPersistence({ revision: 0, run: null, persistence: {} })).toEqual({
+      ok: false,
+      error: "not_initialized",
+    });
   });
 });

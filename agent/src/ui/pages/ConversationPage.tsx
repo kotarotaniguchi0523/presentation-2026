@@ -22,6 +22,7 @@ import {
   type DeckStateInfo,
   type PreviewBridgeHandle,
 } from "../SlidePreviewFrame";
+import { isRunStreaming } from "../../protocol";
 import { createConversationSocket } from "../useConversationSocket";
 import { createVoiceInputController, type VoiceInputState } from "../voice-moonshine";
 
@@ -32,6 +33,19 @@ const ACK_LABEL: Record<string, string> = {
   runner_accepted: "Runner受理",
   model_accepted: "モデル受理",
 };
+
+/** Composer copy per mode: talking to the live run, waiting for its checkpoint, or continuing. */
+const COMPOSER_TEXT = {
+  finalizing: {
+    placeholder: "前回 Run のセッション保存が終わるまでお待ちください",
+    submit: "保存処理中…",
+  },
+  live: { placeholder: "実行中セッションへ追加指示を送信（Ctrl+Enter）", submit: "追加指示を送信" },
+  continue: {
+    placeholder: "前回のセッションを引き継いで追加指示（Ctrl+Enter）",
+    submit: "継続実行",
+  },
+} as const;
 
 export function ConversationWorkspacePage() {
   const ctx = conversationRouteApi.useRouteContext();
@@ -91,30 +105,33 @@ export function ConversationWorkspacePage() {
     },
   );
 
-  const activeState = live.state;
   const isRunning = createMemo(() => {
-    const s = activeState()?.status;
-    return s === "running" || s === "dispatching";
+    const status = live.state()?.status;
+    return status !== undefined && isRunStreaming(status);
   });
-  const isFinalizing = createMemo(() => activeState()?.status === "finalizing");
+  const isFinalizing = createMemo(() => live.state()?.status === "finalizing");
+  const composerMode = createMemo(() =>
+    isFinalizing() ? "finalizing" : isRunning() ? "live" : "continue",
+  );
 
   // A run without a connected runner may have ended on GitHub's side (crash, cancel, or the
   // checkpoint upload after Claude exits). Poll the reconcile endpoint until the DO settles it;
-  // the resulting state arrives over the WebSocket.
+  // the resulting state arrives over the WebSocket. Finalizing ends within seconds, so it is
+  // polled faster than a run that is still booting or has lost its runner.
   useQuery(() => {
-    const state = activeState();
+    const state = live.state();
     return ctx().orpc.conversations.reconcile.queryOptions({
       input: { issueNumber: issueNumber() ?? 1 },
       enabled:
         issueNumber() !== null && state?.activeRun != null && state.runnerConnection === "offline",
-      refetchInterval: 10_000,
+      refetchInterval: isFinalizing() ? 10_000 : 30_000,
     });
   });
 
   const suggestionsQuery = useQuery(() =>
     ctx().orpc.suggestions.next.queryOptions({
       input: {
-        title: activeState()?.title ?? `Issue #${issueNumber() ?? 0}`,
+        title: live.state()?.title ?? `Issue #${issueNumber() ?? 0}`,
         lastPrompt: live
           .chatMessages()
           .filter((m) => m.role === "user")
@@ -239,14 +256,14 @@ export function ConversationWorkspacePage() {
           <div class="pane-header">
             <div>
               <h2>
-                #{issueNumber()} {activeState()?.title ?? ""}
+                #{issueNumber()} {live.state()?.title ?? ""}
               </h2>
               <div class="status-row">
-                <span class={`badge badge-${activeState()?.status ?? "idle"}`}>
-                  {activeState()?.status ?? "idle"}
+                <span class={`badge badge-${live.state()?.status ?? "idle"}`}>
+                  {live.state()?.status ?? "idle"}
                 </span>
                 <span class="badge">WS: {live.socketState()}</span>
-                <Show when={activeState()?.activeRun}>
+                <Show when={live.state()?.activeRun}>
                   {(run) => <span class="badge">Run #{run().runId}</span>}
                 </Show>
               </div>
@@ -321,13 +338,7 @@ export function ConversationWorkspacePage() {
                     handleSend();
                   }
                 }}
-                placeholder={
-                  isFinalizing()
-                    ? "前回 Run のセッション保存が終わるまでお待ちください"
-                    : isRunning()
-                      ? "実行中セッションへ追加指示を送信（Ctrl+Enter）"
-                      : "前回のセッションを引き継いで追加指示（Ctrl+Enter）"
-                }
+                placeholder={COMPOSER_TEXT[composerMode()].placeholder}
               />
             </Field>
             <Show when={voiceState().partial}>
@@ -392,7 +403,7 @@ export function ConversationWorkspacePage() {
                 disabled={!draft().trim() || continueMut.isPending || isFinalizing()}
                 data-agent-confirm="エージェントへ追加指示を送信します"
               >
-                {isFinalizing() ? "保存処理中…" : isRunning() ? "追加指示を送信" : "継続実行"}
+                {COMPOSER_TEXT[composerMode()].submit}
               </Button>
             </div>
           </form>

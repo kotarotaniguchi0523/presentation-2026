@@ -25,6 +25,11 @@ const ExecutionStatusSchema = v.picklist([
 ]);
 export type ExecutionStatus = v.InferOutput<typeof ExecutionStatusSchema>;
 
+/** Claude is (about to be) producing output: input goes to the live run and saving would race it. */
+export function isRunStreaming(status: ExecutionStatus): boolean {
+  return status === "dispatching" || status === "running";
+}
+
 const ConnectionStatusSchema = v.picklist(["online", "offline"]);
 
 const AckStageSchema = v.picklist(["do_accepted", "runner_accepted", "model_accepted"]);

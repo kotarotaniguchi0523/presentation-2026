@@ -15,8 +15,6 @@ import {
 import { createGitHubClient, type GitHubClient } from "./github";
 import { appRouter, getConversationStub, type WorkerEnv } from "./orpc";
 
-export type { WorkerEnv };
-
 type AppEnv = { Bindings: WorkerEnv; Variables: { user: AccessIdentity } };
 
 export interface WorkerDependencies {
@@ -135,34 +133,43 @@ export function createWorkerApp(deps: WorkerDependencies = {}) {
     });
   });
 
-  // Authenticated Browser WebSocket Upgrade -> DO WebSocket Hibernation (Spec §5.1, §11.1)
-  app.get("/ws/browser/:issueNumber", async (c) => {
+  /** Shared opening checks for both socket routes: an upgrade request for a valid issue number. */
+  const socketTarget = (c: Context<AppEnv>): number | Response => {
     if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") {
       return c.text("Expected WebSocket upgrade", 426);
     }
     const parsed = v.safeParse(PositiveNumericStringSchema, c.req.param("issueNumber"));
-    if (!parsed.success) return c.json({ error: "invalid_issue_number" }, 400);
+    return parsed.success ? parsed.output : c.json({ error: "invalid_issue_number" }, 400);
+  };
 
-    const stub = getConversationStub(c.env, parsed.output);
-    const url = new URL(c.req.url);
-    const forwardHeaders = new Headers(c.req.raw.headers);
-    forwardHeaders.set("X-Socket-Role", "browser");
+  /**
+   * Hand the upgrade to the conversation DO with ONLY the headers it reads, so nothing a client
+   * sent (such as a forged X-Runner-* header) reaches it.
+   */
+  const forwardSocket = (
+    env: WorkerEnv,
+    issueNumber: number,
+    path: string,
+    headers: Record<string, string>,
+  ): Promise<Response> =>
+    getConversationStub(env, issueNumber).fetch(`https://do.internal${path}`, {
+      headers: { Upgrade: "websocket", ...headers },
+    });
 
-    return stub.fetch(
-      new Request(
-        `https://do.internal/ws?afterSeq=${encodeURIComponent(url.searchParams.get("afterSeq") ?? "0")}`,
-        { method: "GET", headers: forwardHeaders },
-      ),
-    );
+  // Authenticated Browser WebSocket Upgrade -> DO WebSocket Hibernation (Spec §5.1, §11.1)
+  app.get("/ws/browser/:issueNumber", async (c) => {
+    const issueNumber = socketTarget(c);
+    if (issueNumber instanceof Response) return issueNumber;
+    const afterSeq = new URL(c.req.url).searchParams.get("afterSeq") ?? "0";
+    return forwardSocket(c.env, issueNumber, `/ws?afterSeq=${encodeURIComponent(afterSeq)}`, {
+      "X-Socket-Role": "browser",
+    });
   });
 
   // GitHub Actions OIDC authenticated Runner WebSocket Upgrade -> DO WebSocket Hibernation (Spec §11.3)
   app.get("/ws/runner/:issueNumber", async (c) => {
-    if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") {
-      return c.text("Expected WebSocket upgrade", 426);
-    }
-    const parsed = v.safeParse(PositiveNumericStringSchema, c.req.param("issueNumber"));
-    if (!parsed.success) return c.json({ error: "invalid_issue_number" }, 400);
+    const issueNumber = socketTarget(c);
+    if (issueNumber instanceof Response) return issueNumber;
 
     const bearer = extractBearerToken(c.req.raw);
     if (!bearer) return c.json({ error: "missing_oidc_token" }, 401);
@@ -186,8 +193,9 @@ export function createWorkerApp(deps: WorkerDependencies = {}) {
       return c.json({ error: "oidc_verification_failed" }, 401);
     }
 
-    const stub = getConversationStub(c.env, parsed.output);
-    const authorized = await stub.isActiveRun({
+    // Answer a runner of another run with a plain 403 rather than an upgrade that closes at once;
+    // attachSocket re-checks, since a new run may start between this call and the attach.
+    const authorized = await getConversationStub(c.env, issueNumber).isActiveRun({
       repositoryId: claims.repositoryId,
       runId: claims.runId,
       attempt: claims.attempt,
@@ -196,15 +204,12 @@ export function createWorkerApp(deps: WorkerDependencies = {}) {
       return c.json({ error: "runner_not_authorized_for_conversation" }, 403);
     }
 
-    const forwardHeaders = new Headers(c.req.raw.headers);
-    forwardHeaders.set("X-Socket-Role", "runner");
-    forwardHeaders.set("X-Runner-Exp", String(claims.exp));
-    forwardHeaders.set("X-Runner-Run-Id", String(claims.runId));
-    forwardHeaders.set("X-Runner-Attempt", String(claims.attempt));
-
-    return stub.fetch(
-      new Request("https://do.internal/ws", { method: "GET", headers: forwardHeaders }),
-    );
+    return forwardSocket(c.env, issueNumber, "/ws", {
+      "X-Socket-Role": "runner",
+      "X-Runner-Exp": String(claims.exp),
+      "X-Runner-Run-Id": String(claims.runId),
+      "X-Runner-Attempt": String(claims.attempt),
+    });
   });
 
   // Static assets + SPA fallback with Cross-Origin Isolation headers for Moonshine WASM pthreads
