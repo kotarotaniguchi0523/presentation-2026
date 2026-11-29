@@ -90,6 +90,8 @@ function createMockGitHub(overrides: Partial<GitHubClient> = {}) {
       return { runId, attempt: 1, status: "in_progress", conclusion: null, htmlUrl: "" };
     },
     async cancelWorkflowRun(runId) {
+      // Recorded once the (simulated) GitHub call completes, a task later
+      await new Promise((resolve) => setTimeout(resolve, 0));
       calls.cancelled.push(runId);
     },
     async saveIssueArtifact(params) {
@@ -111,7 +113,7 @@ function createMockGitHub(overrides: Partial<GitHubClient> = {}) {
 
 function createTestEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
   return {
-    CONVERSATION_SESSION: createFakeDoNamespace(),
+    CONVERSATION_SESSION: createFakeDoNamespace().namespace,
     GITHUB_TOKEN: ["ghp", "test", "token"].join("_"),
     GITHUB_CENTRAL_REPO_ID: "999888",
     GITHUB_CENTRAL_OWNER: "owner",
@@ -131,9 +133,14 @@ function createTestEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
  * trusts `access` (Cloudflare Access) and `oidc` (GitHub Actions) signers.
  */
 export async function createWorkerHarness(
-  options: { github?: Partial<GitHubClient>; env?: Partial<WorkerEnv>; now?: number } = {},
+  options: {
+    github?: Partial<GitHubClient>;
+    env?: Partial<WorkerEnv>;
+    /** The Worker's clock; "system" leaves createWorkerApp's own default in place. */
+    clock?: (() => number) | "system";
+  } = {},
 ) {
-  const now = options.now ?? TEST_NOW;
+  const now = options.clock === "system" ? Math.floor(Date.now() / 1000) : TEST_NOW;
   const [access, oidc] = await Promise.all([
     createRsaSigner("k-access"),
     createRsaSigner("k-oidc"),
@@ -146,14 +153,16 @@ export async function createWorkerHarness(
   });
   const { github, calls } = createMockGitHub(options.github);
   const socketRequests: Request[] = [];
-  const env = createTestEnv({
-    CONVERSATION_SESSION: createFakeDoNamespace((request) => {
-      socketRequests.push(request);
-      return new Response(null, { status: 204 });
-    }),
-    ...options.env,
+  const durableObjects = createFakeDoNamespace((request) => {
+    socketRequests.push(request);
+    return new Response(null, { status: 204 });
   });
-  const app = createWorkerApp({ jwksCache, githubFactory: () => github, nowSec: () => now });
+  const env = createTestEnv({ CONVERSATION_SESSION: durableObjects.namespace, ...options.env });
+  const app = createWorkerApp({
+    jwksCache,
+    githubFactory: () => github,
+    nowSec: options.clock === "system" ? undefined : (options.clock ?? (() => now)),
+  });
   const accessJwt = await access.sign(accessClaims("owner@example.com", now));
   const fetchApp = async (request: Request) => app.fetch(request, env);
   const rpc = (headers?: Record<string, string>): RouterClient<AppRouter> =>
@@ -172,12 +181,8 @@ export async function createWorkerHarness(
     fetch: fetchApp,
     client: rpc({ "Cf-Access-Jwt-Assertion": accessJwt }),
     anonymousClient: rpc(),
-    /** The coordinator behind `issueNumber` (each fake stub inherits from it). */
+    /** The coordinator behind `issueNumber`, called directly (synchronously). */
     conversation: (issueNumber: number): ConversationCoordinator =>
-      Object.getPrototypeOf(
-        env.CONVERSATION_SESSION.get(
-          env.CONVERSATION_SESSION.idFromName(`${env.GITHUB_CENTRAL_REPO_ID}:${issueNumber}`),
-        ),
-      ),
+      durableObjects.coordinator(`${env.GITHUB_CENTRAL_REPO_ID}:${issueNumber}`),
   };
 }

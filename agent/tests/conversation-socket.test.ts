@@ -160,4 +160,123 @@ describe("Conversation WebSocket store", () => {
     expect(live.jsxSnapshot()).toBe("<New><More>");
     dispose();
   });
+
+  const event = (seq: number, payload: RunEvent["event"]) => ({
+    type: "event",
+    event: { version: 1, runId: 10, attempt: 1, seq, revision: 2, event: payload },
+  });
+
+  it("streams JSX resets and deltas into the preview and the local copy", () => {
+    const { live, socket, previews, bridge, dispose } = connect();
+    live.setPreviewBridge(bridge);
+    socket.receive(
+      snapshot({ fullReload: true, jsxSnapshot: "<Old>", snapshotSeq: 1, events: [] }),
+    );
+    socket.receive({
+      type: "event",
+      event: { ...delta(2, ""), event: { type: "run.status", status: "idle" } },
+    });
+    expect(previews.at(-1)).toEqual({ channel: "suraido-preview", type: "end", revision: 1 });
+    socket.receive(event(3, { type: "jsx.reset", reason: "new revision" }));
+    expect(live.jsxSnapshot()).toBe("");
+    // The reset starts an unfinished revision: a preview that reloads now must not see it as final
+    live.setPreviewBridge(bridge);
+    expect(previews.at(-1)).toEqual({
+      channel: "suraido-preview",
+      type: "jsx.snapshot",
+      revision: 2,
+      text: "",
+      finalized: false,
+    });
+    socket.receive(event(4, { type: "jsx.delta", text: "<Deck>" }));
+    expect(live.jsxSnapshot()).toBe("<Deck>");
+    expect(previews.slice(-3)).toEqual([
+      { channel: "suraido-preview", type: "reset", revision: 2 },
+      { channel: "suraido-preview", type: "jsx.snapshot", revision: 2, text: "", finalized: false },
+      { channel: "suraido-preview", type: "jsx.delta", revision: 2, text: "<Deck>" },
+    ]);
+
+    // A reset inside a resume snapshot behaves the same way
+    socket.receive(
+      snapshot({
+        fullReload: false,
+        jsxSnapshot: "",
+        snapshotSeq: 1,
+        events: [
+          { ...delta(5, ""), revision: 3, event: { type: "jsx.reset" } },
+          { ...delta(6, "<New>"), revision: 3 },
+        ],
+      }),
+    );
+    expect(live.jsxSnapshot()).toBe("<New>");
+    expect(previews.slice(-2)).toEqual([
+      { channel: "suraido-preview", type: "reset", revision: 3 },
+      { channel: "suraido-preview", type: "jsx.delta", revision: 3, text: "<New>" },
+    ]);
+    // An event at or below the last seq is a replay and is ignored
+    socket.receive(event(6, { type: "jsx.delta", text: "<Dup>" }));
+    expect(live.jsxSnapshot()).toBe("<New>");
+    dispose();
+  });
+
+  it("builds the assistant reply from text deltas and applies acks, interrupts and errors", () => {
+    const { live, socket, dispose } = connect();
+    socket.receive({
+      ...snapshot({ fullReload: true, jsxSnapshot: "", snapshotSeq: 1, events: [] }),
+      chatMessages: [{ id: "u-1", role: "user", text: "hi", createdAt: "2026-11-29T00:00:00Z" }],
+      droppedGap: { fromSeq: 1, toSeq: 1 },
+    });
+    expect(live.droppedGap()).toEqual({ fromSeq: 1, toSeq: 1 });
+    socket.receive(event(2, { type: "text.delta", text: "Hel" }));
+    socket.receive(event(3, { type: "text.delta", text: "lo" }));
+    socket.receive(event(4, { type: "input.ack", messageId: "u-1", stage: "model_accepted" }));
+    expect(live.chatMessages().map((m) => [m.role, m.text, m.ackStage])).toEqual([
+      ["user", "hi", "model_accepted"],
+      ["assistant", "Hello", undefined],
+    ]);
+    socket.receive(
+      event(5, { type: "interrupt.result", commandId: "c", stopped: true, resumable: true }),
+    );
+    expect(live.chatMessages().at(-1)).toMatchObject({
+      role: "system",
+      text: "中断しました (同一セッション再開可能)",
+    });
+    socket.receive(event(6, { type: "error", message: "model overloaded" }));
+    expect(live.lastError()).toBe("model overloaded");
+
+    socket.receive({ type: "state", state: { ...STATE, status: "finalizing" } });
+    expect(live.state()?.status).toBe("finalizing");
+    socket.receive({
+      type: "chat.append",
+      message: { id: "u-2", role: "user", text: "more", createdAt: "2026-11-29T00:00:00Z" },
+    });
+    expect(live.chatMessages().at(-1)?.id).toBe("u-2");
+    socket.receive({ type: "snapshot", fullReload: true }); // malformed: ignored
+    expect(live.state()?.status).toBe("finalizing");
+    dispose();
+  });
+
+  it("sends input and interrupts only over an open socket", () => {
+    const { live, socket, dispose } = connect();
+    const id = live.sendInput("add a slide", { slideIndex: 0, slideCount: 1 });
+    expect(id).toEqual(expect.any(String));
+    expect(JSON.parse(socket.sent[0]!)).toEqual({
+      type: "input",
+      messageId: id,
+      text: "add a slide",
+      viewContext: { slideIndex: 0, slideCount: 1 },
+    });
+    flush();
+    expect(live.chatMessages().at(-1)).toMatchObject({ id, role: "user", text: "add a slide" });
+    live.sendInterrupt();
+    expect(JSON.parse(socket.sent[1]!)).toMatchObject({ type: "interrupt" });
+
+    socket.readyState = 3;
+    expect(live.sendInput("lost", undefined)).toBeNull();
+    live.sendInterrupt();
+    flush();
+    expect(socket.sent).toHaveLength(2);
+    expect(live.lastError()).toBe("WebSocket が未接続のため中断要求を送信できません");
+    dispose();
+  });
 });

@@ -1,0 +1,62 @@
+{
+  "1a2zpv2juxo": {
+    "reason": "equivalent: init and the following reserveDispatch go to the same DO stub, whose calls are delivered in order, so init lands first either way",
+    "where": "src/worker/orpc.ts:257:7 await stub.init({ repositoryId: context.env.GITHUB_CENTRAL_… -> stub.init({ repositoryId: context.env.GITHUB_CENTRAL_REPO_I…"
+  },
+  "1mse5qtvjgi": {
+    "reason": "equivalent: an unmatched /rpc path falls through to the 404 default whether or not the middleware awaits next()",
+    "where": "src/worker/app.ts:98:5 await next() -> next()"
+  },
+  "1v3qt4md3xy": {
+    "reason": "equivalent: a contrast ratio exactly equal to 4.5 or 3 is not produced by 8-bit sRGB inputs in practice; the boundary is not observable",
+    "where": "src/slides/measure-slide.ts:205:11 ratio < minRatio -> ratio <= minRatio"
+  },
+  "1vpkqgkli68": {
+    "reason": "equivalent: push() already refuses issues past the per-slide cap; the loop break only stops walking elements early",
+    "where": "src/slides/measure-slide.ts:172:9 issues.length >= MAX_ISSUES_PER_SLIDE -> false"
+  },
+  "1wspps16yf8": {
+    "reason": "equivalent: sent pending inputs are never read again (getUnsentPendingInputs filters sent_to_runner = 0); the delete only bounds storage",
+    "where": "src/session/storage.ts:596:5 this.sql.exec(\"DELETE FROM pending_inputs WHERE sent_to_run… -> ;"
+  },
+  "220k9hxxo5v": {
+    "reason": "equivalent: the per-pass background cache only saves getComputedStyle calls; not storing recomputes the same value",
+    "where": "src/slides/measure-slide.ts:129:3 cache.set(el, resolved); -> ;"
+  },
+  "23c98gs43n1": {
+    "reason": "equivalent: push() already refuses issues past the per-slide cap; the loop break only stops walking elements early",
+    "where": "src/slides/measure-slide.ts:172:9 issues.length >= MAX_ISSUES_PER_SLIDE -> issues.length > MAX_ISSUES_PER_SLIDE"
+  },
+  "2akr1povuox": {
+    "reason": "equivalent: the per-pass background cache only saves getComputedStyle calls; skipping it recomputes the same value",
+    "where": "src/slides/measure-slide.ts:117:7 cache.has(el) -> false"
+  },
+  "2d4q9dqnmuu": {
+    "reason": "equivalent: the regex has no optional groups, so m[1] is always defined and the ?? fallback never runs",
+    "where": "src/slides/measure-slide.ts:61:23 \"\" -> \"Stryker was here!\""
+  },
+  "4wwfl3zi91": {
+    "reason": "equivalent: the initial lastReported only has to differ from any JSON array, which both the empty and the mutated string do",
+    "where": "src/slides/measure-slide.ts:231:22 \"\" -> \"Stryker was here!\""
+  },
+  "8mnxd2v32l": {
+    "reason": "equivalent: Element.textContent is never null, so the ?? fallback never runs",
+    "where": "src/slides/measure-slide.ts:156:82 \"\" -> \"Stryker was here!\""
+  },
+  "9awda52aa1": {
+    "reason": "equivalent: the sRGB transfer function is continuous at 0.0031308 (12.92c = 1.055c^(1/2.4) - 0.055 there), so both branches agree at the boundary",
+    "where": "src/slides/measure-slide.ts:32:17 c <= 0.0031308 -> c < 0.0031308"
+  },
+  "gjotwqzdel": {
+    "reason": "equivalent: split always yields at least one element, so the channels default never applies",
+    "where": "src/slides/measure-slide.ts:62:47 \"\" -> \"Stryker was here!\""
+  },
+  "mmc1ojeghp": {
+    "reason": "equivalent: the regex has no optional groups, so m[2] is always defined and the ?? fallback never runs",
+    "where": "src/slides/measure-slide.ts:62:21 \"\" -> \"Stryker was here!\""
+  },
+  "ts75fpo122": {
+    "reason": "equivalent: the contrast check also requires fg, so resolving the background without one is wasted work with the same result",
+    "where": "src/slides/measure-slide.ts:201:16 fg -> true"
+  }
+}

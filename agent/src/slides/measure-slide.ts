@@ -60,10 +60,8 @@ export function parseCssColor(raw: string): RgbColor | null {
   if (!m) return null;
   const fn = (m[1] ?? "").toLowerCase();
   const [channels = "", alphaPart] = (m[2] ?? "").split("/");
-  let parts = channels
-    .trim()
-    .split(/[\s,]+/)
-    .filter(Boolean);
+  // The regex already dropped leading space; trim the trailing space so split leaves no empties.
+  let parts = channels.trim().split(/[\s,]+/);
   let alphaToken = alphaPart?.trim();
   if (fn === "color") {
     if (parts.shift()?.toLowerCase() !== "srgb") return null;
@@ -122,8 +120,8 @@ function resolveBackground(
     const style = getComputedStyle(cur);
     if (style.backgroundImage !== "none") return null; // gradients/images: cannot judge
     const color = parseCssColor(style.backgroundColor);
-    if (color && color.a > 0) {
-      layers.push(color);
+    if (color) {
+      layers.push(color); // a fully transparent layer blends away
       if (color.a >= 1) break;
     }
   }

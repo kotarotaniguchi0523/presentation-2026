@@ -1,7 +1,19 @@
 import { defineConfig } from "@mizchi/mutator";
 
 export default defineConfig({
-  include: ["runner/redact.ts", "src/slides/fence-splitter.ts", "src/worker/auth.ts"],
+  include: [
+    "runner/redact.ts",
+    "src/slides/fence-splitter.ts",
+    "src/worker/auth.ts",
+    // Run lifecycle and the Worker surface (session-do.ts / worker/index.ts import
+    // cloudflare:workers and cannot load under Vitest; they only delegate).
+    "src/session/conversation-do.ts",
+    "src/session/storage.ts",
+    "src/worker/orpc.ts",
+    "src/worker/app.ts",
+    "src/slides/measure-slide.ts",
+    "src/ui/useConversationSocket.ts",
+  ],
   vitestConfig: "vitest.mutator.config.ts",
   concurrency: 2,
   reporters: ["text", "json"],

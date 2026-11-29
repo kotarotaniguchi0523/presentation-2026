@@ -332,6 +332,7 @@ describe("finalize and export", () => {
     const { h, finish } = await withFinishedRun({}, false);
     await expect(h.client.conversations.finalize({ issueNumber: 12 })).rejects.toMatchObject({
       status: 409,
+      message: "Wait for the run to finish before saving",
       data: { error: "run_in_progress" },
     });
     expect(h.calls.savedArtifacts).toHaveLength(0);
@@ -370,6 +371,7 @@ describe("finalize and export", () => {
     };
     await expect(h.client.conversations.finalize({ issueNumber: 12 })).rejects.toMatchObject({
       status: 409,
+      message: "Slides changed while saving; save again to record the latest revision",
       data: { error: "stale_persistence_rejected" },
     });
     expect(h.conversation(12).getState()!.persistence.artifactSaved).toBe("unknown");

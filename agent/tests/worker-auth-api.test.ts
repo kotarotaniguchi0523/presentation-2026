@@ -290,7 +290,8 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     await expect(
       h.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" }),
     ).rejects.toMatchObject({ status: 500 });
-    expect((await h.client.conversations.reconcile({ issueNumber: 12 })).state.status).toBe("idle");
+    // Released before the error went out, not some time after
+    expect(h.conversation(12).getState()!.status).toBe("idle");
 
     failDispatch = false;
     const retried = await h.client.conversations.continue({
@@ -341,6 +342,25 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
       h.client.conversations.continue({ issueNumber: 12, prompt: "p", messageId: "m-1" }),
     ).rejects.toBeDefined();
     expect(h.calls.cancelled).toEqual([7001]);
+  });
+
+  it("leaves the conversation running when GitHub refuses the cancel", async () => {
+    const h = await createWorkerHarness({
+      github: {
+        async cancelWorkflowRun() {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          throw new Error("GitHub 503");
+        },
+      },
+    });
+    await h.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" });
+    await expect(h.client.conversations.cancel({ issueNumber: 12 })).rejects.toMatchObject({
+      status: 500,
+    });
+    expect(h.conversation(12).getState()).toMatchObject({
+      status: "dispatching",
+      activeRun: { runId: 7001 },
+    });
   });
 
   it("cancels the GitHub run and marks the conversation cancelled", async () => {
@@ -415,6 +435,261 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     expect(Object.fromEntries(forwarded.headers)).toEqual({
       upgrade: "websocket",
       "x-socket-role": "browser",
+    });
+  });
+});
+
+describe("Worker HTTP edges", () => {
+  const BASE = "https://agent.example.workers.dev";
+  const json = async (res: Response) => ({ status: res.status, body: await res.json() });
+
+  it("explains every rejected socket upgrade", async () => {
+    const h = await createWorkerHarness();
+    const notUpgrade = await h.fetch(new Request(`${BASE}/ws/runner/12`));
+    expect([notUpgrade.status, await notUpgrade.text()]).toEqual([
+      426,
+      "Expected WebSocket upgrade",
+    ]);
+    const upgrade = { Upgrade: "websocket" };
+    expect(
+      await json(await h.fetch(new Request(`${BASE}/ws/runner/0`, { headers: upgrade }))),
+    ).toEqual({
+      status: 400,
+      body: { error: "invalid_issue_number" },
+    });
+    expect(
+      await json(await h.fetch(new Request(`${BASE}/ws/runner/12`, { headers: upgrade }))),
+    ).toEqual({
+      status: 401,
+      body: { error: "missing_oidc_token" },
+    });
+    const forged = await h.fetch(
+      new Request(`${BASE}/ws/runner/12`, {
+        headers: { ...upgrade, Authorization: "Bearer not.a.jwt" },
+      }),
+    );
+    expect(forged.status).toBe(401);
+    expect(((await forged.json()) as { error: string }).error).toBe("malformed_jwt");
+
+    const token = await h.oidc.sign({
+      iss: "https://token.actions.githubusercontent.com",
+      aud: "https://agent.example.workers.dev",
+      sub: "repo:owner/central:ref:refs/heads/main",
+      repository_id: "999888",
+      workflow_ref: "owner/central/.github/workflows/agent.lock.yml@refs/heads/main",
+      run_id: "1",
+      run_attempt: "1",
+      exp: TEST_NOW + 300,
+    });
+    const unknownRun = await h.fetch(
+      new Request(`${BASE}/ws/runner/12`, {
+        headers: { ...upgrade, Authorization: `Bearer ${token}` },
+      }),
+    );
+    expect(await json(unknownRun)).toEqual({
+      status: 403,
+      body: { error: "runner_not_authorized_for_conversation" },
+    });
+
+    const browser = await h.fetch(
+      new Request(`${BASE}/ws/browser/12`, {
+        headers: { ...upgrade, "Cf-Access-Jwt-Assertion": h.accessJwt },
+      }),
+    );
+    expect(browser.status).toBe(204);
+    expect(new URL(h.socketRequests.at(-1)!.url).search).toBe("?afterSeq=0");
+  });
+
+  it("checks runner tokens against a workflow pinned to a full ref", async () => {
+    const h = await createWorkerHarness({ env: { GITHUB_WORKFLOW_REF: "refs/tags/v1" } });
+    await h.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" });
+    const claims = {
+      iss: "https://token.actions.githubusercontent.com",
+      aud: "https://agent.example.workers.dev",
+      sub: "repo:owner/central:ref:refs/tags/v1",
+      repository_id: "999888",
+      run_id: "7001",
+      run_attempt: "1",
+      exp: TEST_NOW + 300,
+    };
+    const connect = async (workflowRef: string) =>
+      h.fetch(
+        new Request(`${BASE}/ws/runner/12`, {
+          headers: {
+            Upgrade: "websocket",
+            Authorization: `Bearer ${await h.oidc.sign({ ...claims, workflow_ref: workflowRef })}`,
+          },
+        }),
+      );
+    const pinned = "owner/central/.github/workflows/agent.lock.yml@refs/tags/v1";
+    expect((await connect(pinned)).status).toBe(204);
+    expect(
+      (await connect("owner/central/.github/workflows/agent.lock.yml@refs/heads/refs/tags/v1"))
+        .status,
+    ).toBe(403);
+  });
+
+  it("explains rejected browser authentication", async () => {
+    const h = await createWorkerHarness();
+    expect(
+      await json(await h.fetch(new Request(`${BASE}/rpc/config/get`, { method: "POST" }))),
+    ).toEqual({
+      status: 401,
+      body: { error: "unauthorized", message: "Missing Cloudflare Access JWT" },
+    });
+    const forged = await h.fetch(
+      new Request(`${BASE}/rpc/config/get`, {
+        method: "POST",
+        headers: { "Cf-Access-Jwt-Assertion": "not.a.jwt" },
+      }),
+    );
+    expect(forged.status).toBe(401);
+    expect(((await forged.json()) as { error: string }).error).toBe("malformed_jwt");
+  });
+
+  it("does not let an unexpected failure inside authentication through", async () => {
+    const h = await createWorkerHarness({
+      clock: () => {
+        throw new Error("clock unavailable");
+      },
+    });
+    expect(
+      await json(
+        await h.fetch(
+          new Request(`${BASE}/rpc/config/get`, {
+            method: "POST",
+            headers: { "Cf-Access-Jwt-Assertion": h.accessJwt },
+          }),
+        ),
+      ),
+    ).toEqual({ status: 401, body: { error: "auth_error", message: "Authentication failed" } });
+    const runner = await h.fetch(
+      new Request(`${BASE}/ws/runner/12`, {
+        headers: { Upgrade: "websocket", Authorization: `Bearer ${h.accessJwt}` },
+      }),
+    );
+    expect(await json(runner)).toEqual({
+      status: 401,
+      body: { error: "oidc_verification_failed" },
+    });
+  });
+
+  it("uses the system clock by default", async () => {
+    const h = await createWorkerHarness({ clock: "system" });
+    expect((await h.client.config.get()).user).toBe("owner@example.com");
+  });
+
+  it("answers unknown RPC paths with 404", async () => {
+    const h = await createWorkerHarness();
+    const res = await h.fetch(
+      new Request(`${BASE}/rpc/nope/missing`, {
+        method: "POST",
+        headers: { "Cf-Access-Jwt-Assertion": h.accessJwt },
+      }),
+    );
+    expect(res.status).toBe(404);
+  });
+
+  it("explains rejected exports and labels downloads by content type", async () => {
+    const h = await createWorkerHarness();
+    const headers = { "Cf-Access-Jwt-Assertion": h.accessJwt };
+    expect(
+      await json(
+        await h.fetch(new Request(`${BASE}/api/conversations/12/export/pdf`, { headers })),
+      ),
+    ).toEqual({
+      status: 400,
+      body: { error: "invalid_export_request" },
+    });
+    expect(
+      await json(await h.fetch(new Request(`${BASE}/api/conversations/x/export/jsx`, { headers }))),
+    ).toEqual({
+      status: 400,
+      body: { error: "invalid_export_request" },
+    });
+    expect(
+      await json(
+        await h.fetch(new Request(`${BASE}/api/conversations/12/export/jsx`, { headers })),
+      ),
+    ).toEqual({
+      status: 404,
+      body: { error: "conversation_not_found" },
+    });
+    await h.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" });
+    const jsx = await h.fetch(new Request(`${BASE}/api/conversations/12/export/jsx`, { headers }));
+    expect(jsx.headers.get("Content-Type")).toBe("text/plain; charset=utf-8");
+    const html = await h.fetch(
+      new Request(`${BASE}/api/conversations/12/export/html`, { headers }),
+    );
+    expect(html.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
+    expect(html.headers.get("X-Content-Type-Options")).toBe("nosniff");
+  });
+
+  it("turns an unexpected failure into a 502 JSON error", async () => {
+    const h = await createWorkerHarness({
+      env: {
+        ASSETS: {
+          async fetch() {
+            throw new Error("assets offline");
+          },
+        } as unknown as Fetcher,
+      },
+    });
+    expect(await json(await h.fetch(new Request(`${BASE}/`)))).toEqual({
+      status: 502,
+      body: { error: "internal_error", message: "assets offline" },
+    });
+  });
+
+  it("serves files as they are and rewrites app routes to index.html as a plain GET", async () => {
+    const seen: Array<{ path: string; method: string; tag: string | null }> = [];
+    const h = await createWorkerHarness({
+      env: {
+        ASSETS: {
+          async fetch(request: Request) {
+            seen.push({
+              path: new URL(request.url).pathname,
+              method: request.method,
+              tag: request.headers.get("If-None-Match"),
+            });
+            return new Response("ok");
+          },
+        } as unknown as Fetcher,
+      },
+    });
+    const get = (path: string, init?: RequestInit) => h.fetch(new Request(`${BASE}${path}`, init));
+    await get("/conversations/3", { method: "POST", headers: { "If-None-Match": "abc" } });
+    await get("/assets/chunk-without-extension");
+    await get("/favicon.ico");
+    expect(seen).toEqual([
+      { path: "/index.html", method: "GET", tag: "abc" },
+      { path: "/assets/chunk-without-extension", method: "GET", tag: null },
+      { path: "/favicon.ico", method: "GET", tag: null },
+    ]);
+    const plain = await get("/favicon.ico");
+    expect(plain.headers.get("Cross-Origin-Embedder-Policy")).toBe("require-corp");
+    expect(plain.headers.get("Cross-Origin-Resource-Policy")).toBeNull();
+
+    const noAssets = await createWorkerHarness();
+    const missing = await noAssets.fetch(new Request(`${BASE}/anything`));
+    expect([missing.status, await missing.text()]).toEqual([404, "Not Found"]);
+  });
+
+  it("says why a conversation or repo was refused", async () => {
+    const h = await createWorkerHarness();
+    await expect(h.client.conversations.get({ issueNumber: 5 })).rejects.toMatchObject({
+      status: 404,
+      message: "Conversation not found",
+    });
+    await expect(
+      h.client.conversations.create({
+        title: "T",
+        prompt: "p",
+        messageId: "m",
+        targetRepos: ["a/b"],
+      }),
+    ).rejects.toMatchObject({
+      message: "One or more requested repositories are not in the server allowlist",
     });
   });
 });

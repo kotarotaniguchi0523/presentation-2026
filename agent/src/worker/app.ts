@@ -32,7 +32,8 @@ function buildExpectedWorkflowRef(env: WorkerEnv): string {
 
 export function createWorkerApp(deps: WorkerDependencies = {}) {
   const jwksCache = deps.jwksCache ?? new JwksCache();
-  const nowSec = deps.nowSec ?? (() => Math.floor(Date.now() / 1000));
+  // Without an injected clock the verifiers read the system clock themselves.
+  const nowSec = () => deps.nowSec?.();
   const getGitHub = (env: WorkerEnv): GitHubClient => {
     if (deps.githubFactory) return deps.githubFactory(env);
     return createGitHubClient({
@@ -48,10 +49,8 @@ export function createWorkerApp(deps: WorkerDependencies = {}) {
   const rpcHandler = new RPCHandler(appRouter);
   const app = new Hono<AppEnv>();
 
-  app.onError((err, c) => {
-    const message = err instanceof Error ? err.message : "Unexpected worker error";
-    return c.json({ error: "internal_error", message }, 502);
-  });
+  // Hono only routes Error instances here (anything else is rethrown), and oRPC answers its own.
+  app.onError((err, c) => c.json({ error: "internal_error", message: err.message }, 502));
 
   app.get("/api/health", (c) => c.json({ ok: true }));
 

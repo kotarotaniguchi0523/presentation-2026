@@ -161,25 +161,75 @@ describe("Browser-side suraido.js layout measurement & Claude Code feedback", ()
     expect(contrastRatio(lightGray!, white!)).toBeLessThan(4.5);
   });
 
-  it("parses the color forms getComputedStyle returns, including color-mix(in oklab) results", () => {
+  /** Within 1.5 of an 8-bit channel value: tolerance for 5-digit OKLab reference values. */
+  function expectRgb(
+    color: { r: number; g: number; b: number } | null,
+    rgb: [number, number, number],
+  ) {
+    expect(color).not.toBeNull();
+    const [r, g, b] = rgb;
+    for (const [got, want] of [
+      [color!.r, r],
+      [color!.g, g],
+      [color!.b, b],
+    ] as const) {
+      expect(Math.abs(got - want)).toBeLessThan(1.5);
+    }
+  }
+
+  it("parses rgb()/rgba() in comma and space syntax, with numeric or percentage alpha", () => {
     expect(parseCssColor("rgba(10, 20, 30, 0.5)")).toEqual({ r: 10, g: 20, b: 30, a: 0.5 });
+    expect(parseCssColor("rgb(10, 20, 30)")).toEqual({ r: 10, g: 20, b: 30, a: 1 });
     expect(parseCssColor("rgb(10 20 30 / 25%)")).toEqual({ r: 10, g: 20, b: 30, a: 0.25 });
+    expect(parseCssColor("rgb(10 20 30 / 0.5)")).toEqual({ r: 10, g: 20, b: 30, a: 0.5 });
+    expect(parseCssColor("rgb(100% 50% 0%)")).toEqual({ r: 255, g: 127.5, b: 0, a: 1 });
+    // Stray whitespace anywhere is tolerated
+    expect(parseCssColor("  rgb(1,  2 , 3 / 50% )  ")).toEqual({ r: 1, g: 2, b: 3, a: 0.5 });
+    expect(parseCssColor("rgb(1 2 3 )")).toEqual({ r: 1, g: 2, b: 3, a: 1 });
+    expect(parseCssColor("RGB(1, 2, 3)")).toEqual({ r: 1, g: 2, b: 3, a: 1 });
+  });
+
+  it("parses color(srgb …) with numbers or percentages", () => {
     expect(parseCssColor("color(srgb 1 0.5 0 / 0.8)")).toEqual({ r: 255, g: 127.5, b: 0, a: 0.8 });
+    expect(parseCssColor("color(srgb 0 0 1)")).toEqual({ r: 0, g: 0, b: 255, a: 1 });
+    expect(parseCssColor("color(srgb 100% 0% 50%)")).toEqual({ r: 255, g: 0, b: 127.5, a: 1 });
+  });
 
-    const white = parseCssColor("oklab(1 0 0)")!;
-    expect(white.r).toBeCloseTo(255, 0);
-    expect(white.g).toBeCloseTo(255, 0);
-    expect(white.b).toBeCloseTo(255, 0);
-    const black = parseCssColor("oklch(0 0 0 / 0.08)")!;
-    expect(black).toMatchObject({ r: 0, g: 0, b: 0, a: 0.08 });
-    // oklab(0.628 0.2249 0.1258) is sRGB red
-    const red = parseCssColor("oklab(0.62796 0.22486 0.12585)")!;
-    expect(red.r).toBeCloseTo(255, -1);
-    expect(red.g).toBeLessThan(3);
-    expect(red.b).toBeLessThan(3);
+  it("converts oklab()/oklch() — what color-mix(in oklab, …) computes to — to sRGB", () => {
+    // Reference values from CSS Color 4 for the sRGB primaries, plus a hand-computed mid grey:
+    // L=0.5 → linear 0.125 → sRGB 1.055·0.125^(1/2.4) − 0.055 = 0.3885 → 99.07
+    expectRgb(parseCssColor("oklab(1 0 0)"), [255, 255, 255]);
+    expectRgb(parseCssColor("oklab(0.5 0 0)"), [99.07, 99.07, 99.07]);
+    expectRgb(parseCssColor("oklab(50% 0 0)"), [99.07, 99.07, 99.07]);
+    expectRgb(parseCssColor("oklab(0.62796 0.22486 0.12585)"), [255, 0, 0]);
+    expectRgb(parseCssColor("oklab(0.86644 -0.23389 0.1795)"), [0, 255, 0]);
+    expectRgb(parseCssColor("oklab(0.45201 -0.03246 -0.31153)"), [0, 0, 255]);
+    // a/b percentages are relative to 0.4
+    expectRgb(parseCssColor("oklab(62.796% 56.215% 31.4625%)"), [255, 0, 0]);
+    expect(parseCssColor("oklab(0 0 0 / 0.08)")).toMatchObject({ a: 0.08 });
 
-    expect(parseCssColor("transparent")).toBeNull();
-    expect(parseCssColor("color(display-p3 1 0 0)")).toBeNull();
+    expectRgb(parseCssColor("oklch(0.62796 0.25768 29.2339)"), [255, 0, 0]);
+    expectRgb(parseCssColor("oklch(0.86644 0.29483 142.4953)"), [0, 255, 0]);
+    expectRgb(parseCssColor("oklch(0.45201 0.31321 264.052)"), [0, 0, 255]);
+    expect(parseCssColor("oklch(0 0 0 / 0.08)")).toMatchObject({ r: 0, g: 0, b: 0, a: 0.08 });
+  });
+
+  it("rejects anything it cannot read instead of guessing", () => {
+    for (const raw of [
+      "transparent",
+      "color(display-p3 1 0 0)",
+      "xrgb(1, 2, 3)",
+      "rgb(1, 2, 3)x",
+      "rgb(1 2)",
+      "rgb(1 2 3 4 5)",
+      "rgb(1 2 3 4 / 0.5)",
+      "oklab(1 0 0 0.5)",
+      "rgb(1 2 x)",
+      "rgb(a b c)",
+      "rgb(1 2 3 / x)",
+    ]) {
+      expect(parseCssColor(raw), raw).toBeNull();
+    }
   });
 
   it("formats browser-measured layoutIssues into the Claude Code follow-up prompt without Playwright", () => {

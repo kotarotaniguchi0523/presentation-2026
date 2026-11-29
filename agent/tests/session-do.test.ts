@@ -718,6 +718,14 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
     expect(coord.getState()).toBeNull();
     expect(coord.getSnapshot()).toBeNull();
     expect(coord.reserveDispatch("m")).toEqual({ ok: false, error: "not_initialized" });
+    expect(
+      coord.registerDispatchedRun({
+        runRef: RUN,
+        initialPromptMessageId: "m",
+        initialPromptText: "x",
+      }),
+    ).toEqual({ ok: false, error: "not_initialized" });
+    coord.releaseDispatch("m"); // nothing to release, nothing to break
     expect(coord.markRunCancelled()).toBeNull();
     expect(coord.reconcileCompletedRun(1, 1, "success")).toEqual({
       ok: false,
@@ -727,5 +735,249 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
       ok: false,
       error: "not_initialized",
     });
+  });
+
+  it("frees the conversation as soon as the attached run ends, without waiting out the reservation", () => {
+    const coord = setup();
+    startRun(coord);
+    coord.reconcileCompletedRun(RUN.runId, RUN.attempt, "success");
+    // Well within the 60s the reservation would have lasted
+    expect(coord.reserveDispatch("m-next")).toEqual({ ok: true });
+  });
+
+  it("keeps the cancel the user asked for when a cancelled dispatch is then released", () => {
+    const coord = setup();
+    expect(coord.reserveDispatch("m-1").ok).toBe(true);
+    coord.markRunCancelled();
+    coord.releaseDispatch("m-1");
+    expect(coord.getState()!.status).toBe("cancelled");
+    expect(coord.reserveDispatch("m-2")).toEqual({ ok: true });
+  });
+
+  it("lets a run that already reported a terminal status be replaced by a new dispatch", () => {
+    const coord = setup();
+    const runner = startRun(coord);
+    coord.handleWebSocketMessage(
+      runner,
+      JSON.stringify({
+        type: "runner.event",
+        eventId: "st-1",
+        runId: RUN.runId,
+        attempt: RUN.attempt,
+        revision: 0,
+        payload: { type: "run.status", status: "failed", detail: "boom" },
+      }),
+    );
+    expect(coord.getState()).toMatchObject({ status: "failed", activeRun: RUN });
+    expect(coord.reserveDispatch("m-next")).toEqual({ ok: true });
+  });
+
+  it("marks the runner online as soon as its socket is accepted, and tells browsers", () => {
+    const coord = setup();
+    expect(coord.reserveDispatch("m-run").ok).toBe(true);
+    coord.registerDispatchedRun({
+      runRef: RUN,
+      initialPromptMessageId: "m-run",
+      initialPromptText: "x",
+    });
+    const browser = new MockSocket();
+    coord.attachSocket(browser, { role: "browser", connectedAt: "" });
+    coord.attachSocket(new MockSocket(), {
+      role: "runner",
+      connectedAt: "",
+      exp: 1_700_000_999,
+      runId: RUN.runId,
+      attempt: RUN.attempt,
+    });
+    expect(coord.getState()).toMatchObject({ status: "dispatching", runnerConnection: "online" });
+    expect(
+      browser.parsedMessages<{ type: string; state?: { runnerConnection: string } }>().at(-1),
+    ).toMatchObject({
+      type: "state",
+      state: { runnerConnection: "online" },
+    });
+  });
+
+  it("closes a socket whose hello names a different run than it authenticated as", () => {
+    const coord = setup();
+    const runner = startRun(coord);
+    coord.handleWebSocketMessage(
+      runner,
+      JSON.stringify({ type: "runner.hello", runId: RUN.runId + 1, attempt: 1, resumed: false }),
+    );
+    expect(runner.closed).toEqual({ code: 4003, reason: "run_mismatch" });
+  });
+
+  it("stores the final JSX on completion and tells browsers why it is finalizing, for every run", () => {
+    const coord = setup();
+    const browser = new MockSocket();
+    coord.attachSocket(browser, { role: "browser", connectedAt: "" });
+    const runner = startRun(coord);
+    coord.handleWebSocketMessage(
+      runner,
+      JSON.stringify({
+        type: "runner.complete",
+        runId: RUN.runId,
+        attempt: RUN.attempt,
+        exitCode: 3,
+        sessionSaved: true,
+        finalJsx: "<Deck><Slide>final</Slide></Deck>",
+      }),
+    );
+    expect(coord.getSnapshot()).toMatchObject({
+      jsx: "<Deck><Slide>final</Slide></Deck>",
+      jsxFinalized: true,
+    });
+    coord.reconcileCompletedRun(RUN.runId, RUN.attempt, "success");
+
+    // A second run's completion is its own event, not a duplicate of the first one
+    expect(coord.reserveDispatch("m-2").ok).toBe(true);
+    const run2 = { ...RUN, runId: 502 };
+    coord.registerDispatchedRun({
+      runRef: run2,
+      initialPromptMessageId: "m-2",
+      initialPromptText: "y",
+    });
+    const runner2 = new MockSocket();
+    coord.attachSocket(runner2, {
+      role: "runner",
+      connectedAt: "",
+      exp: 1_700_000_999,
+      runId: 502,
+      attempt: 1,
+    });
+    coord.handleWebSocketMessage(
+      runner2,
+      JSON.stringify({ type: "runner.hello", runId: 502, attempt: 1, resumed: true }),
+    );
+    coord.handleWebSocketMessage(
+      runner2,
+      JSON.stringify({
+        type: "runner.complete",
+        runId: 502,
+        attempt: 1,
+        exitCode: 0,
+        sessionSaved: true,
+      }),
+    );
+
+    const finalizing = browser
+      .parsedMessages<{
+        type: string;
+        event?: { runId: number; event: { type: string; status?: string; detail?: string } };
+      }>()
+      .filter((m) => m.event?.event.status === "finalizing")
+      .map((m) => [m.event?.runId, m.event?.event.detail]);
+    expect(finalizing).toEqual([
+      [501, "Claude Code exited with code 3; saving the session checkpoint"],
+      [502, "Claude Code exited with code 0; saving the session checkpoint"],
+    ]);
+  });
+
+  it("closes a late hello after completion with a reason the runner can log", () => {
+    const coord = setup();
+    const runner = startRun(coord);
+    complete(coord, runner, true);
+    coord.handleWebSocketMessage(
+      runner,
+      JSON.stringify({
+        type: "runner.hello",
+        runId: RUN.runId,
+        attempt: RUN.attempt,
+        resumed: true,
+      }),
+    );
+    expect(runner.closed).toEqual({ code: 4003, reason: "run_completed" });
+  });
+
+  it("only moves the checkpoint for a successful workflow whose session was saved", () => {
+    const coord = setup();
+    complete(coord, startRun(coord), false);
+    expect(coord.reconcileCompletedRun(RUN.runId, RUN.attempt, "success")).toMatchObject({
+      ok: true,
+      state: { status: "idle", lastCheckpointRun: null },
+    });
+  });
+
+  it("tells browsers when a run is cancelled and when a save is recorded", () => {
+    const coord = setup();
+    const browser = new MockSocket();
+    coord.attachSocket(browser, { role: "browser", connectedAt: "" });
+    startRun(coord);
+    coord.markRunCancelled(RUN.runId);
+    const messages = browser.parsedMessages<{
+      type: string;
+      event?: { event: { type: string; status?: string; detail?: string } };
+      state?: { status: string; persistence: { artifactId: string | null } };
+    }>();
+    expect(
+      messages.filter((m) => m.event?.event.type === "run.status").map((m) => m.event?.event),
+    ).toEqual([
+      { type: "run.status", status: "cancelled", detail: "Workflow run cancelled by user" },
+    ]);
+    expect(messages.at(-1)).toMatchObject({ type: "state", state: { status: "cancelled" } });
+
+    const { revision } = coord.getState()!;
+    coord.confirmPersistence({
+      revision,
+      run: null,
+      persistence: { artifactSaved: "saved", artifactId: "a-1" },
+    });
+    expect(
+      browser
+        .parsedMessages<{ type: string; state?: { persistence: { artifactId: string } } }>()
+        .at(-1),
+    ).toMatchObject({
+      type: "state",
+      state: { persistence: { artifactId: "a-1" } },
+    });
+  });
+
+  it("ignores a cancel for a run that is no longer the active one", () => {
+    const coord = setup();
+    startRun(coord);
+    expect(coord.markRunCancelled(RUN.runId + 1)).toMatchObject({
+      status: "running",
+      activeRun: RUN,
+    });
+  });
+
+  it("consumes the reservation when the run attaches, so its expiry cannot rewrite a live run", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-11-29T00:00:00Z"));
+      const coord = setup();
+      startRun(coord);
+      vi.setSystemTime(new Date("2026-11-29T00:05:00Z"));
+      expect(coord.getState()).toMatchObject({ status: "running", activeRun: RUN });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("undoes an abandoned or released reservation once, without re-announcing it later", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-11-29T00:00:00Z"));
+      const coord = setup();
+      const browser = new MockSocket();
+      coord.attachSocket(browser, { role: "browser", connectedAt: "" });
+      const stateMessages = () =>
+        browser.parsedMessages<{ type: string }>().filter((m) => m.type === "state").length;
+
+      expect(coord.reserveDispatch("m-1").ok).toBe(true); // 1 state message
+      vi.setSystemTime(new Date("2026-11-29T00:01:00Z"));
+      coord.getState(); // expiry undone: 2
+      coord.getState();
+      expect(stateMessages()).toBe(2);
+
+      expect(coord.reserveDispatch("m-2").ok).toBe(true); // 3
+      coord.releaseDispatch("m-2"); // 4
+      vi.setSystemTime(new Date("2026-11-29T00:05:00Z"));
+      coord.getState();
+      expect(stateMessages()).toBe(4);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
