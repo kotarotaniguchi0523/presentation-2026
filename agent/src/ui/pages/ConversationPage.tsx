@@ -23,6 +23,7 @@ import {
   type PreviewBridgeHandle,
 } from "../SlidePreviewFrame";
 import { isRunStreaming } from "../../protocol";
+import { unstoppedRunsOf, warnUnstoppedRuns } from "../unstopped-runs";
 import { createConversationSocket } from "../useConversationSocket";
 import { createVoiceInputController, type VoiceInputState } from "../voice-moonshine";
 
@@ -33,13 +34,6 @@ const ACK_LABEL: Record<string, string> = {
   runner_accepted: "Runner受理",
   model_accepted: "モデル受理",
 };
-
-/** A GitHub Actions run kept going although nothing listens to it any more. */
-function warnUnstoppedRun(runId: number) {
-  toast.warning("会話は停止しましたが GitHub 側の Run を止められませんでした", {
-    description: `Run #${runId} を GitHub Actions で確認して手動で停止してください。`,
-  });
-}
 
 /** Composer copy per mode: talking to the live run, waiting for its checkpoint, or continuing. */
 const COMPOSER_TEXT = {
@@ -161,9 +155,8 @@ export function ConversationWorkspacePage() {
         toast.info("前回セッションを引き継いで新しい Run を起動しました");
       },
       onError: (err) => {
-        const unstopped = (err as { data?: { unstoppedRunId?: unknown } }).data?.unstoppedRunId;
-        if (typeof unstopped === "number") warnUnstoppedRun(unstopped);
-        else toast.error(err instanceof Error ? err.message : "継続に失敗しました");
+        toast.error(err instanceof Error ? err.message : "継続に失敗しました");
+        warnUnstoppedRuns(unstoppedRunsOf(err));
       },
     }),
   );
@@ -171,13 +164,12 @@ export function ConversationWorkspacePage() {
   const cancelMut = useMutation(() =>
     ctx().orpc.conversations.cancel.mutationOptions({
       onSuccess: (res) => {
-        if (res.unstoppedRunId !== undefined) {
-          warnUnstoppedRun(res.unstoppedRunId);
-        } else if (res.state.status === "cancelled") {
-          toast.info("Workflow Run をキャンセルしました");
-        } else {
-          toast.info("停止しようとした Run は既に入れ替わっていました");
-        }
+        toast.info(
+          res.state.status === "cancelled"
+            ? "Workflow Run をキャンセルしました"
+            : "停止しようとした Run は既に終了していたか、別の Run に代わっていました",
+        );
+        warnUnstoppedRuns(res.unstoppedRunIds);
       },
       onError: (err) => toast.error(err instanceof Error ? err.message : "停止に失敗しました"),
     }),

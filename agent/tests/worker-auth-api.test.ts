@@ -340,26 +340,83 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     };
     await expect(
       h.client.conversations.continue({ issueNumber: 12, prompt: "p", messageId: "m-1" }),
-    ).rejects.toBeDefined();
+    ).rejects.toMatchObject({
+      code: "INTERNAL_SERVER_ERROR",
+      message: "DO unavailable",
+      data: { error: "attach_failed", unstoppedRunIds: [] },
+    });
     expect(h.calls.cancelled).toEqual([7001]);
+
+    const other = h.conversation(13);
+    other.init({
+      repositoryId: "999888",
+      issueNumber: 13,
+      issueUrl: null,
+      title: "T",
+      targetRepos: [],
+    });
+    other.registerDispatchedRun = () => {
+      throw "not an Error"; // eslint-disable-line no-throw-literal
+    };
+    await expect(
+      h.client.conversations.continue({ issueNumber: 13, prompt: "p", messageId: "m-2" }),
+    ).rejects.toMatchObject({ message: "Attaching the run failed" });
   });
 
-  it("stops the conversation and reports the run GitHub would not stop", async () => {
+  it("reports a workflow left running when attaching it failed and GitHub would not stop it", async () => {
     const h = await createWorkerHarness({
       github: {
         async cancelWorkflowRun() {
-          // GitHub answers after the DO would have: only an awaited call is reported
-          await new Promise((resolve) => setTimeout(resolve, 20));
-          throw new Error("GitHub 409: run already completed");
+          throw new Error("GitHub 503");
         },
       },
     });
-    await h.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" });
-    const res = await h.client.conversations.cancel({ issueNumber: 12 });
-    expect(res).toMatchObject({
-      state: { status: "cancelled", activeRun: null },
-      unstoppedRunId: 7001,
+    const coord = h.conversation(12);
+    coord.init({
+      repositoryId: "999888",
+      issueNumber: 12,
+      issueUrl: null,
+      title: "T",
+      targetRepos: [],
     });
+    coord.registerDispatchedRun = () => {
+      throw new Error("DO unavailable");
+    };
+    await expect(
+      h.client.conversations.continue({ issueNumber: 12, prompt: "p", messageId: "m-1" }),
+    ).rejects.toMatchObject({
+      status: 500,
+      message: "DO unavailable",
+      data: { error: "attach_failed", unstoppedRunIds: [7001] },
+    });
+  });
+
+  it("keeps the run when GitHub refuses to stop it, so a second workflow cannot start", async () => {
+    const h = await createWorkerHarness({
+      github: {
+        async cancelWorkflowRun() {
+          // GitHub answers after the DO would have: only an awaited call can fail the cancel
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          throw new Error("GitHub 503");
+        },
+      },
+    });
+    const { state: before } = await h.client.conversations.create({
+      title: "T",
+      prompt: "p",
+      messageId: "m-1",
+    });
+    await expect(h.client.conversations.cancel({ issueNumber: 12 })).rejects.toMatchObject({
+      status: 500,
+    });
+    const after = h.conversation(12).getState()!;
+    expect({ status: after.status, activeRun: after.activeRun }).toEqual({
+      status: before.status,
+      activeRun: before.activeRun,
+    });
+    await expect(
+      h.client.conversations.continue({ issueNumber: 12, prompt: "again", messageId: "m-2" }),
+    ).rejects.toMatchObject({ status: 409 });
   });
 
   it("tells the user about a withdrawn dispatch's workflow that GitHub would not stop", async () => {
@@ -379,7 +436,7 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
       harness.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" }),
     ).rejects.toMatchObject({
       status: 409,
-      data: { error: "dispatch_withdrawn", unstoppedRunId: 4343 },
+      data: { error: "dispatch_withdrawn", unstoppedRunIds: [4343] },
     });
   });
 
@@ -406,7 +463,7 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     };
     const res = await h.client.conversations.cancel({ issueNumber: 12 });
     expect(res.state).toMatchObject({ status: "cancelled", activeRun: null });
-    expect(res.unstoppedRunId).toBeUndefined();
+    expect(res.unstoppedRunIds).toEqual([]);
     expect(h.calls.cancelled).toEqual([9001]);
   });
 
@@ -441,7 +498,7 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     const res = await h.client.conversations.cancel({ issueNumber: 12 });
     expect(res).toMatchObject({
       state: { status: "cancelled", activeRun: null },
-      unstoppedRunId: 9001,
+      unstoppedRunIds: [9001],
     });
     expect(attempted).toEqual([9001]);
   });

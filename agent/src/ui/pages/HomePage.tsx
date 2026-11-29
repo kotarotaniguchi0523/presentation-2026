@@ -8,6 +8,7 @@ import { Textarea } from "@ui-sdk/solid/textarea";
 import { toast } from "@ui-sdk/solid/toast";
 import { Toggle } from "@ui-sdk/solid/toggle";
 import { For, Show, createSignal, onCleanup } from "solid-js";
+import { unstoppedRunsOf, warnUnstoppedRuns } from "../unstopped-runs";
 import { createVoiceInputController, type VoiceInputState } from "../voice-moonshine";
 
 const homeRouteApi = getRouteApi("/");
@@ -53,6 +54,7 @@ export function HomeNewConversationPage() {
       },
       onError: (err) => {
         toast.error(err instanceof Error ? err.message : "会話の作成に失敗しました");
+        warnUnstoppedRuns(unstoppedRunsOf(err));
       },
     }),
   );
