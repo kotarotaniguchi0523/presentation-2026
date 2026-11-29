@@ -77,7 +77,7 @@ const CompareDecksInputSchema = v.object({
   right: PromptCandidateSchema,
 });
 
-export function parseAllowedRepos(raw: string | undefined): Set<string> {
+function parseAllowedRepos(raw: string | undefined): Set<string> {
   const set = new Set<string>();
   for (const entry of raw?.split(",") ?? []) {
     const parsed = v.safeParse(RepoFullNameSchema, entry);
@@ -86,7 +86,7 @@ export function parseAllowedRepos(raw: string | undefined): Set<string> {
   return set;
 }
 
-export function validateRequestedTargetRepos(
+function validateRequestedTargetRepos(
   requested: readonly string[],
   allowed: ReadonlySet<string>,
 ): { ok: true; normalized: string[] } | { ok: false; rejected: string[] } {

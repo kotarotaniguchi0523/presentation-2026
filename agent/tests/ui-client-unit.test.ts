@@ -146,19 +146,40 @@ describe("Phase C TDD: TanStack Router Valibot search schemas & Moonshine voice 
 });
 
 import { formatPromptWithContext } from "../runner/claude-bridge";
-import { contrastRatio, parseRgbColor } from "../src/slides/measure-slide";
+import { contrastRatio, parseCssColor } from "../src/slides/measure-slide";
 
 describe("Browser-side suraido.js layout measurement & Claude Code feedback", () => {
   it("computes WCAG contrast ratios accurately for light and dark pairs", () => {
-    const black = parseRgbColor("rgb(0, 0, 0)");
-    const white = parseRgbColor("rgb(255, 255, 255)");
-    const lightGray = parseRgbColor("rgb(200, 200, 200)");
+    const black = parseCssColor("rgb(0, 0, 0)");
+    const white = parseCssColor("rgb(255, 255, 255)");
+    const lightGray = parseCssColor("rgb(200, 200, 200)");
     expect(black).not.toBeNull();
     expect(white).not.toBeNull();
     expect(lightGray).not.toBeNull();
 
     expect(contrastRatio(black!, white!)).toBeCloseTo(21, 1);
     expect(contrastRatio(lightGray!, white!)).toBeLessThan(4.5);
+  });
+
+  it("parses the color forms getComputedStyle returns, including color-mix(in oklab) results", () => {
+    expect(parseCssColor("rgba(10, 20, 30, 0.5)")).toEqual({ r: 10, g: 20, b: 30, a: 0.5 });
+    expect(parseCssColor("rgb(10 20 30 / 25%)")).toEqual({ r: 10, g: 20, b: 30, a: 0.25 });
+    expect(parseCssColor("color(srgb 1 0.5 0 / 0.8)")).toEqual({ r: 255, g: 127.5, b: 0, a: 0.8 });
+
+    const white = parseCssColor("oklab(1 0 0)")!;
+    expect(white.r).toBeCloseTo(255, 0);
+    expect(white.g).toBeCloseTo(255, 0);
+    expect(white.b).toBeCloseTo(255, 0);
+    const black = parseCssColor("oklch(0 0 0 / 0.08)")!;
+    expect(black).toMatchObject({ r: 0, g: 0, b: 0, a: 0.08 });
+    // oklab(0.628 0.2249 0.1258) is sRGB red
+    const red = parseCssColor("oklab(0.62796 0.22486 0.12585)")!;
+    expect(red.r).toBeCloseTo(255, -1);
+    expect(red.g).toBeLessThan(3);
+    expect(red.b).toBeLessThan(3);
+
+    expect(parseCssColor("transparent")).toBeNull();
+    expect(parseCssColor("color(display-p3 1 0 0)")).toBeNull();
   });
 
   it("formats browser-measured layoutIssues into the Claude Code follow-up prompt without Playwright", () => {

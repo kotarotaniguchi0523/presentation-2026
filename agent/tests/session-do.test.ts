@@ -1,4 +1,3 @@
-import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vite-plus/test";
 import { MAX_EVENT_BUFFER } from "../src/protocol";
 import {
@@ -6,38 +5,7 @@ import {
   type DurableObjectStateLike,
   type WebSocketLike,
 } from "../src/session/conversation-do";
-import type { SqlStorageLike } from "../src/session/storage";
-
-/**
- * Real SQLite adapter using Node 22's built-in `node:sqlite` (`DatabaseSync`),
- * exercising the exact SQL queries used by Cloudflare's SQLite-backed Durable Object.
- */
-function createNodeSqliteAdapter(): SqlStorageLike {
-  const db = new DatabaseSync(":memory:");
-  return {
-    exec(query: string, ...bindings: unknown[]) {
-      const stmt = db.prepare(query);
-      const isSelect = /^\s*SELECT\b/i.test(query);
-      if (isSelect) {
-        const rows = stmt.all(...(bindings as never[])) as Record<string, unknown>[];
-        return {
-          toArray: () => rows,
-          one: () => {
-            if (!rows[0]) throw new Error("Expected 1 row");
-            return rows[0];
-          },
-        };
-      }
-      stmt.run(...(bindings as never[]));
-      return {
-        toArray: () => [],
-        one: () => {
-          throw new Error("Non-SELECT statement");
-        },
-      };
-    },
-  };
-}
+import { createSqliteStorage } from "./helpers/fake-do";
 
 class MockSocket implements WebSocketLike {
   readonly sent: string[] = [];
@@ -65,7 +33,7 @@ function createMockDoState(): {
   ctx: DurableObjectStateLike;
   sockets: Map<string, Set<MockSocket>>;
 } {
-  const sql = createNodeSqliteAdapter();
+  const sql = createSqliteStorage();
   const sockets = new Map<string, Set<MockSocket>>();
   const ctx: DurableObjectStateLike = {
     storage: { sql },

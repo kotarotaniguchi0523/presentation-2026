@@ -2,9 +2,14 @@ import "suraido.js/deck.css";
 import "suraido.js/themes/olivia.css";
 import "./preview.css";
 import * as v from "valibot";
-import { PREVIEW_CHANNEL, PreviewHostMessageSchema, type PreviewFrameMessage } from "../protocol";
+import {
+  PREVIEW_CHANNEL,
+  PreviewHostMessageSchema,
+  type PreviewFrameMessage,
+  type SlideLayoutIssue,
+} from "../protocol";
 import { mountStreamingDeck, type LiveDeckState } from "./live-deck";
-import { measureCurrentSlide } from "./measure-slide";
+import { createDeckMeasurer } from "./measure-slide";
 
 const root = document.getElementById("root");
 if (!root) {
@@ -24,12 +29,9 @@ function postToHost(message: PreviewFrameMessage): void {
 }
 
 let currentRevision = 0;
-let measureRafId: number | null = null;
+let layoutIssues: SlideLayoutIssue[] = [];
 
-function emitDeckState(
-  state: LiveDeckState,
-  layoutIssues = measureCurrentSlide(root!, state.index),
-) {
+function emitDeckState(state: LiveDeckState) {
   postToHost({
     channel: PREVIEW_CHANNEL,
     type: "deck.state",
@@ -45,16 +47,15 @@ function emitDeckState(
   });
 }
 
+const measurer = createDeckMeasurer((issues) => {
+  layoutIssues = issues;
+  emitDeckState(controller.getState());
+});
+
 const controller = mountStreamingDeck(root, {
   onStateChange(state: LiveDeckState) {
     emitDeckState(state);
-    if (measureRafId !== null) {
-      cancelAnimationFrame(measureRafId);
-    }
-    measureRafId = requestAnimationFrame(() => {
-      measureRafId = null;
-      emitDeckState(state);
-    });
+    measurer.update(controller.getSlides());
   },
 });
 

@@ -39,7 +39,7 @@ export interface DurableObjectStateLike {
 }
 
 /** How long a dispatch reservation blocks other dispatches if the Worker never completes it. */
-export const DISPATCH_RESERVATION_TTL_MS = 60_000;
+const DISPATCH_RESERVATION_TTL_MS = 60_000;
 
 export interface InitParams {
   repositoryId: string;

@@ -73,6 +73,8 @@ export interface StreamingDeckController {
   toggleOverview(): void;
   /** Current observable state of the single Deck. */
   getState(): LiveDeckState;
+  /** The current slide AST nodes (same array until the AST changes). */
+  getSlides(): readonly ElementNode[];
   /** Subscribe to state updates (page changes, slide count growth, errors, finalization). */
   subscribe(listener: (state: LiveDeckState) => void): () => void;
   /** Unmount listeners and clean up. */
@@ -302,6 +304,7 @@ export function mountStreamingDeck(
       emitState();
     },
     getState,
+    getSlides: () => currentSlides,
     subscribe(listener: (state: LiveDeckState) => void): () => void {
       stateListeners.add(listener);
       return () => {

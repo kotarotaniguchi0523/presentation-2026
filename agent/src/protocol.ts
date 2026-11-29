@@ -30,7 +30,7 @@ const ConnectionStatusSchema = v.picklist(["online", "offline"]);
 const AckStageSchema = v.picklist(["do_accepted", "runner_accepted", "model_accepted"]);
 export type AckStage = v.InferOutput<typeof AckStageSchema>;
 
-export const RunRefSchema = v.object({
+const RunRefSchema = v.object({
   repositoryId: NonEmptyIdSchema,
   runId: PositiveIntSchema,
   attempt: PositiveIntSchema,
@@ -39,7 +39,7 @@ export type RunRef = v.InferOutput<typeof RunRefSchema>;
 
 const SaveOutcomeSchema = v.picklist(["unknown", "saved", "failed"]);
 
-export const PersistenceStateSchema = v.object({
+const PersistenceStateSchema = v.object({
   sessionSaved: SaveOutcomeSchema,
   artifactSaved: SaveOutcomeSchema,
   artifactUrl: v.nullable(UrlSchema),
@@ -74,7 +74,7 @@ const SlideLayoutIssueSchema = v.object({
 });
 export type SlideLayoutIssue = v.InferOutput<typeof SlideLayoutIssueSchema>;
 
-export const ViewContextSchema = v.object({
+const ViewContextSchema = v.object({
   slideIndex: NonNegIntSchema,
   slideCount: NonNegIntSchema,
   selectedNote: v.optional(v.pipe(v.string(), v.maxLength(512))),

@@ -1,4 +1,3 @@
-import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -14,7 +13,7 @@ import {
   type DurableObjectStateLike,
   type WebSocketLike,
 } from "../src/session/conversation-do";
-import type { SqlStorageLike } from "../src/session/storage";
+import { createSqliteStorage } from "./helpers/fake-do";
 
 function rawDataToUtf8(raw: RawData): string {
   return new TextDecoder().decode(Array.isArray(raw) ? Buffer.concat(raw) : raw);
@@ -38,18 +37,7 @@ class WsAdapter implements WebSocketLike {
 }
 
 function createRealSqliteDoServer() {
-  const db = new DatabaseSync(":memory:");
-  const sql: SqlStorageLike = {
-    exec(query: string, ...bindings: unknown[]) {
-      const stmt = db.prepare(query);
-      if (/^\s*SELECT\b/i.test(query)) {
-        const rows = stmt.all(...(bindings as never[])) as Record<string, unknown>[];
-        return { toArray: () => rows, one: () => rows[0]! };
-      }
-      stmt.run(...(bindings as never[]));
-      return { toArray: () => [], one: () => ({}) };
-    },
-  };
+  const sql = createSqliteStorage();
 
   const tagged = new Map<string, Set<WsAdapter>>();
   const ctx: DurableObjectStateLike = {

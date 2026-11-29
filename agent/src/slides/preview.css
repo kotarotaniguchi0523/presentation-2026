@@ -27,6 +27,7 @@
   margin-top: 28px;
   border-radius: 16px;
   padding: 20px 36px;
+  font-size: var(--suraido-text);
   font-weight: 700;
 }
 
@@ -81,4 +82,19 @@
 .genui-table {
   width: 100%;
   margin-top: 24px;
+}
+
+/* Off-screen copies of every slide for layout measurement (see measure-slide.ts). */
+.genui-measure {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.genui-measure .step {
+  opacity: 1;
+  transition: none;
 }
