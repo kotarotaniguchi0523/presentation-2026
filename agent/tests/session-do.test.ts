@@ -86,8 +86,17 @@ describe("Phase 1: SQLite-backed Durable Object coordinator", () => {
     });
     expect(dispatch.ok).toBe(true);
 
-    // Prevent concurrent double dispatch (Spec §4.2 & §16)
+    // Prevent concurrent double dispatch (Spec §4.2 & §16): neither a second claim nor an
+    // attach without one can displace the attached run
     expect(coord.reserveDispatch("msg-init-2")).toEqual({ ok: false, error: "run_already_active" });
+    expect(
+      coord.registerDispatchedRun({
+        runRef: { repositoryId: "repo-123", runId: 1002, attempt: 1 },
+        initialPromptMessageId: "msg-init-2",
+        initialPromptText: "Second concurrent run",
+      }),
+    ).toEqual({ ok: false, error: "dispatch_withdrawn" });
+    expect(coord.getSnapshot()!.state.activeRun?.runId).toBe(1001);
 
     // Connect browser
     const browserWs = new MockSocket();
@@ -1000,6 +1009,34 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
         }),
       ).toEqual({ ok: false, error: "dispatch_withdrawn" });
       expect(coord.getState()).toMatchObject({ status: "cancelled", activeRun: null });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("attaches a slow dispatch after its claim expired without flashing the old status", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-11-29T00:00:00Z"));
+      const coord = setup();
+      const browser = new MockSocket();
+      coord.attachSocket(browser, { role: "browser", connectedAt: "" });
+      expect(coord.reserveDispatch("m-1").ok).toBe(true);
+      vi.setSystemTime(new Date("2026-11-29T00:01:30Z"));
+      const before = browser.parsedMessages().length;
+      expect(
+        coord.registerDispatchedRun({
+          runRef: RUN,
+          initialPromptMessageId: "m-1",
+          initialPromptText: "x",
+        }).ok,
+      ).toBe(true);
+      const states = browser
+        .parsedMessages<{ type: string; state?: { status: string } }>()
+        .slice(before)
+        .filter((m) => m.type === "state")
+        .map((m) => m.state?.status);
+      expect(states).toEqual(["dispatching"]);
     } finally {
       vi.useRealTimers();
     }

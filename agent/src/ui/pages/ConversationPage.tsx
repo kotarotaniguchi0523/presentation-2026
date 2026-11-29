@@ -159,7 +159,15 @@ export function ConversationWorkspacePage() {
 
   const cancelMut = useMutation(() =>
     ctx().orpc.conversations.cancel.mutationOptions({
-      onSuccess: () => toast.info("Workflow Run をキャンセルしました"),
+      onSuccess: (res) => {
+        if (res.unstoppedRunId === undefined) {
+          toast.info("Workflow Run をキャンセルしました");
+        } else {
+          toast.warning("会話は停止しましたが GitHub 側の Run を止められませんでした", {
+            description: `Run #${res.unstoppedRunId} を GitHub Actions で確認して手動で停止してください。`,
+          });
+        }
+      },
       onError: (err) => toast.error(err instanceof Error ? err.message : "停止に失敗しました"),
     }),
   );

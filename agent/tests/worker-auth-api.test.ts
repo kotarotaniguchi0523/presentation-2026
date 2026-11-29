@@ -391,13 +391,16 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     };
     const res = await h.client.conversations.cancel({ issueNumber: 12 });
     expect(res.state).toMatchObject({ status: "cancelled", activeRun: null });
+    expect(res.unstoppedRunId).toBeUndefined();
     expect(h.calls.cancelled).toEqual([9001]);
   });
 
   it("reports the cancel even when stopping the late-attached workflow on GitHub fails", async () => {
+    const attempted: number[] = [];
     const h = await createWorkerHarness({
       github: {
-        async cancelWorkflowRun() {
+        async cancelWorkflowRun(runId) {
+          attempted.push(runId);
           throw new Error("GitHub 503");
         },
       },
@@ -421,7 +424,11 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
       return markRunCancelled(runId);
     };
     const res = await h.client.conversations.cancel({ issueNumber: 12 });
-    expect(res.state).toMatchObject({ status: "cancelled", activeRun: null });
+    expect(res).toMatchObject({
+      state: { status: "cancelled", activeRun: null },
+      unstoppedRunId: 9001,
+    });
+    expect(attempted).toEqual([9001]);
   });
 
   it("cancels the GitHub run and marks the conversation cancelled", async () => {

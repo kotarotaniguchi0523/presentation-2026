@@ -273,7 +273,9 @@ export class ConversationCoordinator {
     initialPromptMessageId: string;
     initialPromptText: string;
   }): Result<{ state: SessionState }> {
-    const state = this.currentState();
+    // The stored state, not currentState(): settling an expired claim we are about to consume
+    // would only flash the old status at browsers before the run shows up.
+    const state = this.store.getState();
     if (!state) return { ok: false, error: "not_initialized" };
     if (this.store.getDispatchReservation()?.messageId !== params.initialPromptMessageId) {
       return { ok: false, error: "dispatch_withdrawn" };
