@@ -256,8 +256,8 @@ export function createGitHubClient(config: GitHubClientConfig): GitHubClient {
         `/repos/${config.owner}/${config.repo}/actions/runs/${runId}/cancel`,
         { method: "POST" },
       );
-      // 202 Accepted or 409 Conflict (already completed)
-      if (!res.ok && res.status !== 409) {
+      // 202 Accepted, 409 Conflict (already completed) or 404 (run gone): nothing left running
+      if (!res.ok && res.status !== 409 && res.status !== 404) {
         throw new Error(`GitHub cancel workflow run failed (${res.status})`);
       }
     },

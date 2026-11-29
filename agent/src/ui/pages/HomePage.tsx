@@ -53,8 +53,9 @@ export function HomeNewConversationPage() {
         });
       },
       onError: (err) => {
-        toast.error(err instanceof Error ? err.message : "会話の作成に失敗しました");
-        warnUnstoppedRuns(unstoppedRunsOf(err));
+        const unstopped = unstoppedRunsOf(err);
+        if (unstopped.length > 0) warnUnstoppedRuns(unstopped);
+        else toast.error(err instanceof Error ? err.message : "会話の作成に失敗しました");
       },
     }),
   );

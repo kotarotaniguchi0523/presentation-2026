@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { JwksCache, verifyCloudflareAccessJwt, verifyGitHubOidcJwt } from "../src/worker/auth";
-import { buildAwContextPayload } from "../src/worker/github";
+import { buildAwContextPayload, createGitHubClient } from "../src/worker/github";
 import { TEST_NOW, createRsaSigner, createWorkerHarness } from "./helpers/worker";
 
 describe("Worker JWT verification", () => {
@@ -326,7 +326,15 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
   });
 
   it("cancels the started workflow when attaching it to the conversation fails", async () => {
-    const h = await createWorkerHarness();
+    const stopped: number[] = [];
+    const h = await createWorkerHarness({
+      github: {
+        // GitHub answers at once, so only an awaited release has happened by the response
+        async cancelWorkflowRun(runId) {
+          stopped.push(runId);
+        },
+      },
+    });
     const coord = h.conversation(12);
     coord.init({
       repositoryId: "999888",
@@ -342,10 +350,12 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
       h.client.conversations.continue({ issueNumber: 12, prompt: "p", messageId: "m-1" }),
     ).rejects.toMatchObject({
       code: "INTERNAL_SERVER_ERROR",
-      message: "DO unavailable",
+      message: "Attaching the run failed", // the DO's own error text stays on the server
       data: { error: "attach_failed", unstoppedRunIds: [] },
     });
-    expect(h.calls.cancelled).toEqual([7001]);
+    // The reservation is released at once, so the user can retry right away
+    expect(coord.getState()!.status).toBe("idle");
+    expect(stopped).toEqual([7001]);
 
     const other = h.conversation(13);
     other.init({
@@ -361,6 +371,30 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     await expect(
       h.client.conversations.continue({ issueNumber: 13, prompt: "p", messageId: "m-2" }),
     ).rejects.toMatchObject({ message: "Attaching the run failed" });
+  });
+
+  it("keeps a run the DO did attach although its answer was lost", async () => {
+    const h = await createWorkerHarness();
+    const coord = h.conversation(12);
+    coord.init({
+      repositoryId: "999888",
+      issueNumber: 12,
+      issueUrl: null,
+      title: "T",
+      targetRepos: [],
+    });
+    const register = coord.registerDispatchedRun.bind(coord);
+    coord.registerDispatchedRun = (params) => {
+      register(params);
+      throw new Error("connection reset");
+    };
+    const res = await h.client.conversations.continue({
+      issueNumber: 12,
+      prompt: "p",
+      messageId: "m-1",
+    });
+    expect(res.state.activeRun?.runId).toBe(7001);
+    expect(h.calls.cancelled).toEqual([]);
   });
 
   it("reports a workflow left running when attaching it failed and GitHub would not stop it", async () => {
@@ -386,7 +420,7 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
       h.client.conversations.continue({ issueNumber: 12, prompt: "p", messageId: "m-1" }),
     ).rejects.toMatchObject({
       status: 500,
-      message: "DO unavailable",
+      message: "Attaching the run failed",
       data: { error: "attach_failed", unstoppedRunIds: [7001] },
     });
   });
@@ -407,7 +441,9 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
       messageId: "m-1",
     });
     await expect(h.client.conversations.cancel({ issueNumber: 12 })).rejects.toMatchObject({
-      status: 500,
+      status: 502,
+      message: "GitHub did not stop Run #7001; it is still running. Try again.",
+      data: { error: "github_cancel_failed", runId: 7001 },
     });
     const after = h.conversation(12).getState()!;
     expect({ status: after.status, activeRun: after.activeRun }).toEqual({
@@ -849,5 +885,44 @@ describe("buildAwContextPayload", () => {
         continuation_run_id: 7001,
       },
     );
+  });
+});
+
+describe("GitHub client: cancelWorkflowRun", () => {
+  const clientAnswering = (status: number) => {
+    const calls: string[] = [];
+    const client = createGitHubClient({
+      token: "t",
+      owner: "owner",
+      repo: "central",
+      repositoryId: "1",
+      workflowFile: "agent.lock.yml",
+      workflowRef: "main",
+      fetchFn: async (input, init) => {
+        const url =
+          input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+        calls.push(`${init?.method ?? "GET"} ${url}`);
+        return new Response(null, { status });
+      },
+    });
+    return { client, calls };
+  };
+
+  it("treats accepted, already-finished and deleted runs as stopped", async () => {
+    for (const status of [202, 409, 404]) {
+      const { client, calls } = clientAnswering(status);
+      await expect(client.cancelWorkflowRun(7)).resolves.toBeUndefined();
+      expect(calls).toEqual([
+        "POST https://api.github.com/repos/owner/central/actions/runs/7/cancel",
+      ]);
+    }
+  });
+
+  it("fails when GitHub did not take the cancel", async () => {
+    for (const status of [403, 500, 503]) {
+      await expect(clientAnswering(status).client.cancelWorkflowRun(7)).rejects.toThrow(
+        `GitHub cancel workflow run failed (${status})`,
+      );
+    }
   });
 });

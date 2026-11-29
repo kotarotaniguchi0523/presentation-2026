@@ -220,9 +220,14 @@ async function dispatchRun(
       initialPromptText: params.prompt,
     });
   } catch (err) {
+    // The DO may have attached the run and only the answer got lost: check before stopping it.
+    // (Run ids are unique per workflow run, so the id alone identifies it.)
+    const stored = await stub.getState().catch(() => undefined);
+    if (stored?.activeRun?.runId === runRef.runId) return stored;
+    await stub.releaseDispatch(params.messageId).catch(() => undefined);
     const unstoppedRunIds = await stopOrphan();
     throw new ORPCError("INTERNAL_SERVER_ERROR", {
-      message: err instanceof Error ? err.message : "Attaching the run failed",
+      message: "Attaching the run failed",
       data: { error: "attach_failed", unstoppedRunIds },
       cause: err,
     });
@@ -318,7 +323,16 @@ export const appRouter = {
       // Spec §4.2) and the user can retry. The GitHub client treats "already finished" as done.
       const state = orThrowNotFound(await stub.getState());
       const gh = context.getGitHub(context.env);
-      if (state.activeRun) await gh.cancelWorkflowRun(state.activeRun.runId);
+      const { activeRun } = state;
+      if (activeRun) {
+        await gh.cancelWorkflowRun(activeRun.runId).catch((err: unknown) => {
+          throw new ORPCError("BAD_GATEWAY", {
+            message: `GitHub did not stop Run #${activeRun.runId}; it is still running. Try again.`,
+            data: { error: "github_cancel_failed", runId: activeRun.runId },
+            cause: err,
+          });
+        });
+      }
       const { state: cancelled, cancelledRun } = orThrowNotFound(
         await stub.markRunCancelled(state.activeRun?.runId),
       );

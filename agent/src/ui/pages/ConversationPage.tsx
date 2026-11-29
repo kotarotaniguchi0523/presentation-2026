@@ -155,8 +155,9 @@ export function ConversationWorkspacePage() {
         toast.info("前回セッションを引き継いで新しい Run を起動しました");
       },
       onError: (err) => {
-        toast.error(err instanceof Error ? err.message : "継続に失敗しました");
-        warnUnstoppedRuns(unstoppedRunsOf(err));
+        const unstopped = unstoppedRunsOf(err);
+        if (unstopped.length > 0) warnUnstoppedRuns(unstopped);
+        else toast.error(err instanceof Error ? err.message : "継続に失敗しました");
       },
     }),
   );
@@ -164,12 +165,9 @@ export function ConversationWorkspacePage() {
   const cancelMut = useMutation(() =>
     ctx().orpc.conversations.cancel.mutationOptions({
       onSuccess: (res) => {
-        toast.info(
-          res.state.status === "cancelled"
-            ? "Workflow Run をキャンセルしました"
-            : "停止しようとした Run は既に終了していたか、別の Run に代わっていました",
-        );
-        warnUnstoppedRuns(res.unstoppedRunIds);
+        if (res.unstoppedRunIds.length > 0) warnUnstoppedRuns(res.unstoppedRunIds);
+        else if (res.state.status === "cancelled") toast.info("Workflow Run をキャンセルしました");
+        else toast.info("停止しようとした Run は既に終了していたか、別の Run に代わっていました");
       },
       onError: (err) => toast.error(err instanceof Error ? err.message : "停止に失敗しました"),
     }),

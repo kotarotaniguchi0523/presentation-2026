@@ -327,6 +327,12 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
     return coord;
   }
 
+  /** Reach status "cancelled" the way a user does: cancel a dispatch that is being made. */
+  function cancelSomething(coord: ConversationCoordinator) {
+    expect(coord.reserveDispatch("m-setup").ok).toBe(true);
+    expect(coord.markRunCancelled()?.state.status).toBe("cancelled");
+  }
+
   /** Dispatch RUN through the real reserve → register path and connect its runner. */
   function startRun(coord: ConversationCoordinator) {
     expect(coord.reserveDispatch("m-run").ok).toBe(true);
@@ -371,7 +377,7 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
 
   it("restores the previous status when the owner releases a failed dispatch, and only the owner", () => {
     const coord = setup();
-    coord.markRunCancelled();
+    cancelSomething(coord); // the conversation's previous status is now "cancelled"
     expect(coord.reserveDispatch("m-1").ok).toBe(true);
     expect(coord.getState()!.status).toBe("dispatching");
 
@@ -551,7 +557,7 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
     try {
       vi.setSystemTime(new Date("2026-11-29T00:00:00Z"));
       const coord = setup();
-      coord.markRunCancelled();
+      cancelSomething(coord); // the conversation's previous status is now "cancelled"
       expect(coord.reserveDispatch("m-1").ok).toBe(true);
       const browser = new MockSocket();
       coord.attachSocket(browser, { role: "browser", connectedAt: "" });
@@ -936,7 +942,7 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
         return states().length - before;
       };
 
-      coord.markRunCancelled();
+      cancelSomething(coord); // the conversation's previous status is now "cancelled"
       expect(coord.reserveDispatch("m-1").ok).toBe(true);
       vi.setSystemTime(new Date("2026-11-29T00:01:00Z"));
       expect(announcedBy(() => coord.getState())).toBe(1);
@@ -1041,6 +1047,17 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("leaves a conversation with nothing to cancel as it is", () => {
+    const coord = setup();
+    startRun(coord);
+    coord.reconcileCompletedRun(RUN.runId, RUN.attempt, "success");
+    expect(coord.markRunCancelled()).toEqual({
+      state: expect.objectContaining({ status: "idle" }),
+      cancelledRun: null,
+    });
+    expect(coord.getState()!.status).toBe("idle");
   });
 
   it("reports which run a cancel stopped", () => {

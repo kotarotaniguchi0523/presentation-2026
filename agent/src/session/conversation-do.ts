@@ -376,8 +376,11 @@ export class ConversationCoordinator {
   markRunCancelled(runId?: number): { state: SessionState; cancelledRun: RunRef | null } | null {
     const state = this.store.getState();
     if (!state) return null;
-    // A cancel aimed at a particular run never touches anything newer (including a reservation).
-    if (runId !== undefined && state.activeRun?.runId !== runId) {
+    // A cancel aimed at a particular run never touches anything newer (including a reservation),
+    // and with nothing running or being dispatched there is nothing to cancel.
+    const nothingToCancel =
+      state.activeRun === null && this.store.getDispatchReservation() === null;
+    if ((runId !== undefined && state.activeRun?.runId !== runId) || nothingToCancel) {
       return { state, cancelledRun: null };
     }
 
