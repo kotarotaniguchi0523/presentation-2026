@@ -205,7 +205,6 @@ export function createConversationSocket(
         return;
       }
 
-      let disposed = false;
       // Only called at start and by the retry timer, which the cleanup cancels.
       const connect = () => {
         setSocketState(reconnectAttempt > 0 ? "reconnecting" : "connecting");
@@ -215,7 +214,6 @@ export function createConversationSocket(
         ws = socket;
 
         socket.onopen = () => {
-          if (disposed) return;
           reconnectAttempt = 0;
           setSocketState("connected");
         };
@@ -228,7 +226,6 @@ export function createConversationSocket(
           setLastError("WebSocket 通信エラーが発生しました");
         };
         socket.onclose = () => {
-          if (disposed) return;
           setSocketState("reconnecting");
           reconnectAttempt += 1;
           const delay = Math.min(1000 * 2 ** (reconnectAttempt - 1), 15_000);
@@ -240,12 +237,13 @@ export function createConversationSocket(
       // Solid 2.0 runs the cleanup an effect *returns* (onCleanup is ignored in the apply phase):
       // before the next conversation connects, and when the page goes away.
       return () => {
-        disposed = true;
         if (reconnectTimer !== null) {
           window.clearTimeout(reconnectTimer);
           reconnectTimer = null;
         }
         if (ws) {
+          // Detach first: closing still delivers error/close events, which belong to no one now.
+          ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
           ws.close();
           ws = null;
         }

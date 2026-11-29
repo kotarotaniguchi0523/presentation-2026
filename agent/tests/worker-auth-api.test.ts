@@ -353,13 +353,18 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
         },
       },
     });
-    await h.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" });
+    const { state: before } = await h.client.conversations.create({
+      title: "T",
+      prompt: "p",
+      messageId: "m-1",
+    });
     await expect(h.client.conversations.cancel({ issueNumber: 12 })).rejects.toMatchObject({
       status: 500,
     });
-    expect(h.conversation(12).getState()).toMatchObject({
-      status: "dispatching",
-      activeRun: { runId: 7001 },
+    const after = h.conversation(12).getState()!;
+    expect({ status: after.status, activeRun: after.activeRun }).toEqual({
+      status: before.status,
+      activeRun: before.activeRun,
     });
   });
 
@@ -547,6 +552,8 @@ describe("Worker HTTP edges", () => {
     expect(((await forged.json()) as { error: string }).error).toBe("malformed_jwt");
   });
 
+  // The verifiers turn every JWT/JWKS failure into an AuthError, so the only way to reach the
+  // generic branch is something else failing inside the guarded block — here, the injected clock.
   it("does not let an unexpected failure inside authentication through", async () => {
     const h = await createWorkerHarness({
       clock: () => {

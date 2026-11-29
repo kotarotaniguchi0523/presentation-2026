@@ -307,7 +307,7 @@ describe("Conversation WebSocket store", () => {
 
   it("starts empty and disconnected, connects over ws: or wss:, and reports the connection state", () => {
     const { live, dispose } = mount(() => 4);
-    // Before the first flush nothing has run yet
+    // What the page's first render shows, before the connection effect has run
     expect([
       live.state(),
       live.chatMessages(),
@@ -421,6 +421,14 @@ describe("Conversation WebSocket store", () => {
     setNum(2);
     flush();
     expect(first.closed).toBe(true);
+    // Closing still delivers the old socket's error/message events; they must not leak in
+    first.onerror?.();
+    first.onmessage?.({
+      data: JSON.stringify(
+        snapshot({ fullReload: true, jsxSnapshot: "<Stale>", snapshotSeq: 1, events: [] }),
+      ),
+    });
+    flush();
     const second = FakeSocket.instances.at(-1)!;
     expect(second.url).toMatch(/\/ws\/browser\/2\?afterSeq=0$/);
     expect([

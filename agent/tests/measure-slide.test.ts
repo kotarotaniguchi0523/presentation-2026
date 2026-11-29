@@ -278,6 +278,7 @@ describe("createDeckMeasurer (layout logic under scripted geometry)", () => {
     );
     measurer.update([first[0]!, changed[1]!]);
     settle();
+    // Redrawing an unchanged slide would re-create (and re-fetch) its images, so reuse is the point
     expect(stages()[0]!.firstElementChild).toBe(drawn0);
     expect(stages()[1]).toBe(stage1);
     expect(kinds(reports.at(-1))).toEqual(["1:clip_right"]);

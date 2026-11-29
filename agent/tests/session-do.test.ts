@@ -420,7 +420,7 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
     }
   });
 
-  it("cancelling clears a pending reservation", () => {
+  it("cancelling frees the conversation for the next dispatch", () => {
     const coord = setup();
     expect(coord.reserveDispatch("m-1").ok).toBe(true);
     expect(coord.markRunCancelled()?.status).toBe("cancelled");
@@ -915,23 +915,69 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
       const coord = setup();
       const browser = new MockSocket();
       coord.attachSocket(browser, { role: "browser", connectedAt: "" });
-      const stateMessages = () =>
-        browser.parsedMessages<{ type: string }>().filter((m) => m.type === "state").length;
+      const states = () =>
+        browser
+          .parsedMessages<{ type: string; state?: { status: string } }>()
+          .filter((m) => m.type === "state");
+      /** How many state announcements `read` caused. */
+      const announcedBy = (read: () => void) => {
+        const before = states().length;
+        read();
+        return states().length - before;
+      };
 
-      expect(coord.reserveDispatch("m-1").ok).toBe(true); // 1 state message
+      coord.markRunCancelled();
+      expect(coord.reserveDispatch("m-1").ok).toBe(true);
       vi.setSystemTime(new Date("2026-11-29T00:01:00Z"));
-      coord.getState(); // expiry undone: 2
-      coord.getState();
-      expect(stateMessages()).toBe(2);
+      expect(announcedBy(() => coord.getState())).toBe(1);
+      expect(states().at(-1)?.state?.status).toBe("cancelled");
+      expect(announcedBy(() => coord.getState())).toBe(0);
 
-      expect(coord.reserveDispatch("m-2").ok).toBe(true); // 3
-      coord.releaseDispatch("m-2"); // 4
+      expect(coord.reserveDispatch("m-2").ok).toBe(true);
+      coord.releaseDispatch("m-2");
+      expect(states().at(-1)?.state?.status).toBe("cancelled");
       vi.setSystemTime(new Date("2026-11-29T00:05:00Z"));
-      coord.getState();
-      expect(stateMessages()).toBe(4);
+      expect(announcedBy(() => coord.getState())).toBe(0);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("never attaches a cancelled dispatch, even after later dispatches came and went", () => {
+    const coord = setup();
+    expect(coord.reserveDispatch("m-a").ok).toBe(true);
+    coord.markRunCancelled(); // the user stops it while GitHub is still answering
+    expect(coord.reserveDispatch("m-b").ok).toBe(true);
+    // A's late attach while B holds the conversation names the real reason and leaves B alone
+    expect(
+      coord.registerDispatchedRun({
+        runRef: RUN,
+        initialPromptMessageId: "m-a",
+        initialPromptText: "x",
+      }),
+    ).toEqual({ ok: false, error: "dispatch_cancelled" });
+    expect(coord.getState()).toMatchObject({ status: "dispatching", activeRun: null });
+    coord.releaseDispatch("m-b"); // B's dispatch failed
+    expect(
+      coord.registerDispatchedRun({
+        runRef: RUN,
+        initialPromptMessageId: "m-a",
+        initialPromptText: "x",
+      }),
+    ).toEqual({ ok: false, error: "dispatch_cancelled" });
+    expect(coord.getState()).toMatchObject({ status: "cancelled", activeRun: null });
+  });
+
+  it("ignores a cancel aimed at an older run while a new dispatch is reserved", () => {
+    const coord = setup();
+    expect(coord.reserveDispatch("m-1").ok).toBe(true);
+    expect(coord.markRunCancelled(RUN.runId)).toMatchObject({ status: "dispatching" });
+    const attached = coord.registerDispatchedRun({
+      runRef: { ...RUN, runId: 777 },
+      initialPromptMessageId: "m-1",
+      initialPromptText: "x",
+    });
+    expect(attached.ok).toBe(true);
   });
 });
 
@@ -1044,8 +1090,8 @@ describe("Browser commands", () => {
     });
   });
 
-  it("refuses input once the buffer for an offline runner is full", () => {
-    const { send, last } = setup();
+  it("refuses input once the buffer for an offline runner is full, and takes it again after it drains", () => {
+    const { coord, send, last } = setup();
     for (let i = 0; i < MAX_PENDING_INPUTS; i++)
       send({ type: "input", messageId: `q-${i}`, text: "x" });
     expect(last()?.event?.event).toMatchObject({
@@ -1057,6 +1103,18 @@ describe("Browser commands", () => {
       type: "error",
       code: "input_buffer_full",
       message: "Pending input buffer limit reached",
+    });
+
+    // Once the runner drains the queue, the refused message can be sent again
+    const runner = connectRunner(coord);
+    expect(
+      runner.parsedMessages<{ type: string }>().filter((m) => m.type === "do.input"),
+    ).toHaveLength(MAX_PENDING_INPUTS);
+    send({ type: "input", messageId: "q-over", text: "x" });
+    expect(last()?.event?.event).toEqual({
+      type: "input.ack",
+      messageId: "q-over",
+      stage: "do_accepted",
     });
   });
 
@@ -1146,22 +1204,26 @@ describe("ConversationStore.buildResumeBundle", () => {
   });
 
   it("falls back to a full reload with the gap named once the browser's position was compacted away", () => {
-    const store = storeWithEvents(MAX_EVENT_BUFFER + 1); // compacts the oldest 100
+    const store = storeWithEvents(MAX_EVENT_BUFFER + 1); // over the buffer: the oldest get compacted
     const full = store.buildResumeBundle(0);
-    expect(full.snapshotSeq).toBe(100);
+    const compacted = full.snapshotSeq;
+    expect(compacted).toBeGreaterThan(0);
     expect(full.droppedGap).toBeUndefined(); // a first connect has nothing to miss
-    expect(full.jsxSnapshot.split(",").filter(Boolean)).toHaveLength(100);
-    expect(seqs(full)[0]).toBe(101);
+    expect(full.jsxSnapshot.split(",").filter(Boolean)).toHaveLength(compacted);
+    expect(seqs(full)[0]).toBe(compacted + 1);
 
-    // The oldest retained event is 101: a browser at 100 can still resume, one at 99 cannot
-    const edge = store.buildResumeBundle(100);
+    // A browser at the last compacted event can still resume; one before it cannot
+    const edge = store.buildResumeBundle(compacted);
     expect(edge).toMatchObject({ fullReload: false, jsxSnapshot: "" });
     expect(edge.droppedGap).toBeUndefined();
-    expect(seqs(edge)[0]).toBe(101);
-    const behind = store.buildResumeBundle(99);
-    expect(behind).toMatchObject({ fullReload: true, droppedGap: { fromSeq: 100, toSeq: 100 } });
+    expect(seqs(edge)[0]).toBe(compacted + 1);
+    const behind = store.buildResumeBundle(compacted - 1);
+    expect(behind).toMatchObject({
+      fullReload: true,
+      droppedGap: { fromSeq: compacted, toSeq: compacted },
+    });
     expect(behind.jsxSnapshot).toBe(full.jsxSnapshot);
-    expect(seqs(behind)[0]).toBe(101);
+    expect(seqs(behind)[0]).toBe(compacted + 1);
   });
 
   it("reports whether the snapshot is final", () => {

@@ -208,7 +208,7 @@ export class ConversationCoordinator {
 
   /**
    * Whether a run occupies the conversation. The status alone says so: a reservation sets
-   * "dispatching" (undone by currentState() once it expires, or replaced by "cancelled"), and an
+   * "dispatching" (undone by currentState() once it expires, or by a cancel), and an
    * attached run stays "dispatching", "running" or "finalizing" until it ends.
    */
   private isOccupied(state: SessionState): boolean {
@@ -219,12 +219,11 @@ export class ConversationCoordinator {
    * The stored state, after undoing a reservation whose Worker never came back (it died between
    * reserving and attaching), so the conversation does not sit in "dispatching" with no run.
    * While a reservation is live nothing else writes the status, so it is still "dispatching".
-   * A cancelled reservation is kept: it is what stops a late attach of the cancelled run.
    */
   private currentState(): SessionState | null {
     const state = this.store.getState();
     const reservation = this.store.getDispatchReservation();
-    if (!state || !reservation || reservation.cancelled || Date.now() < reservation.expiresAt) {
+    if (!state || !reservation || Date.now() < reservation.expiresAt) {
       return state;
     }
     this.store.clearDispatchReservation();
@@ -247,7 +246,6 @@ export class ConversationCoordinator {
       messageId,
       previousStatus: state.status,
       expiresAt: Date.now() + DISPATCH_RESERVATION_TTL_MS,
-      cancelled: false,
     });
     this.saveAndBroadcast({ ...state, status: "dispatching", activeRun: null });
     return { ok: true };
@@ -257,11 +255,10 @@ export class ConversationCoordinator {
   releaseDispatch(messageId: string): void {
     const reservation = this.store.getDispatchReservation();
     const state = this.store.getState();
+    // After a cancel the reservation is gone, so the status the user asked for stays.
     if (!state || reservation?.messageId !== messageId) return;
     this.store.clearDispatchReservation();
-    // A cancel that came in meanwhile already set the status the user asked for.
-    if (!reservation.cancelled)
-      this.saveAndBroadcast({ ...state, status: reservation.previousStatus });
+    this.saveAndBroadcast({ ...state, status: reservation.previousStatus });
   }
 
   /** Attach the dispatched run; consumes the reservation made under the same message id. */
@@ -274,8 +271,10 @@ export class ConversationCoordinator {
     if (!state) return { ok: false, error: "not_initialized" };
     const reservation = this.store.getDispatchReservation();
     const ownsReservation = reservation?.messageId === params.initialPromptMessageId;
-    // The cancelled marker stays (blocking nothing else) until the next reserve replaces it.
-    if (ownsReservation && reservation.cancelled) return { ok: false, error: "dispatch_cancelled" };
+    // Recorded for good, so a later reserve cannot make the cancelled run attachable again.
+    if (this.store.hasIdempotencyKey(`dispatch-cancelled:${params.initialPromptMessageId}`)) {
+      return { ok: false, error: "dispatch_cancelled" };
+    }
     if (!ownsReservation && this.isOccupied(state)) {
       return { ok: false, error: "run_already_active" };
     }
@@ -375,9 +374,8 @@ export class ConversationCoordinator {
   markRunCancelled(runId?: number): SessionState | null {
     const state = this.store.getState();
     if (!state) return null;
-    if (runId !== undefined && state.activeRun && state.activeRun.runId !== runId) {
-      return state;
-    }
+    // A cancel aimed at a particular run never touches anything newer (including a reservation).
+    if (runId !== undefined && state.activeRun?.runId !== runId) return state;
 
     const active = state.activeRun;
     if (active) {
@@ -404,7 +402,10 @@ export class ConversationCoordinator {
     }
     // A dispatch still in flight must not attach its run after this (see registerDispatchedRun).
     const reservation = this.store.getDispatchReservation();
-    if (reservation) this.store.setDispatchReservation({ ...reservation, cancelled: true });
+    if (reservation) {
+      this.store.recordIdempotencyKey(`dispatch-cancelled:${reservation.messageId}`);
+      this.store.clearDispatchReservation();
+    }
     return this.saveAndBroadcast({
       ...this.store.getState()!,
       status: "cancelled",
