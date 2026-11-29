@@ -15,8 +15,10 @@ const MAX_ISSUES = 12;
 const MAX_ISSUES_PER_SLIDE = 4;
 const MIN_TEXT_PX = 30;
 /**
- * The same checks as the deck's `slides/tools/measure-deck.mjs` (which runs in Puppeteer over the
- * overview), adapted to the live preview; keep the two thresholds in step.
+ * The same kinds of checks as the deck's `slides/tools/measure-deck.mjs` (Puppeteer over the
+ * overview), but not the same exemptions on purpose: that tool lets inline code/small through
+ * entirely, while generated slides cannot set font sizes, so here every theme-defined small
+ * component is held to a lower floor instead of none.
  *
  * suraido.js draws these smaller than body text on purpose (asides, captions, code, table
  * headers, stat labels), so they are held to a lower floor instead of the 30px body rule.

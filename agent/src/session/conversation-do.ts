@@ -62,6 +62,11 @@ function isSameRun(a: RunRef | null, runId: number, attempt: number): boolean {
   return a !== null && a.runId === runId && a.attempt === attempt;
 }
 
+/** A run's runner may (re)connect until it reports completion; after that the run is finalizing. */
+function acceptsRunner(state: SessionState, runId: number, attempt: number): boolean {
+  return isSameRun(state.activeRun, runId, attempt) && state.status !== "finalizing";
+}
+
 /**
  * Per-conversation real-time coordinator backed by a SQLite Durable Object.
  *
@@ -91,11 +96,11 @@ export class ConversationCoordinator {
   }
 
   getState(): SessionState | null {
-    return this.store.getState();
+    return this.currentState();
   }
 
   getSnapshot(): ConversationSnapshot | null {
-    const state = this.store.getState();
+    const state = this.currentState();
     if (!state) return null;
     const { jsx, finalized } = this.store.getCurrentJsx();
     return { state, jsx, jsxFinalized: finalized, chatMessages: this.store.listChatMessages() };
@@ -103,15 +108,19 @@ export class ConversationCoordinator {
 
   /** Whether a runner presenting these OIDC claims may attach to this conversation. */
   isActiveRun(run: RunRef): boolean {
-    const active = this.store.getState()?.activeRun ?? null;
-    return isSameRun(active, run.runId, run.attempt) && active?.repositoryId === run.repositoryId;
+    const state = this.store.getState();
+    return (
+      state !== null &&
+      acceptsRunner(state, run.runId, run.attempt) &&
+      state.activeRun?.repositoryId === run.repositoryId
+    );
   }
 
   /**
    * Attach an already-authenticated WebSocket (upgraded by the Worker after Access/OIDC check).
    */
   attachSocket(ws: WebSocketLike, attachment: SocketAttachment, initialAfterSeq = 0): void {
-    const state = this.store.getState();
+    const state = this.currentState();
     if (!state) {
       ws.close(1011, "conversation_not_initialized");
       return;
@@ -121,7 +130,7 @@ export class ConversationCoordinator {
       if (
         !attachment.runId ||
         !attachment.attempt ||
-        !isSameRun(state.activeRun, attachment.runId, attachment.attempt)
+        !acceptsRunner(state, attachment.runId, attachment.attempt)
       ) {
         ws.close(4003, "unauthorized_run");
         return;
@@ -198,8 +207,8 @@ export class ConversationCoordinator {
   }
 
   /**
-   * Whether a run occupies the conversation: an attached run that has not ended, or a dispatch
-   * reservation that has not expired (a Worker that died mid-dispatch cannot wedge it).
+   * Whether a run occupies the conversation: an attached run that has not ended, or a live
+   * dispatch reservation.
    */
   private isOccupied(state: SessionState): boolean {
     if (
@@ -209,7 +218,22 @@ export class ConversationCoordinator {
       return true;
     }
     const reservation = this.store.getDispatchReservation();
-    return reservation !== null && Date.now() < reservation.expiresAt;
+    return reservation !== null && !reservation.cancelled && Date.now() < reservation.expiresAt;
+  }
+
+  /**
+   * The stored state, after undoing a reservation whose Worker never came back (it died between
+   * reserving and attaching), so the conversation does not sit in "dispatching" with no run.
+   */
+  private currentState(): SessionState | null {
+    const state = this.store.getState();
+    const reservation = this.store.getDispatchReservation();
+    if (!state || !reservation || reservation.cancelled || Date.now() < reservation.expiresAt) {
+      return state;
+    }
+    this.store.clearDispatchReservation();
+    if (state.status !== "dispatching" || state.activeRun !== null) return state;
+    return this.saveAndBroadcast({ ...state, status: reservation.previousStatus });
   }
 
   /**
@@ -217,7 +241,7 @@ export class ConversationCoordinator {
    * click or a still-finalizing run cannot leave an orphaned GitHub Actions run behind.
    */
   reserveDispatch(messageId: string): Result<object> {
-    const state = this.store.getState();
+    const state = this.currentState();
     if (!state) return { ok: false, error: "not_initialized" };
     // Spec §4.2: At most 1 active run per conversation
     if (this.isOccupied(state)) return { ok: false, error: "run_already_active" };
@@ -228,6 +252,7 @@ export class ConversationCoordinator {
       messageId,
       previousStatus: state.status,
       expiresAt: Date.now() + DISPATCH_RESERVATION_TTL_MS,
+      cancelled: false,
     });
     this.saveAndBroadcast({ ...state, status: "dispatching", activeRun: null });
     return { ok: true };
@@ -252,6 +277,10 @@ export class ConversationCoordinator {
     if (!state) return { ok: false, error: "not_initialized" };
     const reservation = this.store.getDispatchReservation();
     const ownsReservation = reservation?.messageId === params.initialPromptMessageId;
+    if (ownsReservation && reservation.cancelled) {
+      this.store.clearDispatchReservation();
+      return { ok: false, error: "dispatch_cancelled" };
+    }
     if (!ownsReservation && this.isOccupied(state)) {
       return { ok: false, error: "run_already_active" };
     }
@@ -309,11 +338,15 @@ export class ConversationCoordinator {
     });
     this.broadcastToBrowsers({ type: "event", event });
 
+    const refreshed = this.store.getState()!;
+    // The checkpoint is uploaded after Claude exits, so only a successful workflow has one.
+    const checkpointed = mappedStatus === "idle" && refreshed.persistence.sessionSaved === "saved";
     const updated = this.saveAndBroadcast({
-      ...this.store.getState()!,
+      ...refreshed,
       status: mappedStatus,
       activeRun: null,
       runnerConnection: "offline",
+      lastCheckpointRun: checkpointed ? state.activeRun : refreshed.lastCheckpointRun,
     });
     return { ok: true, state: updated };
   }
@@ -374,7 +407,9 @@ export class ConversationCoordinator {
         // ignore
       }
     }
-    this.store.clearDispatchReservation();
+    // A dispatch still in flight must not attach its run after this (see registerDispatchedRun).
+    const reservation = this.store.getDispatchReservation();
+    if (reservation) this.store.setDispatchReservation({ ...reservation, cancelled: true });
     return this.saveAndBroadcast({
       ...this.store.getState()!,
       status: "cancelled",
@@ -412,7 +447,8 @@ export class ConversationCoordinator {
         break;
       }
       case "input": {
-        if (!state.activeRun) {
+        // Only a run that is still streaming reads stdin; a finalizing run's Claude has exited.
+        if (!state.activeRun || !isRunStreaming(state.status)) {
           this.sendBrowser(ws, {
             type: "error",
             code: "no_active_run",
@@ -524,6 +560,11 @@ export class ConversationCoordinator {
       ws.close(4003, "stale_runner_socket");
       return;
     }
+    // After runner.complete the run only waits for GitHub; a late hello must not revive it.
+    if (state.status === "finalizing") {
+      ws.close(4003, "run_completed");
+      return;
+    }
 
     switch (msg.type) {
       case "runner.hello": {
@@ -603,7 +644,6 @@ export class ConversationCoordinator {
           payload: {
             type: "persistence.update",
             persistence: { sessionSaved: msg.sessionSaved ? "saved" : "failed" },
-            checkpointRun: msg.sessionSaved ? state.activeRun : undefined,
           },
         });
         // The workflow still has to upload the durable checkpoint after Claude exits, so the run

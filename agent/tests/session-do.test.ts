@@ -318,7 +318,8 @@ describe("Phase 1: SQLite-backed Durable Object coordinator", () => {
     const finalizing = coord.getSnapshot()!.state;
     expect(finalizing.status).toBe("finalizing");
     expect(finalizing.activeRun?.runId).toBe(2001);
-    expect(finalizing.lastCheckpointRun?.runId).toBe(2001);
+    // The checkpoint only counts once the workflow that uploads it has succeeded
+    expect(finalizing.lastCheckpointRun).toBeNull();
     expect(coord.reserveDispatch("too-early")).toMatchObject({
       ok: false,
       error: "run_already_active",
@@ -327,6 +328,7 @@ describe("Phase 1: SQLite-backed Durable Object coordinator", () => {
     const reconciled = coord.reconcileCompletedRun(2001, 1, "success");
     expect(reconciled.ok && reconciled.state.status).toBe("idle");
     expect(reconciled.ok && reconciled.state.activeRun).toBeNull();
+    expect(reconciled.ok && reconciled.state.lastCheckpointRun?.runId).toBe(2001);
     const revision = coord.getSnapshot()!.state.revision;
 
     // Failed artifact save MUST NOT purge temporary buffers (Spec §5.1 & §16)
@@ -521,7 +523,7 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
       status: "finalizing",
       activeRun: RUN,
       runnerConnection: "offline",
-      lastCheckpointRun: RUN,
+      lastCheckpointRun: null,
       persistence: { sessionSaved: "saved" },
     });
     expect(coord.reserveDispatch("m-next")).toEqual({ ok: false, error: "run_already_active" });
@@ -533,9 +535,116 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
     });
     expect(coord.reconcileCompletedRun(RUN.runId, RUN.attempt, "success")).toMatchObject({
       ok: true,
-      state: { status: "idle", activeRun: null, runnerConnection: "offline" },
+      state: {
+        status: "idle",
+        activeRun: null,
+        runnerConnection: "offline",
+        lastCheckpointRun: RUN,
+      },
     });
     expect(coord.reserveDispatch("m-next")).toEqual({ ok: true });
+  });
+
+  it("does not adopt the checkpoint of a workflow that failed after Claude exited", () => {
+    const coord = setup();
+    complete(coord, startRun(coord), true);
+    expect(coord.reconcileCompletedRun(RUN.runId, RUN.attempt, "failure")).toMatchObject({
+      ok: true,
+      state: { status: "failed", lastCheckpointRun: null },
+    });
+  });
+
+  it("refuses a runner reconnecting after it reported completion", () => {
+    const coord = setup();
+    const runner = startRun(coord);
+    complete(coord, runner, true);
+    expect(coord.isActiveRun(RUN)).toBe(false);
+
+    // A late hello on the still-open socket is closed instead of reviving the run
+    coord.handleWebSocketMessage(
+      runner,
+      JSON.stringify({
+        type: "runner.hello",
+        runId: RUN.runId,
+        attempt: RUN.attempt,
+        resumed: true,
+      }),
+    );
+    expect(runner.closed?.code).toBe(4003);
+    expect(coord.getState()).toMatchObject({ status: "finalizing", runnerConnection: "offline" });
+
+    // A fresh socket for the same run is not accepted either
+    const reconnect = new MockSocket();
+    coord.attachSocket(reconnect, {
+      role: "runner",
+      connectedAt: "",
+      exp: 1_700_000_999,
+      runId: RUN.runId,
+      attempt: RUN.attempt,
+    });
+    expect(reconnect.closed?.code).toBe(4003);
+    expect(coord.getState()!.runnerConnection).toBe("offline");
+  });
+
+  it("rejects browser input once the run is finalizing instead of queueing it for the next run", () => {
+    const coord = setup();
+    complete(coord, startRun(coord), true);
+    const browser = new MockSocket();
+    coord.attachSocket(browser, { role: "browser", connectedAt: "" });
+    coord.handleWebSocketMessage(
+      browser,
+      JSON.stringify({ type: "input", messageId: "late-1", text: "one more thing" }),
+    );
+    const last = browser.parsedMessages<{ type: string; code?: string }>().at(-1);
+    expect(last).toMatchObject({ type: "error", code: "no_active_run" });
+    expect(coord.getSnapshot()!.chatMessages.map((m) => m.id)).not.toContain("late-1");
+  });
+
+  it("does not attach a run whose dispatch was cancelled while in flight", () => {
+    const coord = setup();
+    expect(coord.reserveDispatch("m-1").ok).toBe(true);
+    coord.markRunCancelled();
+    expect(
+      coord.registerDispatchedRun({
+        runRef: RUN,
+        initialPromptMessageId: "m-1",
+        initialPromptText: "x",
+      }),
+    ).toEqual({ ok: false, error: "dispatch_cancelled" });
+    expect(coord.getState()).toMatchObject({ status: "cancelled", activeRun: null });
+    expect(coord.reserveDispatch("m-2")).toEqual({ ok: true });
+  });
+
+  it("puts back the previous status when a reservation's Worker never returns", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-11-29T00:00:00Z"));
+      const coord = setup();
+      coord.markRunCancelled();
+      expect(coord.reserveDispatch("m-1").ok).toBe(true);
+      const browser = new MockSocket();
+      coord.attachSocket(browser, { role: "browser", connectedAt: "" });
+      vi.setSystemTime(new Date("2026-11-29T00:00:59Z"));
+      expect(coord.getState()!.status).toBe("dispatching");
+      vi.setSystemTime(new Date("2026-11-29T00:01:00Z"));
+      expect(coord.getState()!.status).toBe("cancelled");
+      expect(
+        browser.parsedMessages<{ type: string; state?: { status: string } }>().at(-1),
+      ).toMatchObject({
+        type: "state",
+        state: { status: "cancelled" },
+      });
+      // A late register from the dead dispatch can still attach, since nothing else claimed it
+      expect(
+        coord.registerDispatchedRun({
+          runRef: RUN,
+          initialPromptMessageId: "m-1",
+          initialPromptText: "x",
+        }).ok,
+      ).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("records a failed session save without moving the checkpoint", () => {

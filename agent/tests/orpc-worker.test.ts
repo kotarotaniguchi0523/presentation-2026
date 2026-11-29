@@ -1,36 +1,8 @@
-import { createORPCClient, ORPCError } from "@orpc/client";
-import { RPCLink } from "@orpc/client/fetch";
-import type { RouterClient } from "@orpc/server";
+import { ORPCError } from "@orpc/client";
 import { describe, expect, it } from "vite-plus/test";
 import { compareSlideDecks } from "../src/slides/compare";
-import { JwksCache } from "../src/worker/auth";
-import type { GitHubClient } from "../src/worker/github";
-import { createWorkerApp } from "../src/worker/app";
-import type { AppRouter, WorkerEnv } from "../src/worker/orpc";
 import { suggestNextPrompts } from "../src/worker/suggestions";
-import { createFakeDoNamespace } from "./helpers/fake-do";
-
-function toBase64Url(bytes: Uint8Array): string {
-  let bin = "";
-  for (const b of bytes) bin += String.fromCharCode(b);
-  return btoa(bin).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-}
-
-function jsonB64(value: unknown): string {
-  return toBase64Url(new TextEncoder().encode(JSON.stringify(value)));
-}
-
-async function signJwt(
-  privateKey: CryptoKey,
-  header: Record<string, unknown>,
-  payload: Record<string, unknown>,
-): Promise<string> {
-  const input = `${jsonB64(header)}.${jsonB64(payload)}`;
-  const sig = new Uint8Array(
-    await crypto.subtle.sign("RSASSA-PKCS1-v1_5", privateKey, new TextEncoder().encode(input)),
-  );
-  return `${input}.${toBase64Url(sig)}`;
-}
+import { createWorkerHarness } from "./helpers/worker";
 
 describe("Phase B TDD: oRPC + Hono integration, Workers AI suggestions, and prompt comparison", () => {
   it("analyzes and compares two slide JSX candidates using ingenui core parser", () => {
@@ -107,162 +79,62 @@ describe("Phase B TDD: oRPC + Hono integration, Workers AI suggestions, and prom
     expect(fallbackRes.suggestions.length).toBeGreaterThanOrEqual(2);
   });
 
-  it("serves typed oRPC procedures behind Hono Access auth, preserves DO WebSockets, SPA fallback, and COOP/COEP headers", async () => {
-    const keyPair = await crypto.subtle.generateKey(
-      {
-        name: "RSASSA-PKCS1-v1_5",
-        modulusLength: 2048,
-        publicExponent: new Uint8Array([1, 0, 1]),
-        hash: "SHA-256",
-      },
-      true,
-      ["sign", "verify"],
-    );
-    const pubJwk = {
-      ...(await crypto.subtle.exportKey("jwk", keyPair.publicKey)),
-      kid: "orpc-kid-1",
-      alg: "RS256",
-      use: "sig",
-    };
-    const jwksCache = new JwksCache(
-      async () => new Response(JSON.stringify({ keys: [pubJwk] }), { status: 200 }),
-    );
-    const nowSec = Math.floor(Date.now() / 1000);
-    const accessToken = await signJwt(
-      keyPair.privateKey,
-      { alg: "RS256", kid: "orpc-kid-1" },
-      {
-        iss: "https://myteam.cloudflareaccess.com",
-        aud: ["access-aud-1"],
-        sub: "user-1",
-        email: "alice@example.com",
-        exp: nowSec + 300,
-      },
-    );
-
-    const mockGitHub: GitHubClient = {
-      async listConversationIssues() {
-        return [
-          {
-            issueNumber: 7,
-            title: "Existing Deck",
-            htmlUrl: "https://github.com/myorg/central/issues/7",
-            state: "open",
-            updatedAt: "2026-11-28T00:00:00Z",
-          },
-        ];
-      },
-      async createConversationIssue(params) {
-        return {
-          issueNumber: 8,
-          title: params.title,
-          htmlUrl: "https://github.com/myorg/central/issues/8",
-          state: "open",
-          updatedAt: "2026-11-28T00:00:00Z",
-        };
-      },
-      async dispatchWorkflow() {
-        return { repositoryId: "999", runId: 5001, attempt: 1 };
-      },
-      async getWorkflowRun(runId) {
-        return {
-          runId,
-          attempt: 1,
-          status: "in_progress",
-          conclusion: null,
-          htmlUrl: "https://github.com/myorg/central/actions/runs/5001",
-        };
-      },
-      async cancelWorkflowRun() {},
-      async saveIssueArtifact() {
-        return {
-          supported: true,
-          artifactId: "art-1",
-          htmlUrl: "https://github.com/art/1",
-          fallbackRequired: false,
-        };
-      },
-      async listRunArtifacts() {
-        return [];
-      },
-    };
-
-    const mockAssets: Fetcher = {
+  it("serves typed oRPC procedures behind Hono Access auth, SPA fallback, and COOP/COEP headers", async () => {
+    const mockAssets = {
       async fetch(input: RequestInfo | URL) {
         const url = new URL(
           typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
         );
-        if (url.pathname === "/preview.html") {
-          return new Response("<!doctype html><html>preview</html>", {
-            headers: { "Content-Type": "text/html; charset=utf-8" },
-          });
-        }
-        if (url.pathname.startsWith("/assets/")) {
-          return new Response("console.log('ok')", {
-            headers: { "Content-Type": "application/javascript; charset=utf-8" },
-          });
-        }
-        return new Response("<!doctype html><html>app</html>", {
-          headers: { "Content-Type": "text/html; charset=utf-8" },
-        });
+        const body =
+          url.pathname === "/preview.html"
+            ? "preview"
+            : url.pathname.startsWith("/assets/")
+              ? "js"
+              : "app";
+        return new Response(body, { headers: { "X-Asset-Path": url.pathname } });
       },
     } as unknown as Fetcher;
-
-    const env: WorkerEnv = {
-      CONVERSATION_SESSION: createFakeDoNamespace(),
-      ASSETS: mockAssets,
-      AI: {
-        async run() {
-          return { response: JSON.stringify(["次スライドに図解を追加して", "要点を3つに絞って"]) };
+    const h = await createWorkerHarness({
+      env: {
+        ASSETS: mockAssets,
+        AI: {
+          async run() {
+            return {
+              response: JSON.stringify(["次スライドに図解を追加して", "要点を3つに絞って"]),
+            };
+          },
+        } as unknown as Ai,
+        GITHUB_CENTRAL_OWNER: "myorg",
+        ALLOWED_TARGET_REPOS: "myorg/repo-a,myorg/repo-b",
+      },
+      github: {
+        async listConversationIssues() {
+          return [
+            {
+              issueNumber: 7,
+              title: "Existing Deck",
+              htmlUrl: "https://github.com/myorg/central/issues/7",
+              state: "open",
+              updatedAt: "",
+            },
+          ];
         },
-      } as unknown as Ai,
-      GITHUB_TOKEN: "test-token",
-      GITHUB_CENTRAL_REPO_ID: "999",
-      GITHUB_CENTRAL_OWNER: "myorg",
-      GITHUB_CENTRAL_REPO: "central",
-      GITHUB_WORKFLOW_FILE: "agent.lock.yml",
-      GITHUB_WORKFLOW_REF: "main",
-      ALLOWED_TARGET_REPOS: "myorg/repo-a,myorg/repo-b",
-      OIDC_AUDIENCE: "https://agent.example/runner",
-      CF_ACCESS_TEAM_DOMAIN: "myteam.cloudflareaccess.com",
-      CF_ACCESS_AUD: "access-aud-1",
-    };
-
-    const app = createWorkerApp({
-      jwksCache,
-      githubFactory: () => mockGitHub,
-      nowSec: () => nowSec,
+      },
     });
 
-    const createClient = (headers?: Record<string, string>): RouterClient<AppRouter> =>
-      createORPCClient(
-        new RPCLink({
-          url: "https://agent.example/rpc",
-          headers,
-          fetch: async (request) => app.fetch(request, env),
-        }),
-      );
-
-    // 1. Unauthenticated oRPC call is rejected by Hono Access middleware
-    const unauthClient = createClient();
-    await expect(unauthClient.config.get()).rejects.toBeDefined();
-
-    // 2. Authenticated oRPC procedures work end-to-end
-    const client = createClient({ "Cf-Access-Jwt-Assertion": accessToken });
-    const cfg = await client.config.get();
-    expect(cfg).toEqual({
+    await expect(h.anonymousClient.config.get()).rejects.toMatchObject({ status: 401 });
+    expect(await h.client.config.get()).toEqual({
       centralRepo: "myorg/central",
       allowedTargetRepos: ["myorg/repo-a", "myorg/repo-b"],
-      user: "alice@example.com",
+      user: "owner@example.com",
       workersAiEnabled: true,
     });
+    expect((await h.client.conversations.list()).conversations.map((c) => c.issueNumber)).toEqual([
+      7,
+    ]);
 
-    const list = await client.conversations.list();
-    expect(list.conversations[0]?.issueNumber).toBe(7);
-
-    // 3. Disallowed repo throws typed ORPCError("FORBIDDEN")
     await expect(
-      client.conversations.create({
+      h.client.conversations.create({
         title: "Bad Repo",
         prompt: "Inspect secret repo",
         messageId: "m-bad",
@@ -270,28 +142,40 @@ describe("Phase B TDD: oRPC + Hono integration, Workers AI suggestions, and prom
       }),
     ).rejects.toBeInstanceOf(ORPCError);
 
-    // 4. Valid conversation create + get + suggestions + compare
-    const created = await client.conversations.create({
+    const created = await h.client.conversations.create({
       title: "oRPC Deck",
       prompt: "Create slides",
       messageId: "m-1",
       targetRepos: ["myorg/repo-a"],
     });
-    expect(created.issue.issueNumber).toBe(8);
-    expect(created.state?.status).toBe("dispatching");
+    expect(created.issue.issueNumber).toBe(12);
+    expect(created.state.status).toBe("dispatching");
 
-    const fetched = await client.conversations.get({ issueNumber: 8 });
-    expect(fetched.state.issueNumber).toBe(8);
+    const fetched = await h.client.conversations.get({ issueNumber: 12 });
+    expect(fetched).toMatchObject({
+      state: { issueNumber: 12, title: "oRPC Deck", targetRepos: ["myorg/repo-a"] },
+      jsx: "",
+      jsxFinalized: false,
+      chatMessages: [{ id: "m-1", role: "user", text: "Create slides" }],
+    });
+    await expect(h.client.conversations.get({ issueNumber: 99 })).rejects.toMatchObject({
+      status: 404,
+    });
+    await expect(h.client.conversations.reconcile({ issueNumber: 99 })).rejects.toMatchObject({
+      status: 404,
+    });
 
-    const suggestions = await client.suggestions.next({
+    const suggestions = await h.client.suggestions.next({
       title: "oRPC Deck",
       lastPrompt: "Create slides",
       slideCount: 1,
     });
-    expect(suggestions.source).toBe("workers-ai");
-    expect(suggestions.suggestions).toEqual(["次スライドに図解を追加して", "要点を3つに絞って"]);
+    expect(suggestions).toMatchObject({
+      source: "workers-ai",
+      suggestions: ["次スライドに図解を追加して", "要点を3つに絞って"],
+    });
 
-    const compared = await client.compare.analyze({
+    const compared = await h.client.compare.analyze({
       left: { label: "A", prompt: "p1", jsx: "<Deck><Slide><Heading>H1</Heading></Slide></Deck>" },
       right: {
         label: "B",
@@ -301,19 +185,236 @@ describe("Phase B TDD: oRPC + Hono integration, Workers AI suggestions, and prom
     });
     expect(compared.diff.slideCountDelta).toBe(1);
 
-    // 5. SPA routes & preview/assets carry Cross-Origin Isolation headers for Moonshine WASM
-    const spaRes = await app.fetch(new Request("https://agent.example/conversations/8"), env);
-    expect(spaRes.status).toBe(200);
-    expect(spaRes.headers.get("Cross-Origin-Opener-Policy")).toBe("same-origin");
-    expect(spaRes.headers.get("Cross-Origin-Embedder-Policy")).toBe("require-corp");
+    // SPA routes get cross-origin isolation for Moonshine; the preview frame is credentialless so
+    // ordinary https images load inside it; assets are shareable with the sandboxed frame.
+    const spa = await h.fetch(new Request("https://agent.example/conversations/8"));
+    expect(spa.headers.get("X-Asset-Path")).toBe("/index.html");
+    expect(spa.headers.get("Cross-Origin-Opener-Policy")).toBe("same-origin");
+    expect(spa.headers.get("Cross-Origin-Embedder-Policy")).toBe("require-corp");
 
-    const previewRes = await app.fetch(new Request("https://agent.example/preview.html"), env);
-    expect(previewRes.status).toBe(200);
-    expect(previewRes.headers.get("Cross-Origin-Resource-Policy")).toBe("cross-origin");
-    expect(previewRes.headers.get("Cross-Origin-Embedder-Policy")).toBe("credentialless");
+    const preview = await h.fetch(new Request("https://agent.example/preview.html"));
+    expect(preview.headers.get("X-Asset-Path")).toBe("/preview.html");
+    expect(preview.headers.get("Cross-Origin-Resource-Policy")).toBe("cross-origin");
+    expect(preview.headers.get("Cross-Origin-Embedder-Policy")).toBe("credentialless");
+    expect(preview.headers.get("Cross-Origin-Opener-Policy")).toBeNull();
 
-    const assetRes = await app.fetch(new Request("https://agent.example/assets/main.js"), env);
-    expect(assetRes.status).toBe(200);
-    expect(assetRes.headers.get("Cross-Origin-Resource-Policy")).toBe("cross-origin");
+    const asset = await h.fetch(new Request("https://agent.example/assets/main.js"));
+    expect(asset.headers.get("X-Asset-Path")).toBe("/assets/main.js");
+    expect(asset.headers.get("Cross-Origin-Resource-Policy")).toBe("cross-origin");
+    expect(asset.headers.get("Access-Control-Allow-Origin")).toBe("*");
+    expect(asset.headers.get("Cross-Origin-Embedder-Policy")).toBeNull();
+  });
+});
+
+describe("finalize and export", () => {
+  const JSX = "<Deck><Slide><Heading>Saved</Heading></Slide></Deck>";
+
+  /** A conversation whose run streamed JSX, completed and (optionally) was settled by GitHub. */
+  async function withFinishedRun(
+    options: Parameters<typeof createWorkerHarness>[0] = {},
+    settle = true,
+  ) {
+    const h = await createWorkerHarness({
+      ...options,
+      github: {
+        async getWorkflowRun(runId) {
+          return { runId, attempt: 1, status: "completed", conclusion: "success", htmlUrl: "" };
+        },
+        ...options.github,
+      },
+    });
+    await h.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" });
+    const coord = h.conversation(12);
+    const attachment = { role: "runner" as const, connectedAt: "", runId: 7001, attempt: 1 };
+    const runner = {
+      send() {},
+      close() {},
+      serializeAttachment() {},
+      deserializeAttachment: () => attachment,
+    };
+    coord.attachSocket(runner, attachment);
+    const send = (msg: unknown) => coord.handleWebSocketMessage(runner, JSON.stringify(msg));
+    send({ type: "runner.hello", runId: 7001, attempt: 1, resumed: false });
+    send({
+      type: "runner.event",
+      eventId: "e-1",
+      runId: 7001,
+      attempt: 1,
+      revision: 1,
+      payload: { type: "jsx.delta", text: JSX },
+    });
+    const finish = () =>
+      send({ type: "runner.complete", runId: 7001, attempt: 1, exitCode: 0, sessionSaved: true });
+    if (settle) {
+      finish();
+      await h.client.conversations.reconcile({ issueNumber: 12 });
+    }
+    return { h, coord, finish };
+  }
+
+  it("saves the HTML and JSX as Issue Artifacts and records them on the conversation", async () => {
+    const { h } = await withFinishedRun();
+    const res = await h.client.conversations.finalize({ issueNumber: 12 });
+    expect(res).toMatchObject({
+      issueArtifactsSupported: true,
+      usedActionsArtifactFallback: false,
+      artifact: { slideCount: 1 },
+      state: {
+        status: "idle",
+        persistence: {
+          artifactSaved: "saved",
+          artifactId: "art-1",
+          artifactChecksum: res.artifact.checksumSha256,
+          sourceArtifactUrl: "https://github.com/owner/central/issues/12#artifact",
+        },
+      },
+    });
+    expect(h.calls.savedArtifacts.map((a) => [a.name, a.type])).toEqual([
+      ["slides-rev-1.html", "embedded_html"],
+      ["slides-rev-1.jsx", "generic"],
+    ]);
+    expect(h.calls.savedArtifacts[1]?.body).toBe(JSX);
+  });
+
+  it("falls back to the run's Actions artifact when Issue Artifacts are unavailable", async () => {
+    const { h } = await withFinishedRun({
+      github: {
+        async saveIssueArtifact() {
+          return { supported: false, artifactId: null, htmlUrl: null, fallbackRequired: true };
+        },
+        async listRunArtifacts(runId) {
+          return [
+            {
+              id: "old",
+              name: `slide-source-run-${runId}`,
+              expired: true,
+              archiveDownloadUrl: "https://x/old",
+            },
+            {
+              id: "a-55",
+              name: `slide-source-run-${runId}`,
+              expired: false,
+              archiveDownloadUrl: "https://x/55",
+            },
+          ];
+        },
+      },
+    });
+    const res = await h.client.conversations.finalize({ issueNumber: 12 });
+    expect(res).toMatchObject({
+      issueArtifactsSupported: false,
+      usedActionsArtifactFallback: true,
+      state: {
+        persistence: {
+          artifactSaved: "saved",
+          artifactId: "a-55",
+          sourceArtifactUrl: "https://x/55",
+          artifactUrl: "https://github.com/owner/central/actions/runs/7001",
+        },
+      },
+    });
+  });
+
+  it("records a failed save when neither Issue nor Actions artifacts exist", async () => {
+    const { h } = await withFinishedRun({
+      github: {
+        async saveIssueArtifact() {
+          return { supported: false, artifactId: null, htmlUrl: null, fallbackRequired: true };
+        },
+      },
+    });
+    const res = await h.client.conversations.finalize({ issueNumber: 12 });
+    expect(res.usedActionsArtifactFallback).toBe(false);
+    expect(res.state.persistence.artifactSaved).toBe("failed");
+  });
+
+  it("refuses to save while Claude is still streaming, but allows it once finalizing", async () => {
+    const { h, finish } = await withFinishedRun({}, false);
+    await expect(h.client.conversations.finalize({ issueNumber: 12 })).rejects.toMatchObject({
+      status: 409,
+      data: { error: "run_in_progress" },
+    });
+    expect(h.calls.savedArtifacts).toHaveLength(0);
+
+    finish();
+    const res = await h.client.conversations.finalize({ issueNumber: 12 });
+    expect(res.state).toMatchObject({
+      status: "finalizing",
+      persistence: { artifactSaved: "saved" },
+    });
+  });
+
+  it("rejects a save that a newer run overtook while it was uploading", async () => {
+    let startNewRun = () => {};
+    const { h, finish } = await withFinishedRun(
+      {
+        github: {
+          async saveIssueArtifact(params) {
+            if (params.type === "embedded_html") startNewRun();
+            return { supported: true, artifactId: "x", htmlUrl: null, fallbackRequired: false };
+          },
+        },
+      },
+      false,
+    );
+    finish(); // finalizing: saving is allowed and is built from run 7001
+    startNewRun = () => {
+      const coord = h.conversation(12);
+      coord.reconcileCompletedRun(7001, 1, "success");
+      coord.reserveDispatch("m-2");
+      coord.registerDispatchedRun({
+        runRef: { repositoryId: "999888", runId: 8000, attempt: 1 },
+        initialPromptMessageId: "m-2",
+        initialPromptText: "next",
+      });
+    };
+    await expect(h.client.conversations.finalize({ issueNumber: 12 })).rejects.toMatchObject({
+      status: 409,
+      data: { error: "stale_persistence_rejected" },
+    });
+    expect(h.conversation(12).getState()!.persistence.artifactSaved).toBe("unknown");
+  });
+
+  it("refuses to save an empty deck and an unknown conversation", async () => {
+    const h = await createWorkerHarness();
+    await h.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" });
+    h.conversation(12).markRunCancelled();
+    await expect(h.client.conversations.finalize({ issueNumber: 12 })).rejects.toMatchObject({
+      status: 400,
+    });
+    await expect(h.client.conversations.finalize({ issueNumber: 99 })).rejects.toMatchObject({
+      status: 404,
+    });
+  });
+
+  it("downloads the current JSX and a static HTML build with safe headers", async () => {
+    const { h } = await withFinishedRun();
+    const headers = { "Cf-Access-Jwt-Assertion": h.accessJwt };
+    const jsx = await h.fetch(
+      new Request("https://agent.example/api/conversations/12/export/jsx", { headers }),
+    );
+    expect(await jsx.text()).toBe(JSX);
+    expect(jsx.headers.get("Content-Disposition")).toBe(
+      'attachment; filename="slides-issue-12-rev-1.jsx"',
+    );
+    expect(jsx.headers.get("X-Content-Type-Options")).toBe("nosniff");
+
+    const html = await h.fetch(
+      new Request("https://agent.example/api/conversations/12/export/html", { headers }),
+    );
+    expect(await html.text()).toContain("Saved");
+    expect(html.headers.get("Content-Security-Policy")).toContain("default-src 'none'");
+    expect(html.headers.get("Content-Disposition")).toBe(
+      'attachment; filename="slides-issue-12-rev-1.html"',
+    );
+
+    for (const path of ["/api/conversations/99/export/jsx", "/api/conversations/12/export/pdf"]) {
+      const res = await h.fetch(new Request(`https://agent.example${path}`, { headers }));
+      expect(res.status, path).toBe(path.includes("99") ? 404 : 400);
+    }
+    const anonymous = await h.fetch(
+      new Request("https://agent.example/api/conversations/12/export/jsx"),
+    );
+    expect(anonymous.status).toBe(401);
   });
 });

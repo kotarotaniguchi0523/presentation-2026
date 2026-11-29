@@ -178,7 +178,7 @@ function startFullStackTestServer() {
       headers["Access-Control-Allow-Origin"] = "*";
       headers["Cross-Origin-Resource-Policy"] = "cross-origin";
       if (isPreview) {
-        headers["Cross-Origin-Embedder-Policy"] = "require-corp";
+        headers["Cross-Origin-Embedder-Policy"] = "credentialless";
       }
     } else {
       headers["Cross-Origin-Opener-Policy"] = "same-origin";
@@ -270,6 +270,8 @@ describe.skipIf(!fs.existsSync(CHROME_PATH) || !fs.existsSync(DIST_CLIENT))(
         // 1. Home route (/) + @ui-sdk/solid agent bridge verification
         await page.goto(baseUrl, { waitUntil: "load" });
         await page.waitForSelector(".home-card h1", { timeout: 15000 });
+        // The agent bridge loads after first paint (idle callback); wait for it, not for luck
+        await page.waitForFunction(() => "agent" in window, undefined, { timeout: 15000 });
         expect(await page.locator(".home-card h1").textContent()).toContain(
           "どんなスライドを作りますか",
         );
@@ -408,5 +410,78 @@ describe.skipIf(!fs.existsSync(CHROME_PATH) || !fs.existsSync(DIST_CLIENT))(
         server.close();
       }
     }, 60_000);
+
+    it("measures every slide of the preview, not just the visible one, and spares suraido's small print", async () => {
+      const { server, wss } = startFullStackTestServer();
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const addr = server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      const browser = await chromium.launch({
+        executablePath: CHROME_PATH,
+        args: ["--no-sandbox"],
+      });
+      try {
+        const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+        await page.goto(`http://127.0.0.1:${port}/preview.html`, { waitUntil: "load" });
+        const items = Array.from(
+          { length: 14 },
+          (_, i) => `<Item>Point number ${i} with enough words to wrap a little</Item>`,
+        ).join("");
+        const jsx =
+          '<Deck title="t">' +
+          '<Slide><Heading>Fine</Heading><Paragraph>Body</Paragraph><Aside>small by design</Aside><Code language="ts">const x = 1;</Code></Slide>' +
+          `<Slide><Heading>Overflow</Heading><List>${items}</List></Slide>` +
+          '<Slide><Heading>Third</Heading><Step><Paragraph>Revealed later</Paragraph></Step><Callout tone="muted">muted callout</Callout></Slide>' +
+          "</Deck>";
+
+        // Talk to the preview the way the host does: a MessageChannel handed over with port.init
+        const result = await page.evaluate(async (text) => {
+          const channel = new MessageChannel();
+          const states: Array<Record<string, unknown>> = [];
+          channel.port1.onmessage = (e) => states.push(e.data as Record<string, unknown>);
+          window.postMessage({ channel: "suraido-preview", type: "port.init" }, "*", [
+            channel.port2,
+          ]);
+          await new Promise((r) => setTimeout(r, 50));
+          channel.port1.postMessage({
+            channel: "suraido-preview",
+            type: "jsx.snapshot",
+            revision: 1,
+            text,
+            finalized: true,
+          });
+          const deadline = Date.now() + 5000;
+          let last: Record<string, unknown> | undefined;
+          while (Date.now() < deadline) {
+            last = states.filter((m) => m.type === "deck.state").at(-1);
+            if (Array.isArray(last?.layoutIssues) && last.layoutIssues.length > 0) break;
+            await new Promise((r) => setTimeout(r, 50));
+          }
+          const callout = document.querySelector<HTMLElement>(".deck .genui-callout");
+          return {
+            index: last?.index,
+            total: last?.total,
+            issues: last?.layoutIssues as Array<{ slideIndex: number; kind: string }>,
+            hiddenStages: document.querySelectorAll(".genui-measure .stage").length,
+            calloutOnScreen: callout !== null,
+          };
+        }, jsx);
+
+        expect(result.index).toBe(0);
+        expect(result.total).toBe(3);
+        expect(result.hiddenStages).toBe(3);
+        expect(result.calloutOnScreen).toBe(false);
+        // Slide 2 overflows although slide 1 is on screen; nothing else is flagged: the Aside and
+        // Code on slide 1 are small by design, and the Callout now has body-size text.
+        expect(result.issues.length).toBeGreaterThan(0);
+        expect(new Set(result.issues.map((i) => `${i.slideIndex}:${i.kind}`))).toEqual(
+          new Set(["1:clip_bottom"]),
+        );
+      } finally {
+        await browser.close();
+        wss.close();
+        server.close();
+      }
+    }, 30_000);
   },
 );

@@ -4,6 +4,7 @@ import {
   DoToBrowserMessageSchema,
   PREVIEW_CHANNEL,
   type ChatRecord,
+  type RunEvent,
   type SessionState,
   type ViewContext,
 } from "../protocol";
@@ -57,6 +58,28 @@ export function createConversationSocket(
     });
   };
 
+  /** Feed one streamed JSX event into the local copy and the preview frame. */
+  const applyJsxEvent = (ev: RunEvent) => {
+    const e = ev.event;
+    if (e.type === "jsx.reset") {
+      currentRevision = ev.revision;
+      currentJsx = "";
+      currentFinalized = false;
+      setJsxSnapshot("");
+      pushPreview({ channel: PREVIEW_CHANNEL, type: "reset", revision: ev.revision });
+    } else if (e.type === "jsx.delta") {
+      currentRevision = ev.revision;
+      currentJsx += e.text;
+      setJsxSnapshot(currentJsx);
+      pushPreview({
+        channel: PREVIEW_CHANNEL,
+        type: "jsx.delta",
+        revision: ev.revision,
+        text: e.text,
+      });
+    }
+  };
+
   const applyServerMessage = (raw: string) => {
     let json: unknown;
     try {
@@ -72,36 +95,20 @@ export function createConversationSocket(
       setState(msg.state);
       setChatMessages(msg.chatMessages);
       setDroppedGap(msg.droppedGap ?? null);
-      lastSeq = msg.snapshotSeq;
-      currentRevision = msg.state.revision;
-      currentJsx = msg.jsxSnapshot;
-      currentFinalized = msg.jsxFinalized;
-      setJsxSnapshot(currentJsx);
-
+      // A resume (fullReload=false) carries only the events after our afterSeq: keep the JSX
+      // and position we already have and append to them.
       if (msg.fullReload) {
+        lastSeq = msg.snapshotSeq;
+        currentRevision = msg.state.revision;
+        currentJsx = msg.jsxSnapshot;
+        currentFinalized = msg.jsxFinalized;
+        setJsxSnapshot(currentJsx);
         replayPreviewSnapshot();
       }
-
       for (const ev of msg.events) {
         if (ev.seq > lastSeq) {
           lastSeq = ev.seq;
-          if (ev.event.type === "jsx.reset") {
-            currentRevision = ev.revision;
-            currentJsx = "";
-            currentFinalized = false;
-            setJsxSnapshot("");
-            pushPreview({ channel: PREVIEW_CHANNEL, type: "reset", revision: ev.revision });
-          } else if (ev.event.type === "jsx.delta") {
-            currentRevision = ev.revision;
-            currentJsx += ev.event.text;
-            setJsxSnapshot(currentJsx);
-            pushPreview({
-              channel: PREVIEW_CHANNEL,
-              type: "jsx.delta",
-              revision: ev.revision,
-              text: ev.event.text,
-            });
-          }
+          applyJsxEvent(ev);
         }
       }
       return;
@@ -128,22 +135,8 @@ export function createConversationSocket(
           }
           return next;
         });
-      } else if (e.type === "jsx.reset") {
-        currentRevision = ev.revision;
-        currentJsx = "";
-        currentFinalized = false;
-        setJsxSnapshot("");
-        pushPreview({ channel: PREVIEW_CHANNEL, type: "reset", revision: ev.revision });
-      } else if (e.type === "jsx.delta") {
-        currentRevision = ev.revision;
-        currentJsx += e.text;
-        setJsxSnapshot(currentJsx);
-        pushPreview({
-          channel: PREVIEW_CHANNEL,
-          type: "jsx.delta",
-          revision: ev.revision,
-          text: e.text,
-        });
+      } else if (e.type === "jsx.reset" || e.type === "jsx.delta") {
+        applyJsxEvent(ev);
       } else if (e.type === "run.status") {
         if (e.status === "idle" || e.status === "finalizing") {
           currentFinalized = true;

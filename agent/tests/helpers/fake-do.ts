@@ -35,9 +35,12 @@ export function createSqliteStorage(): SqlStorageLike {
 
 /**
  * Stand-in for the `CONVERSATION_SESSION` binding. A DO RPC stub exposes the same methods as the
- * coordinator (as promises), so the coordinator itself serves as the stub; the Worker awaits each call.
+ * coordinator (as promises), so the coordinator serves as the stub; the Worker awaits each call.
+ * `fetch` (the WebSocket upgrade, which Node cannot complete) goes to `onSocket` instead.
  */
-export function createFakeDoNamespace(): WorkerEnv["CONVERSATION_SESSION"] {
+export function createFakeDoNamespace(
+  onSocket: (request: Request) => Response = () => new Response(null, { status: 204 }),
+): WorkerEnv["CONVERSATION_SESSION"] {
   const instances = new Map<string, ConversationCoordinator>();
   return {
     idFromName: (name: string) => ({ toString: () => name }) as DurableObjectId,
@@ -52,7 +55,11 @@ export function createFakeDoNamespace(): WorkerEnv["CONVERSATION_SESSION"] {
         });
         instances.set(name, coord);
       }
-      return coord;
+      const stub = Object.create(coord) as ConversationCoordinator & {
+        fetch(input: string, init?: RequestInit): Promise<Response>;
+      };
+      stub.fetch = async (input, init) => onSocket(new Request(input, init));
+      return stub;
     },
   } as unknown as WorkerEnv["CONVERSATION_SESSION"];
 }

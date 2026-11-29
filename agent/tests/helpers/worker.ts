@@ -1,0 +1,183 @@
+import { createORPCClient } from "@orpc/client";
+import { RPCLink } from "@orpc/client/fetch";
+import type { RouterClient } from "@orpc/server";
+import type { ConversationCoordinator } from "../../src/session/conversation-do";
+import { JwksCache } from "../../src/worker/auth";
+import { createWorkerApp } from "../../src/worker/app";
+import type { GitHubClient } from "../../src/worker/github";
+import type { AppRouter, WorkerEnv } from "../../src/worker/orpc";
+import { createFakeDoNamespace } from "./fake-do";
+
+function b64u(input: Uint8Array | string): string {
+  const bytes = typeof input === "string" ? new TextEncoder().encode(input) : input;
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+}
+
+/** An RS256 key pair that signs JWTs and publishes its public half as a JWK with `kid`. */
+export async function createRsaSigner(kid: string) {
+  const pair = await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign", "verify"],
+  );
+  const publicJwk: JsonWebKey & { kid?: string; alg?: string; use?: string } = {
+    ...(await crypto.subtle.exportKey("jwk", pair.publicKey)),
+    kid,
+    alg: "RS256",
+    use: "sig",
+  };
+
+  async function sign(payload: Record<string, unknown>): Promise<string> {
+    const headerSeg = b64u(JSON.stringify({ alg: "RS256", typ: "JWT", kid }));
+    const payloadSeg = b64u(JSON.stringify(payload));
+    const sig = await crypto.subtle.sign(
+      "RSASSA-PKCS1-v1_5",
+      pair.privateKey,
+      new TextEncoder().encode(`${headerSeg}.${payloadSeg}`),
+    );
+    return `${headerSeg}.${payloadSeg}.${b64u(new Uint8Array(sig))}`;
+  }
+
+  return { publicJwk, sign };
+}
+
+export const TEST_NOW = 1_750_000_000;
+const ACCESS_TEAM_DOMAIN = "myteam.cloudflareaccess.com";
+const ACCESS_AUD = "access-aud-1";
+
+function accessClaims(email = "owner@example.com", now = TEST_NOW) {
+  return {
+    iss: `https://${ACCESS_TEAM_DOMAIN}`,
+    aud: [ACCESS_AUD],
+    sub: "user-1",
+    email,
+    exp: now + 600,
+  };
+}
+
+/** A GitHub client whose every call succeeds with a plausible answer and is recorded. */
+function createMockGitHub(overrides: Partial<GitHubClient> = {}) {
+  const calls = {
+    dispatches: [] as Parameters<GitHubClient["dispatchWorkflow"]>[0][],
+    cancelled: [] as number[],
+    savedArtifacts: [] as Parameters<GitHubClient["saveIssueArtifact"]>[0][],
+  };
+  const github: GitHubClient = {
+    async listConversationIssues() {
+      return [];
+    },
+    async createConversationIssue({ title }) {
+      return {
+        issueNumber: 12,
+        title,
+        htmlUrl: "https://github.com/owner/central/issues/12",
+        state: "open",
+        updatedAt: new Date(TEST_NOW * 1000).toISOString(),
+      };
+    },
+    async dispatchWorkflow(params) {
+      calls.dispatches.push(params);
+      return { repositoryId: "999888", runId: 7000 + calls.dispatches.length, attempt: 1 };
+    },
+    async getWorkflowRun(runId) {
+      return { runId, attempt: 1, status: "in_progress", conclusion: null, htmlUrl: "" };
+    },
+    async cancelWorkflowRun(runId) {
+      calls.cancelled.push(runId);
+    },
+    async saveIssueArtifact(params) {
+      calls.savedArtifacts.push(params);
+      return {
+        supported: true,
+        artifactId: `art-${calls.savedArtifacts.length}`,
+        htmlUrl: `https://github.com/owner/central/issues/${params.issueNumber}#artifact`,
+        fallbackRequired: false,
+      };
+    },
+    async listRunArtifacts() {
+      return [];
+    },
+    ...overrides,
+  };
+  return { github, calls };
+}
+
+function createTestEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
+  return {
+    CONVERSATION_SESSION: createFakeDoNamespace(),
+    GITHUB_TOKEN: ["ghp", "test", "token"].join("_"),
+    GITHUB_CENTRAL_REPO_ID: "999888",
+    GITHUB_CENTRAL_OWNER: "owner",
+    GITHUB_CENTRAL_REPO: "central",
+    GITHUB_WORKFLOW_FILE: "agent.lock.yml",
+    GITHUB_WORKFLOW_REF: "main",
+    ALLOWED_TARGET_REPOS: "owner/repo-alpha,owner/repo-beta",
+    OIDC_AUDIENCE: "https://agent.example.workers.dev",
+    CF_ACCESS_TEAM_DOMAIN: ACCESS_TEAM_DOMAIN,
+    CF_ACCESS_AUD: ACCESS_AUD,
+    ...overrides,
+  };
+}
+
+/**
+ * The Worker app wired to an in-memory DO namespace, a recording GitHub mock and a JWKS that
+ * trusts `access` (Cloudflare Access) and `oidc` (GitHub Actions) signers.
+ */
+export async function createWorkerHarness(
+  options: { github?: Partial<GitHubClient>; env?: Partial<WorkerEnv>; now?: number } = {},
+) {
+  const now = options.now ?? TEST_NOW;
+  const [access, oidc] = await Promise.all([
+    createRsaSigner("k-access"),
+    createRsaSigner("k-oidc"),
+  ]);
+  const jwksCache = new JwksCache(async (url) => {
+    const href = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
+    return Response.json({
+      keys: [href.includes("access/certs") ? access.publicJwk : oidc.publicJwk],
+    });
+  });
+  const { github, calls } = createMockGitHub(options.github);
+  const socketRequests: Request[] = [];
+  const env = createTestEnv({
+    CONVERSATION_SESSION: createFakeDoNamespace((request) => {
+      socketRequests.push(request);
+      return new Response(null, { status: 204 });
+    }),
+    ...options.env,
+  });
+  const app = createWorkerApp({ jwksCache, githubFactory: () => github, nowSec: () => now });
+  const accessJwt = await access.sign(accessClaims("owner@example.com", now));
+  const fetchApp = async (request: Request) => app.fetch(request, env);
+  const rpc = (headers?: Record<string, string>): RouterClient<AppRouter> =>
+    createORPCClient(
+      new RPCLink({ url: "https://agent.example.workers.dev/rpc", headers, fetch: fetchApp }),
+    );
+  return {
+    app,
+    env,
+    calls,
+    /** Upgrade requests the Worker handed to the DO. */
+    socketRequests,
+    access,
+    oidc,
+    accessJwt,
+    fetch: fetchApp,
+    client: rpc({ "Cf-Access-Jwt-Assertion": accessJwt }),
+    anonymousClient: rpc(),
+    /** The coordinator behind `issueNumber` (each fake stub inherits from it). */
+    conversation: (issueNumber: number): ConversationCoordinator =>
+      Object.getPrototypeOf(
+        env.CONVERSATION_SESSION.get(
+          env.CONVERSATION_SESSION.idFromName(`${env.GITHUB_CENTRAL_REPO_ID}:${issueNumber}`),
+        ),
+      ),
+  };
+}

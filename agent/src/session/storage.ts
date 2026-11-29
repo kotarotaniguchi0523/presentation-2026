@@ -40,6 +40,8 @@ export interface DispatchReservation {
   previousStatus: ExecutionStatus;
   /** Epoch ms after which the claim no longer blocks other dispatches. */
   expiresAt: number;
+  /** The user cancelled while the dispatch was in flight: its run must not be attached. */
+  cancelled: boolean;
 }
 
 export interface ResumeBundle {
@@ -111,7 +113,8 @@ export class ConversationStore {
         id INTEGER PRIMARY KEY CHECK (id = 1),
         message_id TEXT NOT NULL,
         previous_status TEXT NOT NULL,
-        expires_at INTEGER NOT NULL
+        expires_at INTEGER NOT NULL,
+        cancelled INTEGER NOT NULL DEFAULT 0
       )
     `);
     this.sql.exec(`
@@ -185,22 +188,26 @@ export class ConversationStore {
 
   getDispatchReservation(): DispatchReservation | null {
     const row = this.sql
-      .exec("SELECT message_id, previous_status, expires_at FROM dispatch_reservation WHERE id = 1")
+      .exec(
+        "SELECT message_id, previous_status, expires_at, cancelled FROM dispatch_reservation WHERE id = 1",
+      )
       .toArray()[0];
     if (!row) return null;
     return {
       messageId: String(row.message_id),
       previousStatus: row.previous_status as ExecutionStatus,
       expiresAt: Number(row.expires_at),
+      cancelled: Number(row.cancelled) === 1,
     };
   }
 
   setDispatchReservation(reservation: DispatchReservation): void {
     this.sql.exec(
-      "INSERT OR REPLACE INTO dispatch_reservation (id, message_id, previous_status, expires_at) VALUES (1, ?, ?, ?)",
+      "INSERT OR REPLACE INTO dispatch_reservation (id, message_id, previous_status, expires_at, cancelled) VALUES (1, ?, ?, ?, ?)",
       reservation.messageId,
       reservation.previousStatus,
       reservation.expiresAt,
+      reservation.cancelled ? 1 : 0,
     );
   }
 

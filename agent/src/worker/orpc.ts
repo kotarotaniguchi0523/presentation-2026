@@ -189,9 +189,10 @@ async function dispatchRun(
   const reservation = await stub.reserveDispatch(params.messageId);
   if (!reservation.ok) throw conflict(reservation.error);
 
+  const gh = ctx.getGitHub(ctx.env);
   let runRef: RunRef;
   try {
-    runRef = await ctx.getGitHub(ctx.env).dispatchWorkflow({
+    runRef = await gh.dispatchWorkflow({
       issueNumber: params.issueNumber,
       prompt: params.prompt,
       targetRepos: params.targetRepos,
@@ -203,12 +204,24 @@ async function dispatchRun(
     throw err;
   }
 
-  const registered = await stub.registerDispatchedRun({
-    runRef,
-    initialPromptMessageId: params.messageId,
-    initialPromptText: params.prompt,
-  });
-  if (!registered.ok) throw conflict(registered.error);
+  // From here a workflow is running: if it cannot be attached (cancelled meanwhile, or the DO
+  // call failed), stop it rather than leave a run nobody listens to.
+  const stopOrphan = () => gh.cancelWorkflowRun(runRef.runId).catch(() => undefined);
+  let registered: Awaited<ReturnType<ConversationStub["registerDispatchedRun"]>>;
+  try {
+    registered = await stub.registerDispatchedRun({
+      runRef,
+      initialPromptMessageId: params.messageId,
+      initialPromptText: params.prompt,
+    });
+  } catch (err) {
+    await stopOrphan();
+    throw err;
+  }
+  if (!registered.ok) {
+    await stopOrphan();
+    throw conflict(registered.error);
+  }
   return registered.state;
 }
 

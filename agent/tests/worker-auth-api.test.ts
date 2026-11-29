@@ -1,55 +1,9 @@
-import { createORPCClient } from "@orpc/client";
-import { RPCLink } from "@orpc/client/fetch";
-import type { RouterClient } from "@orpc/server";
 import { describe, expect, it } from "vite-plus/test";
 import { JwksCache, verifyCloudflareAccessJwt, verifyGitHubOidcJwt } from "../src/worker/auth";
-import { buildAwContextPayload, type GitHubClient } from "../src/worker/github";
-import { createWorkerApp } from "../src/worker/app";
-import type { AppRouter, WorkerEnv } from "../src/worker/orpc";
-import { createFakeDoNamespace } from "./helpers/fake-do";
+import { buildAwContextPayload } from "../src/worker/github";
+import { TEST_NOW, createRsaSigner, createWorkerHarness } from "./helpers/worker";
 
-function b64u(input: Uint8Array | string): string {
-  const bytes = typeof input === "string" ? new TextEncoder().encode(input) : input;
-  let bin = "";
-  for (const b of bytes) bin += String.fromCharCode(b);
-  return btoa(bin).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-}
-
-async function createRsaSigner(kid: string) {
-  const pair = await crypto.subtle.generateKey(
-    {
-      name: "RSASSA-PKCS1-v1_5",
-      modulusLength: 2048,
-      publicExponent: new Uint8Array([1, 0, 1]),
-      hash: "SHA-256",
-    },
-    true,
-    ["sign", "verify"],
-  );
-  const publicJwk = (await crypto.subtle.exportKey("jwk", pair.publicKey)) as JsonWebKey & {
-    kid?: string;
-    alg?: string;
-    use?: string;
-  };
-  publicJwk.kid = kid;
-  publicJwk.alg = "RS256";
-  publicJwk.use = "sig";
-
-  async function sign(payload: Record<string, unknown>): Promise<string> {
-    const headerSeg = b64u(JSON.stringify({ alg: "RS256", typ: "JWT", kid }));
-    const payloadSeg = b64u(JSON.stringify(payload));
-    const sig = await crypto.subtle.sign(
-      "RSASSA-PKCS1-v1_5",
-      pair.privateKey,
-      new TextEncoder().encode(`${headerSeg}.${payloadSeg}`),
-    );
-    return `${headerSeg}.${payloadSeg}.${b64u(new Uint8Array(sig))}`;
-  }
-
-  return { publicJwk, sign };
-}
-
-describe("Phase 1 & 3: Worker JWT auth, repo allowlist, aw_context dispatch, and Issue Artifacts", () => {
+describe("Worker JWT verification", () => {
   it("verifies RS256 Cloudflare Access & GitHub OIDC JWTs and rejects forged/expired/wrong-repo/wrong-workflow tokens", async () => {
     const accessSigner = await createRsaSigner("access-key-1");
     const oidcSigner = await createRsaSigner("oidc-key-1");
@@ -164,175 +118,309 @@ describe("Phase 1 & 3: Worker JWT auth, repo allowlist, aw_context dispatch, and
       /workflow_ref/i,
     );
   });
+});
 
-  it("enforces Access auth, target repo allowlist (2 allowed repos vs rejected), explicit aw_context, and runner conversation isolation", async () => {
-    const accessSigner = await createRsaSigner("k-access");
-    const oidcSigner = await createRsaSigner("k-oidc");
-    const now = 1_750_000_000;
+describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner sockets", () => {
+  const OIDC_BASE = {
+    iss: "https://token.actions.githubusercontent.com",
+    aud: "https://agent.example.workers.dev",
+    sub: "repo:owner/central:ref:refs/heads/main",
+    repository_id: "999888",
+    workflow_ref: "owner/central/.github/workflows/agent.lock.yml@refs/heads/main",
+    run_attempt: "1",
+    exp: TEST_NOW + 300,
+  };
 
-    const jwksCache = new JwksCache(async (url) => {
-      const s = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
-      if (s.includes("access/certs")) return Response.json({ keys: [accessSigner.publicJwk] });
-      return Response.json({ keys: [oidcSigner.publicJwk] });
-    });
-
-    const dispatches: Array<{
-      issueNumber: number;
-      targetRepos: string[];
-      continuationRunId?: number;
-    }> = [];
-    const savedArtifacts: Array<{ issueNumber: number; name: string; type: string }> = [];
-
-    const mockGitHub: GitHubClient = {
-      async listConversationIssues() {
-        return [];
-      },
-      async createConversationIssue({ title }) {
-        return {
-          issueNumber: 12,
-          title,
-          htmlUrl: "https://github.com/owner/central/issues/12",
-          state: "open",
-          updatedAt: new Date(now * 1000).toISOString(),
-        };
-      },
-      async dispatchWorkflow(params) {
-        dispatches.push({
-          issueNumber: params.issueNumber,
-          targetRepos: params.targetRepos,
-          continuationRunId: params.continuationRunId,
-        });
-        return {
-          repositoryId: "999888",
-          runId: 7000 + dispatches.length,
-          attempt: 1,
-        };
-      },
-      async getWorkflowRun(runId) {
-        return {
-          runId,
-          attempt: 1,
-          status: runCompletedExternally ? "completed" : "in_progress",
-          conclusion: runCompletedExternally ? "failure" : null,
-          htmlUrl: `https://github.com/owner/central/actions/runs/${runId}`,
-        };
-      },
-      async cancelWorkflowRun() {},
-      async saveIssueArtifact(params) {
-        savedArtifacts.push({
-          issueNumber: params.issueNumber,
-          name: params.name,
-          type: params.type,
-        });
-        if (issueArtifactsDisabled) {
-          return { supported: false, artifactId: null, htmlUrl: null, fallbackRequired: true };
-        }
-        return {
-          supported: true,
-          artifactId: "art-100",
-          htmlUrl: `https://github.com/owner/central/issues/${params.issueNumber}#artifact-100`,
-          fallbackRequired: false,
-        };
-      },
-      async listRunArtifacts(runId) {
-        return [
-          {
-            id: "actions-art-55",
-            name: `slide-source-run-${runId}`,
-            expired: false,
-            archiveDownloadUrl: `https://api.github.com/repos/owner/central/actions/artifacts/55/zip`,
-          },
-        ];
-      },
-    };
-
-    let runCompletedExternally = false;
-    const issueArtifactsDisabled = false;
-
-    const ns = createFakeDoNamespace();
-    const env: WorkerEnv = {
-      CONVERSATION_SESSION: ns,
-      GITHUB_TOKEN: ["ghp", "test", "token"].join("_"),
-      GITHUB_CENTRAL_REPO_ID: "999888",
-      GITHUB_CENTRAL_OWNER: "owner",
-      GITHUB_CENTRAL_REPO: "central",
-      GITHUB_WORKFLOW_FILE: "agent.lock.yml",
-      GITHUB_WORKFLOW_REF: "main",
-      ALLOWED_TARGET_REPOS: "owner/repo-alpha,owner/repo-beta",
-      OIDC_AUDIENCE: "https://agent.example.workers.dev",
-      CF_ACCESS_TEAM_DOMAIN: "myteam.cloudflareaccess.com",
-      CF_ACCESS_AUD: "access-aud-1",
-    };
-
-    const app = createWorkerApp({
-      jwksCache,
-      githubFactory: () => mockGitHub,
-      nowSec: () => now,
-    });
-
-    const rpcClient = (headers?: Record<string, string>): RouterClient<AppRouter> =>
-      createORPCClient(
-        new RPCLink({
-          url: "https://agent.example.workers.dev/rpc",
-          headers,
-          fetch: async (request) => app.fetch(request, env),
-        }),
-      );
-
-    // 1. Unauthenticated browser request rejected (401)
-    const unauth = await app.fetch(
+  it("rejects unauthenticated RPC, socket and export calls, and no longer serves the legacy REST routes", async () => {
+    const h = await createWorkerHarness();
+    const anonymous = await h.fetch(
       new Request("https://agent.example.workers.dev/rpc/config/get", { method: "POST" }),
-      env,
     );
-    expect(unauth.status).toBe(401);
-
-    // Legacy REST routes are gone; only health and export stay under /api
-    const legacy = await app.fetch(
-      new Request("https://agent.example.workers.dev/api/conversations/12/reconcile", {
-        method: "POST",
+    expect(anonymous.status).toBe(401);
+    await expect(h.anonymousClient.config.get()).rejects.toMatchObject({ status: 401 });
+    const socket = await h.fetch(
+      new Request("https://agent.example.workers.dev/ws/browser/12", {
+        headers: { Upgrade: "websocket" },
       }),
-      env,
     );
-    expect(legacy.status).toBe(401);
+    expect(socket.status).toBe(401);
 
-    const accessJwt = await accessSigner.sign({
-      iss: "https://myteam.cloudflareaccess.com",
-      aud: ["access-aud-1"],
-      sub: "user-1",
-      email: "owner@example.com",
-      exp: now + 600,
-    });
-    const client = rpcClient({ "Cf-Access-Jwt-Assertion": accessJwt });
+    const authed = { "Cf-Access-Jwt-Assertion": h.accessJwt };
+    for (const [method, path] of [
+      ["GET", "/api/config"],
+      ["GET", "/api/conversations"],
+      ["POST", "/api/conversations"],
+      ["GET", "/api/conversations/12"],
+      ["POST", "/api/conversations/12/continue"],
+    ] as const) {
+      const res = await h.fetch(
+        new Request(`https://agent.example.workers.dev${path}`, { method, headers: authed }),
+      );
+      expect(res.status, `${method} ${path}`).toBe(404);
+    }
+    const health = await h.fetch(new Request("https://agent.example.workers.dev/api/health"));
+    expect(await health.json()).toEqual({ ok: true });
+  });
 
-    // 2. Disallowed repository rejected (403) before any workflow is dispatched
+  it("enforces the target repo allowlist before creating an issue or dispatching", async () => {
+    const h = await createWorkerHarness();
     await expect(
-      client.conversations.create({
+      h.client.conversations.create({
         title: "Secret Audit",
         prompt: "Compare repos",
         messageId: "m-bad",
         targetRepos: ["owner/repo-alpha", "owner/unauthorized-repo"],
       }),
-    ).rejects.toMatchObject({ status: 403 });
-    expect(dispatches).toHaveLength(0);
+    ).rejects.toMatchObject({
+      status: 403,
+      data: { error: "disallowed_target_repos", rejected: ["owner/unauthorized-repo"] },
+    });
+    expect(h.calls.dispatches).toHaveLength(0);
 
-    // 3. Cross-repo request with 2 permitted repos succeeds (Spec §15 Phase 3 & §16)
-    const created = await client.conversations.create({
+    // Cross-repo request with 2 permitted repos succeeds (Spec §15 Phase 3 & §16), duplicates folded
+    const created = await h.client.conversations.create({
       title: "Cross Repo Comparison",
       prompt: "Compare repo-alpha and repo-beta",
       messageId: "m-1",
-      targetRepos: ["owner/repo-alpha", "owner/repo-beta"],
+      targetRepos: ["owner/repo-alpha", "Owner/Repo-Beta ", "owner/repo-alpha"],
     });
-    expect(created.state.status).toBe("dispatching");
-    expect(dispatches[0]?.targetRepos).toEqual(["owner/repo-alpha", "owner/repo-beta"]);
-    expect(dispatches[0]?.continuationRunId).toBeUndefined();
+    expect(created.state).toMatchObject({
+      status: "dispatching",
+      activeRun: { runId: 7001, attempt: 1 },
+      targetRepos: ["owner/repo-alpha", "Owner/Repo-Beta"],
+    });
+    expect(h.calls.dispatches).toEqual([
+      {
+        issueNumber: 12,
+        prompt: "Compare repo-alpha and repo-beta",
+        targetRepos: ["owner/repo-alpha", "Owner/Repo-Beta"],
+        continuationRunId: undefined,
+        workerWsUrl: "wss://agent.example.workers.dev/ws/runner/12",
+      },
+    ]);
+  });
 
-    // A second dispatch while the first run is active is rejected WITHOUT starting a workflow
+  it("rejects a second dispatch while a run is active without starting a workflow, then continues from the checkpoint", async () => {
+    let runStatus: { status: string; conclusion: string | null } = {
+      status: "in_progress",
+      conclusion: null,
+    };
+    const h = await createWorkerHarness({
+      github: {
+        async getWorkflowRun(runId) {
+          return { runId, attempt: 1, htmlUrl: "", ...runStatus };
+        },
+      },
+    });
+    await h.client.conversations.create({ title: "T", prompt: "first", messageId: "m-1" });
+
     await expect(
-      client.conversations.continue({ issueNumber: 12, prompt: "again", messageId: "m-2" }),
-    ).rejects.toMatchObject({ status: 409 });
-    expect(dispatches).toHaveLength(1);
+      h.client.conversations.continue({ issueNumber: 12, prompt: "again", messageId: "m-2" }),
+    ).rejects.toMatchObject({ status: 409, data: { error: "run_already_active" } });
+    expect(h.calls.dispatches).toHaveLength(1);
+    expect((await h.client.conversations.reconcile({ issueNumber: 12 })).state.status).toBe(
+      "dispatching",
+    );
 
-    // Verify explicit aw_context behavior
+    // Forced runner crash recovery: GitHub reports the run completed with conclusion=failure
+    runStatus = { status: "completed", conclusion: "failure" };
+    const reconciled = await h.client.conversations.reconcile({ issueNumber: 12 });
+    expect(reconciled.state).toMatchObject({ status: "failed", activeRun: null });
+
+    // Continuing dispatches a fresh run; a failed run left no checkpoint to continue from
+    const continued = await h.client.conversations.continue({
+      issueNumber: 12,
+      prompt: "again",
+      messageId: "m-3",
+    });
+    expect(continued.state.activeRun?.runId).toBe(7002);
+    expect(h.calls.dispatches.at(-1)).toMatchObject({
+      prompt: "again",
+      continuationRunId: undefined,
+    });
+  });
+
+  it("passes the last checkpoint run when continuing after a successful run", async () => {
+    const h = await createWorkerHarness({
+      github: {
+        async getWorkflowRun(runId) {
+          return { runId, attempt: 1, status: "completed", conclusion: "success", htmlUrl: "" };
+        },
+      },
+    });
+    await h.client.conversations.create({ title: "T", prompt: "first", messageId: "m-1" });
+    // The runner reported a saved session before exiting
+    const coord = h.conversation(12);
+    const runner = {
+      send() {},
+      close() {},
+      serializeAttachment() {},
+      deserializeAttachment: () => attachment,
+    };
+    const attachment = { role: "runner" as const, connectedAt: "", runId: 7001, attempt: 1 };
+    coord.attachSocket(runner, attachment);
+    coord.handleWebSocketMessage(
+      runner,
+      JSON.stringify({
+        type: "runner.complete",
+        runId: 7001,
+        attempt: 1,
+        exitCode: 0,
+        sessionSaved: true,
+      }),
+    );
+
+    await h.client.conversations.continue({ issueNumber: 12, prompt: "refine", messageId: "m-2" });
+    expect(h.calls.dispatches.at(-1)).toMatchObject({
+      continuationRunId: 7001,
+      targetRepos: [],
+    });
+  });
+
+  it("releases the reservation when the workflow dispatch call fails", async () => {
+    let failDispatch = true;
+    const h = await createWorkerHarness({
+      github: {
+        async dispatchWorkflow() {
+          if (failDispatch) throw new Error("GitHub 502");
+          return { repositoryId: "999888", runId: 42, attempt: 1 };
+        },
+      },
+    });
+    await expect(
+      h.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" }),
+    ).rejects.toMatchObject({ status: 500 });
+    expect((await h.client.conversations.reconcile({ issueNumber: 12 })).state.status).toBe("idle");
+
+    failDispatch = false;
+    const retried = await h.client.conversations.continue({
+      issueNumber: 12,
+      prompt: "p",
+      messageId: "m-2",
+    });
+    expect(retried.state.activeRun?.runId).toBe(42);
+  });
+
+  it("cancels the workflow it just started when the dispatch was cancelled meanwhile", async () => {
+    let harness!: Awaited<ReturnType<typeof createWorkerHarness>>;
+    harness = await createWorkerHarness({
+      github: {
+        async dispatchWorkflow() {
+          // The user presses "Run停止" while GitHub is still answering the dispatch
+          await harness.client.conversations.cancel({ issueNumber: 12 });
+          return { repositoryId: "999888", runId: 4242, attempt: 1 };
+        },
+      },
+    });
+    await expect(
+      harness.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" }),
+    ).rejects.toMatchObject({ status: 409, data: { error: "dispatch_cancelled" } });
+    expect(harness.calls.cancelled).toEqual([4242]);
+    expect((await harness.client.conversations.reconcile({ issueNumber: 12 })).state).toMatchObject(
+      {
+        status: "cancelled",
+        activeRun: null,
+      },
+    );
+  });
+
+  it("cancels the started workflow when attaching it to the conversation fails", async () => {
+    const h = await createWorkerHarness();
+    const coord = h.conversation(12);
+    coord.init({
+      repositoryId: "999888",
+      issueNumber: 12,
+      issueUrl: null,
+      title: "T",
+      targetRepos: [],
+    });
+    coord.registerDispatchedRun = () => {
+      throw new Error("DO unavailable");
+    };
+    await expect(
+      h.client.conversations.continue({ issueNumber: 12, prompt: "p", messageId: "m-1" }),
+    ).rejects.toBeDefined();
+    expect(h.calls.cancelled).toEqual([7001]);
+  });
+
+  it("cancels the GitHub run and marks the conversation cancelled", async () => {
+    const h = await createWorkerHarness();
+    await h.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" });
+    const res = await h.client.conversations.cancel({ issueNumber: 12 });
+    expect(h.calls.cancelled).toEqual([7001]);
+    expect(res.state).toMatchObject({ status: "cancelled", activeRun: null });
+    await expect(h.client.conversations.cancel({ issueNumber: 99 })).rejects.toMatchObject({
+      status: 404,
+    });
+  });
+
+  it("only upgrades runner sockets for the active run, forwarding just the verified claims", async () => {
+    const h = await createWorkerHarness();
+    await h.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" });
+    const connect = (runId: string, extra: Record<string, string> = {}) =>
+      h.oidc.sign({ ...OIDC_BASE, run_id: runId }).then((token) =>
+        h.fetch(
+          new Request("https://agent.example.workers.dev/ws/runner/12", {
+            headers: { Upgrade: "websocket", Authorization: `Bearer ${token}`, ...extra },
+          }),
+        ),
+      );
+
+    expect((await connect("999999")).status).toBe(403);
+    expect(h.socketRequests).toHaveLength(0);
+
+    const ok = await connect("7001", { "X-Runner-Run-Id": "1", "X-Socket-Role": "browser" });
+    expect(ok.status).toBe(204);
+    const forwarded = h.socketRequests[0]!;
+    expect(new URL(forwarded.url).pathname).toBe("/ws");
+    expect(Object.fromEntries(forwarded.headers)).toEqual({
+      upgrade: "websocket",
+      "x-socket-role": "runner",
+      "x-runner-exp": String(OIDC_BASE.exp),
+      "x-runner-run-id": "7001",
+      "x-runner-attempt": "1",
+    });
+
+    const noToken = await h.fetch(
+      new Request("https://agent.example.workers.dev/ws/runner/12", {
+        headers: { Upgrade: "websocket" },
+      }),
+    );
+    expect(noToken.status).toBe(401);
+    const notUpgrade = await h.fetch(new Request("https://agent.example.workers.dev/ws/runner/12"));
+    expect(notUpgrade.status).toBe(426);
+    const badIssue = await h.fetch(
+      new Request("https://agent.example.workers.dev/ws/runner/012", {
+        headers: { Upgrade: "websocket" },
+      }),
+    );
+    expect(badIssue.status).toBe(400);
+  });
+
+  it("forwards browser sockets with the resume position and nothing the client made up", async () => {
+    const h = await createWorkerHarness();
+    const res = await h.fetch(
+      new Request("https://agent.example.workers.dev/ws/browser/12?afterSeq=41", {
+        headers: {
+          Upgrade: "websocket",
+          "Cf-Access-Jwt-Assertion": h.accessJwt,
+          "X-Socket-Role": "runner",
+          "X-Runner-Run-Id": "7001",
+        },
+      }),
+    );
+    expect(res.status).toBe(204);
+    const forwarded = h.socketRequests[0]!;
+    expect(new URL(forwarded.url).search).toBe("?afterSeq=41");
+    expect(Object.fromEntries(forwarded.headers)).toEqual({
+      upgrade: "websocket",
+      "x-socket-role": "browser",
+    });
+  });
+});
+
+describe("buildAwContextPayload", () => {
+  it("always sends an explicit aw_context and adds continuation_run_id only when continuing", () => {
     expect(JSON.parse(buildAwContextPayload({ issueNumber: 12 }))).toEqual({
       caller: "gh-aw-generative-agent",
       conversation_issue: 12,
@@ -344,97 +432,5 @@ describe("Phase 1 & 3: Worker JWT auth, repo allowlist, aw_context dispatch, and
         continuation_run_id: 7001,
       },
     );
-
-    // 4. Runner OIDC token for wrong runId cannot connect to conversation #12 (403)
-    const wrongRunOidc = await oidcSigner.sign({
-      iss: "https://token.actions.githubusercontent.com",
-      aud: "https://agent.example.workers.dev",
-      sub: "repo:owner/central:ref:refs/heads/main",
-      repository_id: "999888",
-      workflow_ref: "owner/central/.github/workflows/agent.lock.yml@refs/heads/main",
-      run_id: "999999",
-      run_attempt: "1",
-      exp: now + 300,
-    });
-    const wrongRunnerWs = await app.fetch(
-      new Request("https://agent.example.workers.dev/ws/runner/12", {
-        headers: {
-          Upgrade: "websocket",
-          Authorization: `Bearer ${wrongRunOidc}`,
-        },
-      }),
-      env,
-    );
-    expect(wrongRunnerWs.status).toBe(403);
-
-    // 5. Forced runner crash recovery: GitHub reports run completed with conclusion=failure
-    runCompletedExternally = true;
-    const reconciled = await client.conversations.reconcile({ issueNumber: 12 });
-    expect(reconciled.state.status).toBe("failed");
-    expect(reconciled.state.activeRun).toBeNull();
-
-    // Once settled, continuing dispatches a fresh run
-    const continued = await client.conversations.continue({
-      issueNumber: 12,
-      prompt: "again",
-      messageId: "m-3",
-    });
-    expect(continued.state.activeRun?.runId).toBe(7002);
-    expect(dispatches).toHaveLength(2);
-  });
-
-  it("releases the dispatch reservation when the workflow dispatch call fails", async () => {
-    const accessSigner = await createRsaSigner("k-access");
-    const now = 1_750_000_000;
-    const jwksCache = new JwksCache(async () => Response.json({ keys: [accessSigner.publicJwk] }));
-    let failDispatch = true;
-    const github = {
-      async createConversationIssue({ title }: { title: string }) {
-        return { issueNumber: 3, title, htmlUrl: null, state: "open", updatedAt: "" };
-      },
-      async dispatchWorkflow() {
-        if (failDispatch) throw new Error("GitHub 502");
-        return { repositoryId: "1", runId: 42, attempt: 1 };
-      },
-      async getWorkflowRun(runId: number) {
-        return { runId, attempt: 1, status: "in_progress", conclusion: null, htmlUrl: "" };
-      },
-    } as unknown as GitHubClient;
-    const env = {
-      CONVERSATION_SESSION: createFakeDoNamespace(),
-      GITHUB_CENTRAL_REPO_ID: "1",
-      ALLOWED_TARGET_REPOS: "",
-      CF_ACCESS_TEAM_DOMAIN: "myteam.cloudflareaccess.com",
-      CF_ACCESS_AUD: "aud",
-    } as WorkerEnv;
-    const app = createWorkerApp({ jwksCache, githubFactory: () => github, nowSec: () => now });
-    const token = await accessSigner.sign({
-      iss: "https://myteam.cloudflareaccess.com",
-      aud: ["aud"],
-      sub: "u",
-      email: "u@example.com",
-      exp: now + 600,
-    });
-    const client: RouterClient<AppRouter> = createORPCClient(
-      new RPCLink({
-        url: "https://agent.example/rpc",
-        headers: { "Cf-Access-Jwt-Assertion": token },
-        fetch: async (request) => app.fetch(request, env),
-      }),
-    );
-
-    await expect(
-      client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" }),
-    ).rejects.toBeDefined();
-    const afterFailure = await client.conversations.reconcile({ issueNumber: 3 });
-    expect(afterFailure.state.status).toBe("idle");
-
-    failDispatch = false;
-    const retried = await client.conversations.continue({
-      issueNumber: 3,
-      prompt: "p",
-      messageId: "m-2",
-    });
-    expect(retried.state.activeRun?.runId).toBe(42);
   });
 });

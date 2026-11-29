@@ -105,9 +105,10 @@ export function ConversationWorkspacePage() {
     },
   );
 
+  // A run is live once it is attached; "dispatching" without one is a dispatch still being made.
   const isRunning = createMemo(() => {
-    const status = live.state()?.status;
-    return status !== undefined && isRunStreaming(status);
+    const state = live.state();
+    return state?.activeRun != null && isRunStreaming(state.status);
   });
   const isFinalizing = createMemo(() => live.state()?.status === "finalizing");
   const composerMode = createMemo(() =>
@@ -115,15 +116,19 @@ export function ConversationWorkspacePage() {
   );
 
   // A run without a connected runner may have ended on GitHub's side (crash, cancel, or the
-  // checkpoint upload after Claude exits). Poll the reconcile endpoint until the DO settles it;
-  // the resulting state arrives over the WebSocket. Finalizing ends within seconds, so it is
-  // polled faster than a run that is still booting or has lost its runner.
+  // checkpoint upload after Claude exits), and a dispatch whose Worker died leaves a reservation
+  // that the DO undoes when next read. Poll reconcile until the DO settles either; the resulting
+  // state arrives over the WebSocket. Finalizing ends within seconds, so it is polled faster.
   useQuery(() => {
     const state = live.state();
     return ctx().orpc.conversations.reconcile.queryOptions({
       input: { issueNumber: issueNumber() ?? 1 },
       enabled:
-        issueNumber() !== null && state?.activeRun != null && state.runnerConnection === "offline",
+        issueNumber() !== null &&
+        state != null &&
+        (state.activeRun === null
+          ? state.status === "dispatching"
+          : state.runnerConnection === "offline"),
       refetchInterval: isFinalizing() ? 10_000 : 30_000,
     });
   });
