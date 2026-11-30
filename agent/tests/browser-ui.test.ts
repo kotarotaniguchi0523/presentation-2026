@@ -24,37 +24,43 @@ const MIME: Record<string, string> = {
   ".wasm": "application/wasm",
 };
 
-function startFullStackTestServer() {
+const BASE_STATE = {
+  conversationId: "999:1",
+  repositoryId: "999",
+  issueNumber: 1,
+  issueUrl: "https://github.com/owner/central/issues/1",
+  title: "Live Streaming Deck",
+  targetRepos: ["owner/repo-a"],
+  activeRun: { repositoryId: "999", runId: 101, attempt: 1 },
+  lastCheckpointRun: null,
+  status: "running" as const,
+  runnerConnection: "online" as const,
+  revision: 1,
+  lastSeq: 0,
+  persistence: {
+    sessionSaved: "unknown" as const,
+    artifactSaved: "unknown" as const,
+    artifactUrl: null,
+    artifactId: null,
+    artifactChecksum: null,
+    sourceArtifactUrl: null,
+  },
+  updatedAt: "2026-11-28T00:00:00Z",
+};
+
+/** `state` overrides the conversation's state; `stub` adds DO methods beyond getSnapshot. */
+function startFullStackTestServer(
+  options: { state?: Record<string, unknown>; stub?: Record<string, unknown> } = {},
+) {
   const rpcHandler = new RPCHandler(appRouter);
 
-  const mockState = {
-    conversationId: "999:1",
-    repositoryId: "999",
-    issueNumber: 1,
-    issueUrl: "https://github.com/owner/central/issues/1",
-    title: "Live Streaming Deck",
-    targetRepos: ["owner/repo-a"],
-    activeRun: { repositoryId: "999", runId: 101, attempt: 1 },
-    lastCheckpointRun: null,
-    status: "running" as const,
-    runnerConnection: "online" as const,
-    revision: 1,
-    lastSeq: 0,
-    persistence: {
-      sessionSaved: "unknown" as const,
-      artifactSaved: "unknown" as const,
-      artifactUrl: null,
-      artifactId: null,
-      artifactChecksum: null,
-      sourceArtifactUrl: null,
-    },
-    updatedAt: "2026-11-28T00:00:00Z",
-  };
+  const mockState = { ...BASE_STATE, ...options.state };
 
   const mockEnv: WorkerEnv = {
     CONVERSATION_SESSION: {
       idFromName: (name: string) => ({ toString: () => name }) as DurableObjectId,
       get: () => ({
+        ...options.stub,
         getSnapshot: async () => ({
           state: mockState,
           jsx: "",
@@ -404,6 +410,62 @@ describe.skipIf(!fs.existsSync(CHROME_PATH) || !fs.existsSync(DIST_CLIENT))(
         expect(pageErrors).toEqual([]);
         expect(consoleErrors).toEqual([]);
         await page.close();
+      } finally {
+        await browser.close();
+        wss.close();
+        server.close();
+      }
+    }, 60_000);
+
+    it("offers Run停止 for a dispatch with no run attached, and says whether a cancel stopped anything", async () => {
+      const stuck = { status: "dispatching", activeRun: null, runnerConnection: "offline" };
+      let cancels = 0;
+      const { server, wss } = startFullStackTestServer({
+        state: stuck,
+        stub: {
+          getState: async () => ({ ...BASE_STATE, ...stuck }),
+          markRunCancelled: async () => {
+            cancels++;
+            return {
+              state: { ...BASE_STATE, status: "cancelled", activeRun: null },
+              cancelled: cancels === 1,
+              cancelledRun: null,
+            };
+          },
+        },
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const addr = server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      const browser = await chromium.launch({
+        executablePath: CHROME_PATH,
+        args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"],
+      });
+      try {
+        const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+        const consoleErrors: string[] = [];
+        page.on("console", (msg) => {
+          if (msg.type() === "error") consoleErrors.push(msg.text());
+        });
+        await page.goto(`http://127.0.0.1:${port}/conversations/1`, { waitUntil: "load" });
+        await page.waitForSelector(".badge-dispatching", { timeout: 15000 });
+
+        const stop = page.getByRole("button", { name: "Run停止" });
+        await stop.waitFor({ timeout: 15000 });
+        // Nothing is attached, so there is no runner to interrupt
+        expect(await page.getByRole("button", { name: "中断 (SIGINT)" }).count()).toBe(0);
+
+        const cancelOnce = async () => {
+          await stop.click();
+          await page.getByRole("button", { name: "停止を実行" }).click();
+        };
+        await cancelOnce();
+        await page.getByText("会話の Run を停止しました").waitFor({ timeout: 15000 });
+        // A second cancel (another tab got there first) finds nothing to stop
+        await cancelOnce();
+        await page.getByText(/^停止する Run はありませんでした/).waitFor({ timeout: 15000 });
+        expect(cancels).toBe(2);
+        expect(consoleErrors).toEqual([]);
       } finally {
         await browser.close();
         wss.close();

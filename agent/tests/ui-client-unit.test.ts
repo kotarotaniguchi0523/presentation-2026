@@ -272,7 +272,13 @@ describe("RPC error wording on the page", () => {
     expect(describeRpcError(rpcError({ error: "dispatch_withdrawn" }), "x")).toBe(
       "この Run の起動は取り消されました。",
     );
-    expect(describeRpcError(rpcError({ error: "run_already_active" }), "x")).toBe("server text");
+    expect(describeRpcError(rpcError({ error: "run_already_active" }), "x")).toBe(
+      "この会話ではまだ Run が動いています。終わるのを待つか「Run停止」で止めてから、もう一度送信してください。",
+    );
+    expect(describeRpcError(rpcError({ error: "duplicate_dispatch" }), "x")).toBe(
+      "この指示は既に送信されています。",
+    );
+    expect(describeRpcError(rpcError({ error: "not_initialized" }), "x")).toBe("server text");
     expect(describeRpcError("not an error", "fallback")).toBe("fallback");
   });
 

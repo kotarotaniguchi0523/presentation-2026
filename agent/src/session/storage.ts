@@ -9,6 +9,7 @@ import {
   type PersistenceState,
   type RunEvent,
   type RunEventPayload,
+  type RunRef,
   type SessionState,
   type ViewContext,
 } from "../protocol";
@@ -40,6 +41,8 @@ export interface DispatchReservation {
   previousStatus: ExecutionStatus;
   /** Epoch ms after which the claim is void: it blocks nothing and can no longer attach a run. */
   expiresAt: number;
+  /** A workflow this dispatch started that could not be attached and that GitHub would not stop. */
+  unstoppedRun: RunRef | null;
 }
 
 export interface ResumeBundle {
@@ -111,7 +114,8 @@ export class ConversationStore {
         id INTEGER PRIMARY KEY CHECK (id = 1),
         message_id TEXT NOT NULL,
         previous_status TEXT NOT NULL,
-        expires_at INTEGER NOT NULL
+        expires_at INTEGER NOT NULL,
+        unstopped_run_json TEXT NOT NULL
       )
     `);
     this.sql.exec(`
@@ -185,22 +189,26 @@ export class ConversationStore {
 
   getDispatchReservation(): DispatchReservation | null {
     const row = this.sql
-      .exec("SELECT message_id, previous_status, expires_at FROM dispatch_claim WHERE id = 1")
+      .exec(
+        "SELECT message_id, previous_status, expires_at, unstopped_run_json FROM dispatch_claim WHERE id = 1",
+      )
       .toArray()[0];
     if (!row) return null;
     return {
       messageId: String(row.message_id),
       previousStatus: row.previous_status as ExecutionStatus,
       expiresAt: Number(row.expires_at),
+      unstoppedRun: JSON.parse(String(row.unstopped_run_json)) as RunRef | null,
     };
   }
 
   setDispatchReservation(reservation: DispatchReservation): void {
     this.sql.exec(
-      "INSERT OR REPLACE INTO dispatch_claim (id, message_id, previous_status, expires_at) VALUES (1, ?, ?, ?)",
+      "INSERT OR REPLACE INTO dispatch_claim (id, message_id, previous_status, expires_at, unstopped_run_json) VALUES (1, ?, ?, ?, ?)",
       reservation.messageId,
       reservation.previousStatus,
       reservation.expiresAt,
+      JSON.stringify(reservation.unstoppedRun),
     );
   }
 

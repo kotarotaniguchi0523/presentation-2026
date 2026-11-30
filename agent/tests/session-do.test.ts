@@ -437,6 +437,7 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
     expect(coord.reserveDispatch("m-1").ok).toBe(true);
     expect(coord.markRunCancelled()).toMatchObject({
       state: { status: "cancelled" },
+      cancelled: true,
       cancelledRun: null,
     });
     expect(coord.reserveDispatch("m-2")).toEqual({ ok: true });
@@ -907,6 +908,7 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
     startRun(coord);
     expect(coord.markRunCancelled(RUN.runId + 1)).toEqual({
       state: expect.objectContaining({ status: "running", activeRun: RUN }),
+      cancelled: false,
       cancelledRun: null,
     });
   });
@@ -989,6 +991,7 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
     expect(coord.reserveDispatch("m-1").ok).toBe(true);
     expect(coord.markRunCancelled(RUN.runId)).toEqual({
       state: expect.objectContaining({ status: "dispatching" }),
+      cancelled: false,
       cancelledRun: null,
     });
     const attached = coord.registerDispatchedRun({
@@ -1070,6 +1073,7 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
       vi.setSystemTime(new Date("2026-11-29T00:01:30Z"));
       expect(coord.markRunCancelled()).toEqual({
         state: expect.objectContaining({ status: "idle" }),
+        cancelled: false,
         cancelledRun: null,
       });
     } finally {
@@ -1093,6 +1097,7 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
     );
     expect(coord.markRunCancelled()).toMatchObject({
       state: { status: "cancelled", activeRun: null },
+      cancelled: true,
       cancelledRun: RUN,
     });
   });
@@ -1103,6 +1108,7 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
     coord.reconcileCompletedRun(RUN.runId, RUN.attempt, "success");
     expect(coord.markRunCancelled()).toEqual({
       state: expect.objectContaining({ status: "idle" }),
+      cancelled: false,
       cancelledRun: null,
     });
     expect(coord.getState()!.status).toBe("idle");
@@ -1113,8 +1119,63 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
     startRun(coord);
     expect(coord.markRunCancelled()).toMatchObject({
       state: { status: "cancelled" },
+      cancelled: true,
       cancelledRun: RUN,
     });
+  });
+
+  it("hands a cancel the workflow a held claim could not attach or stop, once", () => {
+    const coord = setup();
+    expect(coord.reserveDispatch("m-1").ok).toBe(true);
+    coord.holdDispatchForUnstoppedRun("m-other", { ...RUN, runId: 999 }); // not this claim's
+    coord.holdDispatchForUnstoppedRun("m-1", RUN);
+    expect(coord.getState()).toMatchObject({ status: "dispatching", activeRun: null });
+    expect(coord.reserveDispatch("m-2")).toEqual({ ok: false, error: "run_already_active" });
+
+    expect(coord.markRunCancelled()).toEqual({
+      state: expect.objectContaining({ status: "cancelled", activeRun: null }),
+      cancelled: true,
+      cancelledRun: RUN,
+    });
+    expect(coord.markRunCancelled()).toEqual({
+      state: expect.objectContaining({ status: "cancelled" }),
+      cancelled: false,
+      cancelledRun: null,
+    });
+  });
+
+  it("ignores an unstopped workflow reported by a dispatch that no longer holds the claim", () => {
+    const coord = setup();
+    expect(coord.reserveDispatch("m-1").ok).toBe(true);
+    coord.holdDispatchForUnstoppedRun("m-other", RUN);
+    expect(coord.markRunCancelled()).toEqual({
+      state: expect.objectContaining({ status: "cancelled" }),
+      cancelled: true,
+      cancelledRun: null,
+    });
+  });
+
+  it("forgets a held claim's workflow once the claim expires, and a new claim starts clean", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-11-29T00:00:00Z"));
+      const coord = setup();
+      expect(coord.reserveDispatch("m-1").ok).toBe(true);
+      coord.holdDispatchForUnstoppedRun("m-1", RUN);
+      vi.setSystemTime(new Date("2026-11-29T00:00:59.999Z"));
+      expect(coord.getState()!.status).toBe("dispatching"); // holding keeps the claim's expiry
+      vi.setSystemTime(new Date("2026-11-29T00:01:00Z"));
+      expect(coord.getState()!.status).toBe("idle");
+
+      expect(coord.reserveDispatch("m-2").ok).toBe(true);
+      expect(coord.markRunCancelled()).toEqual({
+        state: expect.objectContaining({ status: "cancelled" }),
+        cancelled: true,
+        cancelledRun: null,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("still stops a slow dispatch from attaching when the cancel comes after its reservation expired", () => {

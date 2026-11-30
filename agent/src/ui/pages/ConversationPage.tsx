@@ -112,6 +112,11 @@ export function ConversationWorkspacePage() {
     const state = live.state();
     return state?.activeRun != null && isRunStreaming(state.status);
   });
+  // Cancelling is also the way out of a dispatch that never attached a run (a claim still held).
+  const canCancel = createMemo(() => {
+    const status = live.state()?.status;
+    return status !== undefined && isRunStreaming(status);
+  });
   const isFinalizing = createMemo(() => live.state()?.status === "finalizing");
   const composerMode = createMemo(() =>
     isFinalizing() ? "finalizing" : isRunning() ? "live" : "continue",
@@ -166,9 +171,9 @@ export function ConversationWorkspacePage() {
     ctx().orpc.conversations.cancel.mutationOptions({
       onSuccess: (res) => {
         toast.info(
-          res.state.status === "cancelled"
+          res.cancelled
             ? "会話の Run を停止しました"
-            : "停止しようとした Run は既に終了していたか、別の Run に代わっていました",
+            : "停止する Run はありませんでした（既に終了・停止済みか、別の Run に代わっていました）",
         );
         warnUnstoppedRuns(res.unstoppedRunIds);
       },
@@ -383,6 +388,8 @@ export function ConversationWorkspacePage() {
                 >
                   中断 (SIGINT)
                 </Button>
+              </Show>
+              <Show when={canCancel()}>
                 <AlertDialog
                   onOpenChange={(_, details) => {
                     if (details.returnValue === "confirm") {

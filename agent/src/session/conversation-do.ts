@@ -245,6 +245,7 @@ export class ConversationCoordinator {
       messageId,
       previousStatus: state.status,
       expiresAt: Date.now() + DISPATCH_RESERVATION_TTL_MS,
+      unstoppedRun: null,
     });
     this.saveAndBroadcast({ ...state, status: "dispatching", activeRun: null });
     return { ok: true };
@@ -258,6 +259,16 @@ export class ConversationCoordinator {
     if (!state || reservation?.messageId !== messageId) return;
     this.store.clearDispatchReservation();
     this.saveAndBroadcast({ ...state, status: reservation.previousStatus });
+  }
+
+  /**
+   * Keep `messageId`'s claim on a workflow it could not attach and GitHub would not stop, so a
+   * cancel while the claim lasts can still stop it (see markRunCancelled).
+   */
+  holdDispatchForUnstoppedRun(messageId: string, runRef: RunRef): void {
+    const reservation = this.store.getDispatchReservation();
+    if (reservation?.messageId !== messageId) return;
+    this.store.setDispatchReservation({ ...reservation, unstoppedRun: runRef });
   }
 
   /**
@@ -369,11 +380,14 @@ export class ConversationCoordinator {
   }
 
   /**
-   * Cancel the active run (or the dispatch still being made). Returns the run it stopped, which
-   * can differ from the one the caller saw if a dispatch attached in between: the Worker then
-   * cancels that workflow too.
+   * Cancel the active run (or the dispatch still being made). `cancelled` says whether there was
+   * anything to cancel. `cancelledRun` is the workflow to stop, which can differ from the one the
+   * caller saw: a dispatch that attached in between, or the unstopped workflow a claim was held
+   * for. The Worker then cancels that workflow too.
    */
-  markRunCancelled(runId?: number): { state: SessionState; cancelledRun: RunRef | null } | null {
+  markRunCancelled(
+    runId?: number,
+  ): { state: SessionState; cancelled: boolean; cancelledRun: RunRef | null } | null {
     const state = this.currentState();
     if (!state) return null;
     // A cancel aimed at a particular run never touches anything newer (including a reservation),
@@ -382,10 +396,11 @@ export class ConversationCoordinator {
     // conversation, and cancelling is its way out.
     const nothingToCancel = state.activeRun === null && !this.isOccupied(state);
     if ((runId !== undefined && state.activeRun?.runId !== runId) || nothingToCancel) {
-      return { state, cancelledRun: null };
+      return { state, cancelled: false, cancelledRun: null };
     }
 
     const active = state.activeRun;
+    const heldRun = this.store.getDispatchReservation()?.unstoppedRun ?? null;
     if (active) {
       const { event } = this.store.appendRunEvent({
         eventId: `cancel:${active.runId}:${active.attempt}:${Date.now()}`,
@@ -416,7 +431,7 @@ export class ConversationCoordinator {
       activeRun: null,
       runnerConnection: "offline",
     });
-    return { state: updated, cancelledRun: active };
+    return { state: updated, cancelled: true, cancelledRun: active ?? heldRun };
   }
 
   private handleBrowserMessage(ws: WebSocketLike, json: unknown): void {

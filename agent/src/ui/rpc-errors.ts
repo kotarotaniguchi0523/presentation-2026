@@ -15,5 +15,8 @@ export function describeRpcError(err: unknown, fallback: string): string {
   if (data?.error === "attach_failed")
     return "Run を会話に接続できませんでした。もう一度お試しください。";
   if (data?.error === "dispatch_withdrawn") return "この Run の起動は取り消されました。";
+  if (data?.error === "run_already_active")
+    return "この会話ではまだ Run が動いています。終わるのを待つか「Run停止」で止めてから、もう一度送信してください。";
+  if (data?.error === "duplicate_dispatch") return "この指示は既に送信されています。";
   return err instanceof Error ? err.message : fallback;
 }

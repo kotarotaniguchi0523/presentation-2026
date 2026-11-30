@@ -225,12 +225,14 @@ async function dispatchRun(
     const stored = await stub.getState().catch(() => undefined);
     if (stored?.activeRun?.runId === runRef.runId) return stored;
     console.error("registerDispatchedRun failed", err);
-    // Free the conversation only once the workflow is stopped (one run at a time); a claim on a
-    // run GitHub would not stop simply expires.
+    // Free the conversation only once the workflow is stopped (one run at a time). A run GitHub
+    // would not stop keeps the claim until it expires, recorded so a cancel can still stop it.
     const unstoppedRunIds = await stopOrphan();
-    if (unstoppedRunIds.length === 0) {
-      await stub.releaseDispatch(params.messageId).catch(() => undefined);
-    }
+    await (
+      unstoppedRunIds.length === 0
+        ? stub.releaseDispatch(params.messageId)
+        : stub.holdDispatchForUnstoppedRun(params.messageId, runRef)
+    ).catch(() => undefined);
     throw new ORPCError("INTERNAL_SERVER_ERROR", {
       message: "Attaching the run failed",
       data: { error: "attach_failed", unstoppedRunIds },
@@ -338,18 +340,21 @@ export const appRouter = {
           });
         });
       }
-      const { state: cancelled, cancelledRun } = orThrowNotFound(
-        await stub.markRunCancelled(state.activeRun?.runId),
-      );
-      // A dispatch that attached after we read the state was cancelled in the DO; stop it on
-      // GitHub too. This rare case can only be reported, since the cancel has already applied.
+      const {
+        state: cancelledState,
+        cancelled,
+        cancelledRun,
+      } = orThrowNotFound(await stub.markRunCancelled(state.activeRun?.runId));
+      // A dispatch that attached after we read the state, or the workflow a held claim recorded
+      // (see dispatchRun), was cancelled in the DO; stop it on GitHub too. This can only be
+      // reported, since the cancel has already applied.
       const unstoppedRunIds: number[] = [];
       if (cancelledRun && cancelledRun.runId !== state.activeRun?.runId) {
         await gh.cancelWorkflowRun(cancelledRun.runId).catch(() => {
           unstoppedRunIds.push(cancelledRun.runId);
         });
       }
-      return { state: cancelled, unstoppedRunIds };
+      return { state: cancelledState, cancelled, unstoppedRunIds };
     }),
 
     finalize: authed.input(IssueNumberInputSchema).handler(async ({ input, context }) => {

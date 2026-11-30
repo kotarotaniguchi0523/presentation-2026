@@ -428,6 +428,84 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     await expect(
       h.client.conversations.continue({ issueNumber: 12, prompt: "p", messageId: "m-2" }),
     ).rejects.toMatchObject({ status: 409 });
+    // A cancel while the claim holds tries that workflow again, and says GitHub still refused
+    await expect(h.client.conversations.cancel({ issueNumber: 12 })).resolves.toEqual({
+      state: expect.objectContaining({ status: "cancelled", activeRun: null }),
+      cancelled: true,
+      unstoppedRunIds: [7001],
+    });
+  });
+
+  it("stops the workflow a held claim recorded when the user cancels it later", async () => {
+    let gitHubStops = false;
+    const attempted: number[] = [];
+    const h = await createWorkerHarness({
+      github: {
+        async cancelWorkflowRun(runId) {
+          attempted.push(runId);
+          if (!gitHubStops) throw new Error("GitHub 503");
+        },
+      },
+    });
+    const coord = h.conversation(12);
+    coord.init({
+      repositoryId: "999888",
+      issueNumber: 12,
+      issueUrl: null,
+      title: "T",
+      targetRepos: [],
+    });
+    coord.registerDispatchedRun = () => {
+      throw new Error("DO unavailable");
+    };
+    await expect(
+      h.client.conversations.continue({ issueNumber: 12, prompt: "p", messageId: "m-1" }),
+    ).rejects.toMatchObject({ data: { error: "attach_failed", unstoppedRunIds: [7001] } });
+    expect(coord.getState()).toMatchObject({ status: "dispatching", activeRun: null });
+
+    gitHubStops = true;
+    await expect(h.client.conversations.cancel({ issueNumber: 12 })).resolves.toEqual({
+      state: expect.objectContaining({ status: "cancelled", activeRun: null }),
+      cancelled: true,
+      unstoppedRunIds: [],
+    });
+    expect(attempted).toEqual([7001, 7001]);
+    // Nothing is left to stop, so a second cancel does not go to GitHub
+    await expect(h.client.conversations.cancel({ issueNumber: 12 })).resolves.toMatchObject({
+      cancelled: false,
+      unstoppedRunIds: [],
+    });
+    expect(attempted).toEqual([7001, 7001]);
+  });
+
+  it("still reports the unstopped workflow when the claim cannot be held for it", async () => {
+    const h = await createWorkerHarness({
+      github: {
+        async cancelWorkflowRun() {
+          throw new Error("GitHub 503");
+        },
+      },
+    });
+    const coord = h.conversation(12);
+    coord.init({
+      repositoryId: "999888",
+      issueNumber: 12,
+      issueUrl: null,
+      title: "T",
+      targetRepos: [],
+    });
+    coord.registerDispatchedRun = () => {
+      throw new Error("DO unavailable");
+    };
+    coord.holdDispatchForUnstoppedRun = () => {
+      throw new Error("DO unavailable");
+    };
+    await expect(
+      h.client.conversations.continue({ issueNumber: 12, prompt: "p", messageId: "m-1" }),
+    ).rejects.toMatchObject({
+      message: "Attaching the run failed",
+      data: { error: "attach_failed", unstoppedRunIds: [7001] },
+    });
   });
 
   it("keeps the run when GitHub refuses to stop it, so a second workflow cannot start", async () => {
@@ -549,7 +627,14 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     await h.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" });
     const res = await h.client.conversations.cancel({ issueNumber: 12 });
     expect(h.calls.cancelled).toEqual([7001]);
-    expect(res.state).toMatchObject({ status: "cancelled", activeRun: null });
+    expect(res).toMatchObject({ state: { status: "cancelled", activeRun: null }, cancelled: true });
+    // A second click (or another tab) finds nothing left to stop
+    await expect(h.client.conversations.cancel({ issueNumber: 12 })).resolves.toMatchObject({
+      state: { status: "cancelled" },
+      cancelled: false,
+      unstoppedRunIds: [],
+    });
+    expect(h.calls.cancelled).toEqual([7001]);
     await expect(h.client.conversations.cancel({ issueNumber: 99 })).rejects.toMatchObject({
       status: 404,
     });

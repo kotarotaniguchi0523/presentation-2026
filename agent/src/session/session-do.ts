@@ -40,6 +40,9 @@ export class ConversationSessionDO extends DurableObject {
   releaseDispatch(...args: Args<"releaseDispatch">) {
     this.coordinator.releaseDispatch(...args);
   }
+  holdDispatchForUnstoppedRun(...args: Args<"holdDispatchForUnstoppedRun">) {
+    this.coordinator.holdDispatchForUnstoppedRun(...args);
+  }
   registerDispatchedRun(...args: Args<"registerDispatchedRun">) {
     return this.coordinator.registerDispatchedRun(...args);
   }
