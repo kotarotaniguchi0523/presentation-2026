@@ -4,7 +4,9 @@ import path from "node:path";
 import { RPCHandler } from "@orpc/server/fetch";
 import { chromium } from "playwright-core";
 import { describe, expect, it } from "vite-plus/test";
+import * as v from "valibot";
 import { WebSocketServer } from "ws";
+import { ClientCommandSchema } from "../src/protocol";
 import { appRouter, type OrpcContext, type WorkerEnv } from "../src/worker/orpc";
 
 const CHROME_PATH = process.env.CHROME_PATH ?? "/usr/bin/google-chrome";
@@ -195,7 +197,12 @@ function startFullStackTestServer(
   });
 
   const wss = new WebSocketServer({ server });
+  const received: Array<v.InferOutput<typeof ClientCommandSchema>> = [];
   wss.on("connection", (ws) => {
+    ws.on("message", (raw) => {
+      const text = new TextDecoder().decode(Array.isArray(raw) ? Buffer.concat(raw) : raw);
+      received.push(v.parse(ClientCommandSchema, JSON.parse(text)));
+    });
     ws.send(
       JSON.stringify({
         type: "snapshot",
@@ -246,14 +253,14 @@ function startFullStackTestServer(
     });
   });
 
-  return { server, wss };
+  return { server, wss, received };
 }
 
 describe.skipIf(!fs.existsSync(CHROME_PATH) || !fs.existsSync(DIST_CLIENT))(
   "Playwright Real Browser Verification (Solid 2.0 + TanStack Router + oRPC + MessageChannel + Compare)",
   () => {
     it("verifies Home -> /conversations/1 streaming & AI suggestions -> /compare side-by-side -> Mobile tabs", async () => {
-      const { server, wss } = startFullStackTestServer();
+      const { server, wss, received } = startFullStackTestServer();
       await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
       const addr = server.address();
       const port = typeof addr === "object" && addr ? addr.port : 0;
@@ -356,6 +363,16 @@ describe.skipIf(!fs.existsSync(CHROME_PATH) || !fs.existsSync(DIST_CLIENT))(
           "2枚目に比較表を追加して",
         );
 
+        // Ending the live run asks the DO once over the socket and is not offered twice
+        const endRun = page.getByRole("button", { name: "この Run を終える" });
+        await endRun.click();
+        await page.waitForSelector('button[disabled]:has-text("この Run を終える")', {
+          timeout: 15000,
+        });
+        expect(received.filter((m) => m.type === "close")).toEqual([
+          { type: "close", commandId: expect.stringMatching(/^[0-9a-f-]{36}$/) },
+        ]);
+
         // 3. Navigate to /compare directly via agent.act() on Button-wrapped TanStack Router Link
         const navCompareOk = await page.evaluate(async () => {
           const w = window as unknown as {
@@ -452,8 +469,9 @@ describe.skipIf(!fs.existsSync(CHROME_PATH) || !fs.existsSync(DIST_CLIENT))(
 
         const stop = page.getByRole("button", { name: "Run停止" });
         await stop.waitFor({ timeout: 15000 });
-        // Nothing is attached, so there is no runner to interrupt
+        // Nothing is attached, so there is no runner to interrupt or end
         expect(await page.getByRole("button", { name: "中断 (SIGINT)" }).count()).toBe(0);
+        expect(await page.getByRole("button", { name: "この Run を終える" }).count()).toBe(0);
 
         const cancelOnce = async () => {
           await stop.click();

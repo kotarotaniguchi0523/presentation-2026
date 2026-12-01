@@ -537,6 +537,33 @@ export class ConversationCoordinator {
         }
         break;
       }
+      case "close": {
+        // Ending stdin is how Claude exits normally; a finalizing run's Claude has already exited.
+        if (!state.activeRun || !isRunStreaming(state.status)) {
+          this.sendBrowser(ws, {
+            type: "error",
+            code: "no_active_run",
+            message: "No live run to end",
+          });
+          return;
+        }
+        const runners = this.ctx.getWebSockets("runner");
+        if (runners.length === 0) {
+          this.sendBrowser(ws, {
+            type: "error",
+            code: "runner_offline",
+            message: "The runner is not connected yet; end the run once it is, or stop it instead.",
+          });
+          return;
+        }
+        if (!this.store.recordIdempotencyKey(`close:${cmd.commandId}`)) {
+          return;
+        }
+        for (const r of runners) {
+          this.sendRunner(r, { type: "do.close", commandId: cmd.commandId });
+        }
+        break;
+      }
     }
   }
 

@@ -1273,6 +1273,12 @@ describe("Browser commands", () => {
       code: "no_active_run",
       message: "No active run to interrupt",
     });
+    send({ type: "close", commandId: "x-1" });
+    expect(last()).toEqual({
+      type: "error",
+      code: "no_active_run",
+      message: "No live run to end",
+    });
   });
 
   it("acknowledges input at the DO, forwards it to a connected runner once, and ignores a re-send", () => {
@@ -1358,6 +1364,46 @@ describe("Browser commands", () => {
     expect(runner.parsedMessages().filter((m) => m.type === "do.interrupt")).toEqual([
       { type: "do.interrupt", commandId: "c-1" },
     ]);
+  });
+
+  it("asks the connected runner to end the run once per command, and says why it cannot otherwise", () => {
+    const { coord, send, last } = setup();
+    const closes = (runner: MockSocket) =>
+      runner.parsedMessages<{ type: string }>().filter((m) => m.type === "do.close");
+
+    // Dispatched but not yet connected: nothing reads stdin, and the refusal says so
+    send({ type: "close", commandId: "x-early" });
+    expect(last()).toEqual({
+      type: "error",
+      code: "runner_offline",
+      message: "The runner is not connected yet; end the run once it is, or stop it instead.",
+    });
+
+    const runner = connectRunner(coord);
+    // A command refused while offline is not spent: the same click retried now goes through
+    send({ type: "close", commandId: "x-early" });
+    send({ type: "close", commandId: "x-early" });
+    send({ type: "close", commandId: "x-2" });
+    expect(closes(runner)).toEqual([
+      { type: "do.close", commandId: "x-early" },
+      { type: "do.close", commandId: "x-2" },
+    ]);
+
+    // Once Claude has exited the run only waits for its checkpoint upload; there is nothing to end
+    coord.handleWebSocketMessage(
+      runner,
+      JSON.stringify({
+        type: "runner.complete",
+        runId: 501,
+        attempt: 1,
+        exitCode: 0,
+        sessionSaved: true,
+      }),
+    );
+    expect(coord.getState()?.status).toBe("finalizing");
+    send({ type: "close", commandId: "x-3" });
+    expect(last()).toEqual({ type: "error", code: "no_active_run", message: "No live run to end" });
+    expect(closes(runner)).toHaveLength(2);
   });
 
   it("answers a resume with the events after the browser's position", () => {

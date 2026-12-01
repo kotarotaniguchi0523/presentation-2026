@@ -54,13 +54,61 @@ safe-outputs:
   add-comment:
     max: 3
 
+# The runner bridge is built and cached here, never in the agent job: the agent job's cache token is
+# read-only, and a cache saved there after Claude had the workspace could hand a modified relay
+# (which runs outside the sandbox and mints OIDC tokens) to the next run. `needs: []` runs this
+# alongside activation instead of after it.
+jobs:
+  runner_bundle:
+    needs: []
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - name: Checkout runner bridge sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compute runner bridge cache key
+        id: key
+        env:
+          KEY: agent-runner-v1-${{ runner.os }}-${{ hashFiles('agent/runner/**', 'agent/src/protocol.ts', 'agent/src/slides/fence-splitter.ts', 'agent/src/slides/schema.ts', 'agent/vite.config.ts', 'agent/tsconfig.json', 'agent/package.json', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
+        run: echo "key=${KEY}" >> "$GITHUB_OUTPUT"
+      - name: Restore built runner bridge
+        id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: agent/dist/runner
+          key: ${{ steps.key.outputs.key }}
+      - name: Setup Vite+ and install dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: voidzero-dev/setup-vp@0072dab61af1caed438a55cb90c8d6dc0dfa09ce # v1.22.0
+        with:
+          node-version: "24.22.1"
+          cache: true
+      - name: Build runner bridge with Vite+ (vp pack)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: vp run build:runner
+
 steps:
+  - name: Restore built runner bridge
+    id: runner-bundle
+    uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    with:
+      path: agent/dist/runner
+      key: ${{ needs.runner_bundle.outputs.key }}
+  # Only when the bundle job's save did not land; this job cannot save it.
   - name: Setup Vite+ and install dependencies
+    if: steps.runner-bundle.outputs.cache-hit != 'true'
     uses: voidzero-dev/setup-vp@0072dab61af1caed438a55cb90c8d6dc0dfa09ce # v1.22.0
     with:
       node-version: "24.22.1"
       cache: true
   - name: Build runner bridge with Vite+ (vp pack)
+    if: steps.runner-bundle.outputs.cache-hit != 'true'
     run: vp run build:runner
 
 pre-agent-steps:

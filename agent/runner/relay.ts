@@ -287,6 +287,11 @@ export async function startHostRelay(options: RelayOptions): Promise<RelayHandle
         });
         break;
       }
+      case "do.close": {
+        // Ending Claude's stdin lets it finish the current reply and exit, saving the checkpoint.
+        sendToBridge({ type: "shutdown" });
+        break;
+      }
       case "do.reauth_required": {
         if (ws) {
           ws.close(1000, "reauthenticating");

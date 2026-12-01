@@ -11,6 +11,12 @@ import { formatSlideDeckPrompt } from "../src/slides/schema";
 
 const SessionIdSchema = v.pipe(v.string(), v.uuid());
 
+/**
+ * How long a relayed run keeps Claude waiting for follow-up input after a reply. The whole repo's
+ * durable workflow queue waits behind it, so it is short; the browser can also end it at once.
+ */
+const DEFAULT_IDLE_EXIT_MS = 45_000;
+
 const SessionSelectorFileSchema = v.object({
   version: v.literal(1),
   engine: v.literal("claude"),
@@ -169,6 +175,7 @@ export async function runClaudeBridge(options: ClaudeBridgeOptions): Promise<num
   let accumulatedJsx = "";
   let sawPartialForTurn = false;
   let turnInProgress = true;
+  let stdinEnded = false;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let interruptTimer: ReturnType<typeof setTimeout> | null = null;
   const pendingModelAckQueue: Array<{ messageId: string; expectedText: string }> = [];
@@ -260,16 +267,23 @@ export async function runClaudeBridge(options: ClaudeBridgeOptions): Promise<num
 
   sendToRelay({ type: "hello", sessionId: activeSessionId, resumed: options.resumed });
 
+  // Claude finishes what it was given and exits once stdin ends; nothing may be written after.
+  const endStdin = () => {
+    if (stdinEnded) return;
+    stdinEnded = true;
+    child.stdin.end();
+  };
+
   const scheduleIdleExit = () => {
     if (idleTimer) clearTimeout(idleTimer);
-    const ms = options.idleExitMs ?? (standalone ? 0 : 120_000);
+    const ms = options.idleExitMs ?? (standalone ? 0 : DEFAULT_IDLE_EXIT_MS);
     if (ms <= 0) {
-      child.stdin.end();
+      endStdin();
       return;
     }
     idleTimer = setTimeout(() => {
       if (!turnInProgress) {
-        child.stdin.end();
+        endStdin();
       }
     }, ms);
   };
@@ -309,6 +323,14 @@ export async function runClaudeBridge(options: ClaudeBridgeOptions): Promise<num
     }
 
     if (msg.type === "input") {
+      if (stdinEnded) {
+        sendToRelay({
+          type: "error",
+          code: "run_closing",
+          message: "This run is ending and did not take the instruction; send it again to continue",
+        });
+        return;
+      }
       cancelIdleExit();
       turnInProgress = true;
       sendToRelay({ type: "input.ack", messageId: msg.messageId, stage: "runner_accepted" });
@@ -346,7 +368,7 @@ export async function runClaudeBridge(options: ClaudeBridgeOptions): Promise<num
       }
     } else if (msg.type === "shutdown") {
       cancelIdleExit();
-      child.stdin.end();
+      endStdin();
     }
   });
 

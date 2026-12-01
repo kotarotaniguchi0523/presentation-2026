@@ -7,7 +7,8 @@ import WebSocket, { type RawData, WebSocketServer } from "ws";
 import { runClaudeBridge } from "../runner/claude-bridge";
 import { redactSensitiveText } from "../runner/redact";
 import { startHostRelay } from "../runner/relay";
-import type { DoToBrowserMessage } from "../src/protocol";
+import * as v from "valibot";
+import { DoToBrowserMessageSchema, type DoToBrowserMessage } from "../src/protocol";
 import {
   ConversationCoordinator,
   type DurableObjectStateLike,
@@ -349,6 +350,104 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
       expect(exitCode).toBe(0);
       expect(interruptResult).toEqual({ stopped: true, resumable: true });
       expect(postInterruptText).toContain("Cloudflare Durable Objects");
+    } finally {
+      wss.close();
+      server.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("ends a live run when the browser asks: Claude finishes its reply and exits, the checkpoint is saved, and later input is refused", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gh-aw-close-"));
+    const sessionDir = path.join(tmpDir, "claude-session");
+    const ipcSock = path.join(tmpDir, "relay-close.sock");
+    const mockClaudeScript = path.resolve(import.meta.dirname, "../runner/mock-claude.ts");
+
+    const { coord, server, wss } = createRealSqliteDoServer();
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+
+    try {
+      coord.init({
+        repositoryId: "repo-close",
+        issueNumber: 3,
+        issueUrl: null,
+        title: "Close PoC",
+        targetRepos: [],
+      });
+      coord.reserveDispatch("init-close");
+      coord.registerDispatchedRun({
+        runRef: { repositoryId: "repo-close", runId: 701, attempt: 1 },
+        initialPromptMessageId: "init-close",
+        initialPromptText: "Generate a deck, then stop when asked",
+      });
+
+      const browserWs = new WebSocket(`ws://127.0.0.1:${port}/ws/browser/3`);
+      await new Promise<void>((resolve) => browserWs.once("open", resolve));
+
+      let sentClose = false;
+      let replyText = "";
+      const errorCodes: string[] = [];
+      const lateAckStages: string[] = [];
+      browserWs.on("message", (raw) => {
+        const msg = v.parse(DoToBrowserMessageSchema, JSON.parse(rawDataToUtf8(raw)));
+        if (msg.type !== "event") return;
+        const ev = msg.event.event;
+        if (ev.type === "text.delta") {
+          replyText += ev.text;
+          if (!sentClose) {
+            sentClose = true;
+            // Mid-reply: the reply still completes, but nothing sent after the close is taken
+            browserWs.send(JSON.stringify({ type: "close", commandId: "cmd-close-1" }));
+            browserWs.send(
+              JSON.stringify({ type: "input", messageId: "after-close", text: "one more slide" }),
+            );
+          }
+        } else if (ev.type === "error" && ev.code) {
+          errorCodes.push(ev.code);
+        } else if (ev.type === "input.ack" && ev.messageId === "after-close") {
+          lateAckStages.push(ev.stage);
+        }
+      });
+
+      const relay = await startHostRelay({
+        workerWsUrl: `ws://127.0.0.1:${port}/ws/runner/3?runId=701&attempt=1`,
+        ipcSocketPath: ipcSock,
+        runId: 701,
+        attempt: 1,
+        getOidcToken: async () => "test-oidc-token",
+      });
+
+      const startedAt = Date.now();
+      // Far longer than the test timeout: only the close can end this run in time
+      const exitCode = await runClaudeBridge({
+        claudeCommand: process.execPath,
+        claudeBaseArgs: ["--experimental-strip-types", mockClaudeScript],
+        initialPrompt: "Generate a deck, then stop when asked",
+        ipcSocketPath: ipcSock,
+        sessionDir,
+        resumed: false,
+        idleExitMs: 60_000,
+      });
+      const elapsedMs = Date.now() - startedAt;
+
+      await new Promise((r) => setTimeout(r, 150));
+      await relay.close();
+      browserWs.close();
+
+      expect(sentClose).toBe(true);
+      expect(exitCode).toBe(0);
+      expect(elapsedMs).toBeLessThan(15_000);
+      // The reply that was streaming when the close arrived ran to its end
+      expect(replyText).toContain("スライドの生成が完了しました。");
+      expect(fs.existsSync(path.join(sessionDir, "session.json"))).toBe(true);
+      expect(coord.getSnapshot()!.state).toMatchObject({
+        status: "finalizing",
+        persistence: { sessionSaved: "saved" },
+      });
+      expect(errorCodes).toEqual(["run_closing"]);
+      expect(lateAckStages).toEqual(["do_accepted"]);
     } finally {
       wss.close();
       server.close();

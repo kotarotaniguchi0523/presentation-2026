@@ -15,7 +15,8 @@ async function main(): Promise<void> {
   const allowedTools = process.env.GH_AW_CLAUDE_ALLOWED_TOOLS ?? DEFAULT_ALLOWED_TOOLS;
   const disallowedTools = process.env.GH_AW_CLAUDE_DISALLOWED_TOOLS ?? DEFAULT_DISALLOWED_TOOLS;
   const parsedIdleMs = Number.parseInt(process.env.GH_AW_IDLE_EXIT_MS ?? "", 10);
-  const idleExitMs = Number.isFinite(parsedIdleMs) ? parsedIdleMs : ipcSocketPath ? 120_000 : 0;
+  // Unset: the bridge decides (it waits for follow-ups only when a relay is connected).
+  const idleExitMs = Number.isFinite(parsedIdleMs) ? parsedIdleMs : undefined;
 
   // `--no-chrome` is verified in Claude Code CLI reference & gh-aw `claude_engine.go:253`
   const baseArgs: string[] = [

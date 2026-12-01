@@ -21,6 +21,8 @@ export interface ConversationLiveStore {
   jsxSnapshot: Accessor<string>;
   sendInput(text: string, viewContext?: ViewContext): string | null;
   sendInterrupt(): void;
+  /** Ask the live run to end after its current reply; false when the socket is not open. */
+  sendClose(): boolean;
   /** Hand over a (re)loaded preview frame; it is immediately replayed the current deck. */
   setPreviewBridge(bridge: PreviewBridgeHandle | null): void;
 }
@@ -284,6 +286,16 @@ export function createConversationSocket(
       const commandId =
         typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `int-${Date.now()}`;
       ws.send(JSON.stringify({ type: "interrupt", commandId }));
+    },
+    sendClose() {
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        setLastError("WebSocket が未接続のため Run の終了を要求できません");
+        return false;
+      }
+      const commandId =
+        typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `close-${Date.now()}`;
+      ws.send(JSON.stringify({ type: "close", commandId }));
+      return true;
     },
   };
 }

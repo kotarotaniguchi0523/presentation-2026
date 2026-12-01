@@ -160,6 +160,11 @@ export const ClientCommandSchema = v.variant("type", [
     type: v.literal("interrupt"),
     commandId: NonEmptyIdSchema,
   }),
+  /** End the live run once its current reply is done, so its checkpoint is saved and the queue moves. */
+  v.object({
+    type: v.literal("close"),
+    commandId: NonEmptyIdSchema,
+  }),
   v.object({
     type: v.literal("resume"),
     afterSeq: NonNegIntSchema,
@@ -220,6 +225,10 @@ export const DoToRunnerMessageSchema = v.variant("type", [
   }),
   v.object({
     type: v.literal("do.interrupt"),
+    commandId: NonEmptyIdSchema,
+  }),
+  v.object({
+    type: v.literal("do.close"),
     commandId: NonEmptyIdSchema,
   }),
   v.object({

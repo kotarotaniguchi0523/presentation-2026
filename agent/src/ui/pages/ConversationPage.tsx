@@ -118,6 +118,10 @@ export function ConversationWorkspacePage() {
     return status !== undefined && isRunStreaming(status);
   });
   const isFinalizing = createMemo(() => live.state()?.status === "finalizing");
+  // The repo-wide durable workflow queue waits while a run idles for follow-ups; ending it saves
+  // the checkpoint and lets the next run start without sitting out the idle timeout.
+  const canEndRun = createMemo(() => isRunning() && live.state()?.runnerConnection === "online");
+  const [endRequestedRun, setEndRequestedRun] = createSignal<number | null>(null);
   const composerMode = createMemo(() =>
     isFinalizing() ? "finalizing" : isRunning() ? "live" : "continue",
   );
@@ -387,6 +391,21 @@ export function ConversationWorkspacePage() {
                   data-agent-confirm="実行中の Claude Code へ SIGINT 中断を送信します"
                 >
                   中断 (SIGINT)
+                </Button>
+              </Show>
+              <Show when={canEndRun()}>
+                <Button
+                  class="btn-ghost btn-sm"
+                  disabled={endRequestedRun() === live.state()?.activeRun?.runId}
+                  data-agent-confirm="実行中の Claude Code を今の応答の後で終了させ、セッションを保存します"
+                  onClick={() => {
+                    if (live.sendClose()) {
+                      setEndRequestedRun(live.state()?.activeRun?.runId ?? null);
+                      toast.info("今の応答が終わり次第 Run を終え、セッションを保存します");
+                    }
+                  }}
+                >
+                  この Run を終える
                 </Button>
               </Show>
               <Show when={canCancel()}>

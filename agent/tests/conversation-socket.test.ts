@@ -294,6 +294,24 @@ describe("Conversation WebSocket store", () => {
     dispose();
   });
 
+  it("asks the live run to end only over an open socket, and says so when it cannot", () => {
+    const { live, socket, dispose } = connect();
+    expect(live.sendClose()).toBe(true);
+    expect(JSON.parse(socket.sent[0]!)).toEqual({
+      type: "close",
+      commandId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    });
+    flush();
+    expect(live.lastError()).toBeNull();
+
+    socket.readyState = 3;
+    expect(live.sendClose()).toBe(false);
+    flush();
+    expect(socket.sent).toHaveLength(1);
+    expect(live.lastError()).toBe("WebSocket が未接続のため Run の終了を要求できません");
+    dispose();
+  });
+
   function mount(issue: () => number | null) {
     vi.useFakeTimers();
     vi.stubGlobal("WebSocket", FakeSocket);
@@ -535,6 +553,11 @@ describe("Conversation WebSocket store", () => {
     expect(JSON.parse(socket.sent[1]!)).toEqual({
       type: "interrupt",
       commandId: "int-1700000000000",
+    });
+    live.sendClose();
+    expect(JSON.parse(socket.sent[2]!)).toEqual({
+      type: "close",
+      commandId: "close-1700000000000",
     });
     socket.readyState = 3;
     expect(live.sendInput("y")).toBeNull();
