@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import solidPlugin from "@solidjs/vite-plugin";
 import { defineConfig, lazyPlugins } from "vite-plus";
+import { exportViewerPlugin } from "./tools/export-viewer-plugin";
 
 export default defineConfig(({ mode }) => ({
   test: {
@@ -37,7 +38,9 @@ export default defineConfig(({ mode }) => ({
     },
   },
   plugins: lazyPlugins(() =>
-    mode === "test" || process.env.VITEST ? [] : [solidPlugin(), cloudflare()],
+    mode === "test" || process.env.VITEST
+      ? []
+      : [solidPlugin(), cloudflare(), exportViewerPlugin()],
   ),
   optimizeDeps: {
     exclude: ["@ui-sdk/core"],

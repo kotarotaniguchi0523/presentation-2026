@@ -18,12 +18,13 @@ GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts / Dura
 ├── docs/research/                    # Phase 0 調査・技術検証資料
 ├── src/
 │   ├── protocol.ts                   # バージョン付き通信型・Valibot バリデーション
-│   ├── slides/                       # ingenui コア → suraido.js 単一 LiveDeck アダプター・静的HTMLビルド・プロンプト構造比較
+│   ├── slides/                       # ingenui コア → suraido.js 単一 LiveDeck アダプター・HTML エクスポート（プレビューと同じ suraido.js ビューアを 1 ファイルに同梱）・プロンプト構造比較
 │   ├── session/                      # SQLite-backed Durable Object（WebSocket Hibernation・チャンク圧縮）
 │   ├── worker/                       # Hono + oRPC (RPCHandler / Valibot) / jose JWT (Access・GitHub OIDC) / Workers AI 次回入力候補 / GitHub REST API
 │   └── ui/                           # Solid 2.0 + @ui-sdk/solid + TanStack Solid Router/Query + @orpc/tanstack-query + Moonshine WASM + 隔離 iframe プレビュー
 │       ├── agent-bridge.ts           # @ui-sdk/solid/agent createAgent + WebMCP registerTools（data-agent-confirm 承認ゲート）
 │       └── pages/                    # / (新規会話), /conversations/$issueNumber (チャット×プレビュー), /compare (プロンプト/JSX比較)
+├── tools/export-viewer-plugin.ts     # エクスポート用ビューアを単独ビルドし /export-viewer.json として出力する Vite プラグイン
 ├── runner/                           # ホスト側 Trusted OIDC Relay・AWF 内 Claude Bridge・ローカル検証用シミュレータ
 ├── skills/slide-authoring/SKILL.md   # スライド制作スキル
 ├── tests/                            # 単体・SQLite統合・JWTセキュリティ・oRPC・実プロセスE2E・実Chrome UIテスト

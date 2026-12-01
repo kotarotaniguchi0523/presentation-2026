@@ -1,8 +1,9 @@
 import { ORPCError } from "@orpc/client";
 import { describe, expect, it } from "vite-plus/test";
 import { compareSlideDecks } from "../src/slides/compare";
+import { buildStaticSlideHtml } from "../src/slides/export-html";
 import { suggestNextPrompts } from "../src/worker/suggestions";
-import { createWorkerHarness } from "./helpers/worker";
+import { createWorkerHarness, exportViewerAssets, TEST_EXPORT_VIEWER } from "./helpers/worker";
 
 describe("Phase B TDD: oRPC + Hono integration, Workers AI suggestions, and prompt comparison", () => {
   it("analyzes and compares two slide JSX candidates using ingenui core parser", () => {
@@ -216,6 +217,7 @@ describe("finalize and export", () => {
   ) {
     const h = await createWorkerHarness({
       ...options,
+      env: { ASSETS: exportViewerAssets().assets, ...options.env },
       github: {
         async getWorkflowRun(runId) {
           return { runId, attempt: 1, status: "completed", conclusion: "success", htmlUrl: "" };
@@ -274,6 +276,10 @@ describe("finalize and export", () => {
       ["slides-rev-1.jsx", "generic"],
     ]);
     expect(h.calls.savedArtifacts[1]?.body).toBe(JSX);
+    // The saved page is the current JSX rendered by the bundled suraido.js viewer.
+    const exported = await buildStaticSlideHtml(JSX, TEST_EXPORT_VIEWER);
+    expect(h.calls.savedArtifacts[0]?.body).toBe(exported.html);
+    expect(res.artifact).toEqual(exported);
   });
 
   it("falls back to the run's Actions artifact when Issue Artifacts are unavailable", async () => {
@@ -404,8 +410,10 @@ describe("finalize and export", () => {
     const html = await h.fetch(
       new Request("https://agent.example/api/conversations/12/export/html", { headers }),
     );
-    expect(await html.text()).toContain("Saved");
-    expect(html.headers.get("Content-Security-Policy")).toContain("default-src 'none'");
+    const exported = await buildStaticSlideHtml(JSX, TEST_EXPORT_VIEWER);
+    expect(await html.text()).toBe(exported.html);
+    expect(html.headers.get("Content-Security-Policy")).toBe(exported.contentSecurityPolicy);
+    expect(html.headers.get("X-Content-Type-Options")).toBe("nosniff");
     expect(html.headers.get("Content-Disposition")).toBe(
       'attachment; filename="slides-issue-12-rev-1.html"',
     );
@@ -418,5 +426,47 @@ describe("finalize and export", () => {
       new Request("https://agent.example/api/conversations/12/export/jsx"),
     );
     expect(anonymous.status).toBe(401);
+  });
+
+  it("takes the viewer from the deployed assets, and saves nothing when it is not there", async () => {
+    const served = exportViewerAssets();
+    const { h } = await withFinishedRun({ env: { ASSETS: served.assets } });
+    await h.client.conversations.finalize({ issueNumber: 12 });
+    expect(served.requested).toEqual(["https://agent.example.workers.dev/export-viewer.json"]);
+
+    const cases = [
+      // The SPA fallback answers a missing file with index.html and a 200.
+      {
+        assets: { fetch: async () => new Response("<!doctype html><div id=root></div>") },
+        message: "The HTML export viewer is missing from the build (200)",
+      },
+      {
+        assets: exportViewerAssets({ js: "only" }).assets,
+        message: "The HTML export viewer is missing from the build (200)",
+      },
+      {
+        assets: { fetch: async () => new Response("gone", { status: 404 }) },
+        message: "The HTML export viewer is missing from the build (404)",
+      },
+      { assets: undefined, message: "No static assets bound; the HTML export needs its viewer" },
+    ];
+    for (const { assets, message } of cases) {
+      const { h: broken } = await withFinishedRun({
+        env: { ASSETS: assets as unknown as Fetcher },
+      });
+      await expect(broken.client.conversations.finalize({ issueNumber: 12 })).rejects.toMatchObject(
+        { status: 500 },
+      );
+      expect(broken.calls.savedArtifacts).toHaveLength(0);
+      const download = await broken.fetch(
+        new Request("https://agent.example/api/conversations/12/export/html", {
+          headers: { "Cf-Access-Jwt-Assertion": broken.accessJwt },
+        }),
+      );
+      expect([download.status, await download.json()]).toEqual([
+        502,
+        { error: "internal_error", message },
+      ]);
+    }
   });
 });

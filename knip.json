@@ -18,11 +18,12 @@
         "vitest.mutator.config.ts",
         "src/worker/index.ts",
         "src/slides/preview-entry.ts",
+        "src/slides/export-viewer.ts",
         "runner/relay-cli.ts",
         "runner/claude-bridge-cli.ts",
         "runner/mock-claude.ts"
       ],
-      "project": ["src/**/*.{ts,tsx}", "runner/**/*.ts", "tests/**/*.{ts,tsx}"],
+      "project": ["src/**/*.{ts,tsx}", "runner/**/*.ts", "tools/**/*.ts", "tests/**/*.{ts,tsx}"],
       "ignoreDependencies": ["@cloudflare/workers-types"]
     }
   }

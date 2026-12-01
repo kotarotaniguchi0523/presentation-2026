@@ -4,6 +4,8 @@ export default defineConfig({
   include: [
     "runner/redact.ts",
     "src/slides/fence-splitter.ts",
+    "src/slides/export-html.ts",
+    "src/worker/export-viewer.ts",
     "src/worker/auth.ts",
     // Run lifecycle and the Worker surface (session-do.ts / worker/index.ts import
     // cloudflare:workers and cannot load under Vitest; they only delegate).

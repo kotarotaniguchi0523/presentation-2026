@@ -2,7 +2,6 @@ import { RPCHandler } from "@orpc/server/fetch";
 import { Hono, type Context } from "hono";
 import * as v from "valibot";
 import { PositiveNumericStringSchema } from "../protocol";
-import { buildStaticSlideHtml } from "../slides/export-html";
 import {
   AuthError,
   JwksCache,
@@ -12,6 +11,7 @@ import {
   verifyGitHubOidcJwt,
   type AccessIdentity,
 } from "./auth";
+import { buildHtmlExport } from "./export-viewer";
 import { createGitHubClient, type GitHubClient } from "./github";
 import { appRouter, getConversationStub, type WorkerEnv } from "./orpc";
 
@@ -120,13 +120,12 @@ export function createWorkerApp(deps: WorkerDependencies = {}) {
       });
     }
 
-    const built = await buildStaticSlideHtml(jsx);
+    const built = await buildHtmlExport(c.env, c.req.url, jsx);
     return new Response(built.html, {
       headers: {
         "Content-Type": "text/html; charset=utf-8",
         "Content-Disposition": `attachment; filename="slides-issue-${issueNumber}-rev-${state.revision}.html"`,
-        "Content-Security-Policy":
-          "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src https:;",
+        "Content-Security-Policy": built.contentSecurityPolicy,
         "X-Content-Type-Options": "nosniff",
       },
     });

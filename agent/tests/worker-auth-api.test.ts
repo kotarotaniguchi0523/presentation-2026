@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 import { JwksCache, verifyCloudflareAccessJwt, verifyGitHubOidcJwt } from "../src/worker/auth";
 import { buildAwContextPayload, createGitHubClient } from "../src/worker/github";
-import { TEST_NOW, createRsaSigner, createWorkerHarness } from "./helpers/worker";
+import {
+  TEST_NOW,
+  createRsaSigner,
+  createWorkerHarness,
+  exportViewerAssets,
+} from "./helpers/worker";
 
 describe("Worker JWT verification", () => {
   it("verifies RS256 Cloudflare Access & GitHub OIDC JWTs and rejects forged/expired/wrong-repo/wrong-workflow tokens", async () => {
@@ -859,7 +864,7 @@ describe("Worker HTTP edges", () => {
   });
 
   it("explains rejected exports and labels downloads by content type", async () => {
-    const h = await createWorkerHarness();
+    const h = await createWorkerHarness({ env: { ASSETS: exportViewerAssets().assets } });
     const headers = { "Cf-Access-Jwt-Assertion": h.accessJwt };
     expect(
       await json(

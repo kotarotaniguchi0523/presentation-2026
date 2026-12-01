@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vite-plus/test";
-import { buildStaticSlideHtml } from "../src/slides/export-html";
 import { createUiJsxSplitter } from "../src/slides/fence-splitter";
 import { mountStreamingDeck } from "../src/slides/live-deck";
 import { formatSlideDeckPrompt, sanitizeHttpsUrl } from "../src/slides/schema";
@@ -175,17 +174,7 @@ describe("Phase 2: ingenui × suraido.js single-Deck streaming", () => {
     expect(textOut).toContain("完了しました。");
   });
 
-  it("builds escaped static HTML with CSP and deterministic SHA-256 checksum", async () => {
-    const jsx = `<Deck title='Test <script>alert(1)</script>'><Slide><Heading>Hello & "World"</Heading><Paragraph>Safe body</Paragraph><script>evil()</script></Slide></Deck>`;
-    const built = await buildStaticSlideHtml(jsx);
-
-    expect(built.slideCount).toBe(1);
-    expect(built.checksumSha256).toMatch(/^[a-f0-9]{64}$/);
-    expect(built.html).toContain("Content-Security-Policy");
-    expect(built.html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
-    expect(built.html).not.toContain("<script>evil()</script>");
-    expect(built.html).toContain("Hello &amp; &quot;World&quot;");
-
+  it("only lets https image and link URLs through, and tells the model the schema", () => {
     expect(sanitizeHttpsUrl("javascript:alert(1)")).toBeNull();
     expect(sanitizeHttpsUrl("data:text/html,<script>1</script>")).toBeNull();
     expect(sanitizeHttpsUrl("http://example.com")).toBeNull();

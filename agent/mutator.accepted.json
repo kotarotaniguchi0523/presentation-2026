@@ -11,6 +11,10 @@
     "reason": "equivalent: clearTimeout(null) is a no-op, so clearing without the null check behaves the same",
     "where": "src/ui/useConversationSocket.ts:240:13 reconnectTimer !== null -> true"
   },
+  "1itjc1h9awt": {
+    "reason": "Equivalent: a body that is not JSON becomes null or undefined, and the viewer schema rejects both alike, so the same error is thrown.",
+    "where": "src/worker/export-viewer.ts:21:79 null -> undefined"
+  },
   "1jwq4v1ahn7": {
     "reason": "equivalent: every other message type returned earlier and unknown types fail the schema, so only error messages reach this check",
     "where": "src/ui/useConversationSocket.ts:182:9 msg.type === \"error\" -> true"

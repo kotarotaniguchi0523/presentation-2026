@@ -6,7 +6,31 @@ import { JwksCache } from "../../src/worker/auth";
 import { createWorkerApp } from "../../src/worker/app";
 import type { GitHubClient } from "../../src/worker/github";
 import type { AppRouter, WorkerEnv } from "../../src/worker/orpc";
+import type { ExportViewer } from "../../src/slides/export-html";
 import { createFakeDoNamespace } from "./fake-do";
+
+/** A stand-in for the viewer bundle the client build emits. */
+export const TEST_EXPORT_VIEWER: ExportViewer = { js: "/* viewer */", css: ".deck {}" };
+
+/**
+ * Static assets as the client build serves them: the viewer bundle at /export-viewer.json and,
+ * like `notFoundHandling: "single-page-application"`, index.html for any other path. Every
+ * requested URL is recorded in `requested`.
+ */
+export function exportViewerAssets(viewer: unknown = TEST_EXPORT_VIEWER) {
+  const requested: string[] = [];
+  const assets = {
+    async fetch(request: Request) {
+      requested.push(request.url);
+      return new URL(request.url).pathname === "/export-viewer.json"
+        ? Response.json(viewer)
+        : new Response("<!doctype html><div id=root></div>", {
+            headers: { "Content-Type": "text/html" },
+          });
+    },
+  } as unknown as Fetcher;
+  return { assets, requested };
+}
 
 function b64u(input: Uint8Array | string): string {
   const bytes = typeof input === "string" ? new TextEncoder().encode(input) : input;

@@ -13,8 +13,8 @@ import {
 } from "../protocol";
 import type { ConversationSessionDO } from "../session/session-do";
 import { compareSlideDecks } from "../slides/compare";
-import { buildStaticSlideHtml } from "../slides/export-html";
 import type { AccessIdentity } from "./auth";
+import { buildHtmlExport } from "./export-viewer";
 import type { GitHubClient } from "./github";
 import { suggestNextPrompts } from "./suggestions";
 
@@ -367,7 +367,7 @@ export const appRouter = {
         throw new ORPCError("BAD_REQUEST", { message: "No JSX to finalize" });
       }
 
-      const built = await buildStaticSlideHtml(jsx);
+      const built = await buildHtmlExport(context.env, context.requestUrl, jsx);
       const gh = context.getGitHub(context.env);
 
       const htmlSave = await gh.saveIssueArtifact({

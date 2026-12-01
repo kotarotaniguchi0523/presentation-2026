@@ -1,6 +1,4 @@
-import "suraido.js/deck.css";
-import "suraido.js/themes/olivia.css";
-import "./preview.css";
+import "./deck-styles";
 import * as v from "valibot";
 import {
   PREVIEW_CHANNEL,
