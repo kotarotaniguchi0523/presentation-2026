@@ -46,7 +46,10 @@ export interface WorkerEnv {
   FAST_PATH_MODEL?: string;
   /** Gemini model for quick edits when GEMINI_API_KEY is set (default: DEFAULT_GEMINI_MODEL). */
   FAST_PATH_GEMINI_MODEL?: string;
-  /** The owner's own Gemini API key (a Worker secret); unset leaves Gemini off. */
+  /**
+   * The owner's own Gemini API key, a Worker secret set outside cloudflare.config.ts (declaring it
+   * there would make every deploy require it); unset leaves Gemini off.
+   */
   GEMINI_API_KEY?: string;
 }
 
@@ -284,6 +287,7 @@ export const QUICK_EDIT_ERROR_STATUS: Record<
 > = {
   no_deck: "BAD_REQUEST",
   slide_out_of_range: "BAD_REQUEST",
+  no_slide_in_view: "BAD_REQUEST",
   invalid_output: "UNPROCESSABLE_CONTENT",
   locate_failed: "UNPROCESSABLE_CONTENT",
   verify_failed: "UNPROCESSABLE_CONTENT",

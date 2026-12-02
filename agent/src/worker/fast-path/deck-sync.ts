@@ -19,5 +19,7 @@ export function withEditedDeck(
 ): string {
   const full = `${NOTE} This is the current deck; revise it, not the one you last wrote:\n\n\`\`\`jsx\n${jsx}\n\`\`\`\n\n${prompt}`;
   if (full.length <= maxChars) return full;
-  return `${NOTE} It is too large to include here (${jsx.length} characters), so the deck you last wrote is out of date: before revising it, tell the user so and write the complete deck afresh from their instructions.\n\n${prompt}`;
+  const noted = `${NOTE} It is too large to include here (${jsx.length} characters), so the deck you last wrote is out of date: before revising it, tell the user so and write the complete deck afresh from their instructions.\n\n${prompt}`;
+  // The instruction itself may already fill the input; it must still reach the run.
+  return noted.length <= maxChars ? noted : prompt;
 }

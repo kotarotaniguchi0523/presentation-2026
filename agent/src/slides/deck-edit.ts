@@ -30,8 +30,6 @@ export const MAX_SLIDES_PER_TARGET = 4;
 export type DeckEditFailure =
   /** The model's reply is not clean JSX of the expected shape. */
   | "invalid_output"
-  /** The deck's slides could not be found in its source, so slide scope cannot apply. */
-  | "locate_failed"
   /** The spliced deck did not parse back to what was intended. */
   | "verify_failed";
 

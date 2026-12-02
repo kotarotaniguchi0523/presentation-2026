@@ -23,6 +23,13 @@ export type QuickEditFailure =
   | "no_deck"
   /** The viewed slide is not in the deck (the page was showing an older revision). */
   | "slide_out_of_range"
+  /** Slide scope without the slide in view. */
+  | "no_slide_in_view"
+  /**
+   * The deck's slides could not be found in its source for certain (a `<Slide>` tag written
+   * inside a string, say), so slide scope cannot apply; whole-deck scope still can.
+   */
+  | "locate_failed"
   /** The model call failed. */
   | "provider_failed"
   /** The model did not finish in time. */
@@ -43,7 +50,10 @@ export type QuickEditOutcome =
 export interface QuickEditInput {
   jsx: string;
   instruction: string;
-  /** "deck" rewrites the whole deck; otherwise the viewed slide, or the slides with layout problems. */
+  /**
+   * "deck" rewrites the whole deck; otherwise (the default) the viewed slide, or the slides with
+   * layout problems, which needs `viewContext`.
+   */
   scope?: QuickEditScope;
   viewContext?: ViewContext;
 }
@@ -98,11 +108,18 @@ export async function runQuickEdit(
   }
   const layoutIssues = input.viewContext?.layoutIssues ?? [];
 
-  // Slide scope needs to know which slides, and where they are written; otherwise the whole deck.
+  // Slide scope (the default) needs to know which slides, and where they are written. The whole
+  // deck is rewritten only when asked for: it costs far more and replaces every slide.
   let targets: number[] = [];
   let located: LocatedDeck | null = null;
-  let note = "";
-  if (input.scope !== "deck" && input.viewContext) {
+  if (input.scope !== "deck") {
+    if (!input.viewContext) {
+      return {
+        ok: false,
+        error: "no_slide_in_view",
+        detail: "a slide-scope edit needs the slide in view (viewContext)",
+      };
+    }
     targets = quickEditTargets(input.viewContext);
     if (targets.some((t) => t >= base.slides.length)) {
       return {
@@ -112,7 +129,14 @@ export async function runQuickEdit(
       };
     }
     located = locateDeck(input.jsx, base);
-    if (!located) note = "（スライドの位置を特定できなかったため、デッキ全体を修正）";
+    if (!located) {
+      return {
+        ok: false,
+        error: "locate_failed",
+        detail:
+          "the deck's slides could not be told apart in its source; edit the whole deck instead",
+      };
+    }
   }
 
   const prompt = located
@@ -146,7 +170,7 @@ export async function runQuickEdit(
     jsx: edit.jsx,
     changed: edit.changed,
     scope: located ? "slide" : "deck",
-    targets: located ? targets : [],
-    summary: `⚡ クイック修正: ${what}${count}${note} — ${providerLabel(provider)}・${seconds} 秒`,
+    targets,
+    summary: `⚡ クイック修正: ${what}${count} — ${providerLabel(provider)}・${seconds} 秒`,
   };
 }

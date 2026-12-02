@@ -419,16 +419,13 @@ describe("runQuickEdit", () => {
     expect(res.ok ? res.summary : "").toContain("スライド 1・3 を修正しました —");
   });
 
-  it("rewrites the whole deck when asked, or when no slide is in view", async () => {
+  it("rewrites the whole deck only when asked", async () => {
     const next = `<Deck title="発表">${SLIDES[0]}</Deck>`;
-    for (const input of [
-      { scope: "deck" as const, viewContext: { slideIndex: 1, slideCount: 3 } },
-      { scope: "slide" as const },
-    ]) {
+    for (const viewContext of [{ slideIndex: 1, slideCount: 3 }, undefined]) {
       const { provider, requests } = fakeProvider(next);
       const res = await runQuickEdit(
         provider,
-        { jsx: DECK, instruction: "1 枚に", ...input },
+        { jsx: DECK, instruction: "1 枚に", scope: "deck", viewContext },
         { now: clock() },
       );
       expect(res).toEqual({
@@ -445,24 +442,31 @@ describe("runQuickEdit", () => {
     }
   });
 
-  it("falls back to the whole deck when its slides cannot be located", async () => {
-    const jsx = '<Deck><Slide layout="center" /><Slide><Heading>B</Heading></Slide></Deck>';
-    const { provider, requests } = fakeProvider(
-      "<Deck><Slide><Heading>B2</Heading></Slide></Deck>",
-    );
-    const res = await runQuickEdit(
-      provider,
-      { jsx, instruction: "x", viewContext: { slideIndex: 1, slideCount: 2 } },
-      { now: clock() },
-    );
-    expect(res).toMatchObject({
-      ok: true,
-      scope: "deck",
-      targets: [],
-      summary:
-        "⚡ クイック修正: デッキ全体を修正しました（2 枚 → 1 枚）（スライドの位置を特定できなかったため、デッキ全体を修正） — Workers AI @cf/test/m・1.5 秒",
+  it("never widens a slide edit to the whole deck on its own", async () => {
+    const { provider, requests } = fakeProvider("<Deck><Slide>x</Slide></Deck>");
+    for (const scope of ["slide" as const, undefined]) {
+      expect(await runQuickEdit(provider, { jsx: DECK, instruction: "x", scope })).toEqual({
+        ok: false,
+        error: "no_slide_in_view",
+        detail: "a slide-scope edit needs the slide in view (viewContext)",
+      });
+    }
+    // A <Slide> tag inside a string: the slides cannot be told apart in the source
+    const jsx =
+      '<Deck><Slide><Code>{"</Slide>"}</Code></Slide><Slide><Heading>B</Heading></Slide></Deck>';
+    expect(
+      await runQuickEdit(provider, {
+        jsx,
+        instruction: "x",
+        viewContext: { slideIndex: 1, slideCount: 2 },
+      }),
+    ).toEqual({
+      ok: false,
+      error: "locate_failed",
+      detail:
+        "the deck's slides could not be told apart in its source; edit the whole deck instead",
     });
-    expect(requests[0]!.user.startsWith("## Deck\n")).toBe(true);
+    expect(requests).toEqual([]);
   });
 
   it("refuses without calling the model when there is nothing to edit", async () => {
@@ -526,7 +530,9 @@ describe("runQuickEdit", () => {
         throw new Error("upstream 500");
       })(),
     );
-    expect(await runQuickEdit(failing.provider, { jsx: DECK, instruction: "x" })).toEqual({
+    expect(
+      await runQuickEdit(failing.provider, { jsx: DECK, instruction: "x", scope: "deck" }),
+    ).toEqual({
       ok: false,
       error: "provider_failed",
       detail: "upstream 500",
@@ -537,7 +543,9 @@ describe("runQuickEdit", () => {
         throw "quota";
       })(),
     );
-    expect(await runQuickEdit(odd.provider, { jsx: DECK, instruction: "x" })).toEqual({
+    expect(
+      await runQuickEdit(odd.provider, { jsx: DECK, instruction: "x", scope: "deck" }),
+    ).toEqual({
       ok: false,
       error: "provider_failed",
       detail: "quota",
@@ -554,7 +562,11 @@ describe("runQuickEdit", () => {
       }),
     }));
     expect(
-      await runQuickEdit(slow.provider, { jsx: DECK, instruction: "x" }, { timeoutMs: 20 }),
+      await runQuickEdit(
+        slow.provider,
+        { jsx: DECK, instruction: "x", scope: "deck" },
+        { timeoutMs: 20 },
+      ),
     ).toMatchObject({ ok: false, error: "provider_timeout" });
     expect(aborted).toBe(true);
   });
@@ -568,14 +580,27 @@ describe("withEditedDeck", () => {
   });
 
   it("says the deck changed when it is too large to include", () => {
-    const fits = withEditedDeck("p", "<Deck />");
-    expect(withEditedDeck("p", "<Deck />", fits.length)).toBe(fits);
-    expect(withEditedDeck("p", "<Deck />", fits.length - 1)).toBe(
-      "[Deck edited outside this session] Quick edits changed the slide deck after your last checkpoint. It is too large to include here (8 characters), so the deck you last wrote is out of date: before revising it, tell the user so and write the complete deck afresh from their instructions.\n\np",
+    const deck = `<Deck>${"x".repeat(500)}</Deck>`;
+    const fits = withEditedDeck("p", deck);
+    expect(withEditedDeck("p", deck, fits.length)).toBe(fits);
+    expect(withEditedDeck("p", deck, fits.length - 1)).toBe(
+      "[Deck edited outside this session] Quick edits changed the slide deck after your last checkpoint. It is too large to include here (513 characters), so the deck you last wrote is out of date: before revising it, tell the user so and write the complete deck afresh from their instructions.\n\np",
     );
     expect(RUN_INSTRUCTION_MAX_CHARS).toBe(32 * 1024);
     const big = "x".repeat(RUN_INSTRUCTION_MAX_CHARS);
     expect(withEditedDeck("p", big)).toContain(`(${big.length} characters)`);
     expect(withEditedDeck("p", "x".repeat(32_000))).toContain("```jsx\n");
+  });
+
+  it("always fits the instruction into the run's first input", () => {
+    const deck = `<Deck>${"x".repeat(1000)}</Deck>`;
+    const noted = withEditedDeck("p", deck, 600);
+    expect(noted.startsWith("[Deck edited outside this session]")).toBe(true);
+    expect(noted).not.toContain("xxx");
+    expect(withEditedDeck("p", deck, noted.length)).toBe(noted);
+    // An instruction that leaves no room even for the note goes alone
+    expect(withEditedDeck("p", deck, noted.length - 1)).toBe("p");
+    const longest = "y".repeat(RUN_INSTRUCTION_MAX_CHARS);
+    expect(withEditedDeck(longest, "<Deck />")).toBe(longest);
   });
 });

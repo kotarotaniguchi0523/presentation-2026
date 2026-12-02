@@ -55,7 +55,7 @@ GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts / Dura
 1. `conversations.quickEdit({ issueNumber, prompt, messageId, viewContext?, scope?, provider? })`（oRPC）が、Run の起動と同じ `reserveDispatch` で会話を確保します。状態は `editing` になり、Actions Run とも別のクイック修正とも重なりません（Run 実行中・保存処理中は `run_already_active`）。
 2. Worker がデッキの JSX を読み、モデルに渡すスライドを決めます。
    - **スライド単位（既定）**: 表示中のスライド（`viewContext.slideIndex`）だけ、レイアウト修正ではブラウザが計測した警告のあるスライド（最大 4 枚）だけを書き直させ、Worker 上で元のデッキへ差し戻します。デッキ全体の見出し一覧は文脈として渡します。1 枚を最大 4 枚に分割できます。
-   - **デッキ全体**: 画面の「デッキ全体」を選んだとき（`scope: "deck"`）、`viewContext` が無いとき、スライドの位置を一意に特定できなかったときだけ、デッキ全体を書き直させます（Neurons を多く使います）。
+   - **デッキ全体**: 画面で「デッキ全体」を選んだとき（`scope: "deck"`）だけ、デッキ全体を書き直させます（Neurons を多く使い、全スライドが置き換わります）。スライド単位で `viewContext` が無いとき（`no_slide_in_view`）や、文字列中の `<Slide>` などでスライドの位置を一意に特定できないとき（`locate_failed`）は、勝手にデッキ全体へ広げずエラーを返します。
 3. 返答は**まとめて検証してから一度に反映**します（逐次表示はしません）。ingenui パーサー + スライドスキーマで、返答のスライドにエラーが無いこと、差し戻したデッキを再パースして「触っていないスライドは元のまま・新しいスライドは返答どおり・エラーが増えていない」ことを確かめます。どれかを満たさなければ（不正な JSX・途中で切れた返答・枚数違い・45 秒のタイムアウト）エラーを返し、デッキも会話も元のままです。
 4. DO の `commitQuickEdit` が、ユーザーの指示（チャット）・`jsx.reset` + `jsx.delta`（32K 文字ごと）・短い要約（アシスタントの `text.delta`）・元の状態へ戻す `run.status` を 1 回で書き、リビジョンを上げます。これらのイベントは `attempt: 0`（`QUICK_EDIT_ATTEMPT`、GitHub の attempt は 1 から）と新リビジョンを `runId` に持ち、`activeRun` は付けません。そのため reconcile のポーリングも GitHub へのキャンセルも起きません。処理中に「Run停止」でキャンセルされた・確保が期限切れになった修正は `dispatch_withdrawn` で拒否されます。
 
@@ -67,24 +67,26 @@ GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts / Dura
 
 ### 設定
 
-| 名前                     | 種類       | 既定                            | 内容                                                                                      |
-| ------------------------ | ---------- | ------------------------------- | ----------------------------------------------------------------------------------------- |
-| `AI`                     | AI binding | （設定済み）                    | Workers AI。未接続なら Workers AI のクイック修正は `workers_ai_unavailable`               |
-| `FAST_PATH_MODEL`        | Variable   | `@cf/google/gemma-4-26b-a4b-it` | クイック修正に使う Workers AI モデル                                                      |
-| `GEMINI_API_KEY`         | **Secret** | 未設定（Gemini 無効）           | オーナー自身の Gemini API キー。設定すると画面にモデル切替（Workers AI / Gemini）が出ます |
-| `FAST_PATH_GEMINI_MODEL` | Variable   | `gemini-4-neon`                 | Gemini のモデル。Gemini 3 以降（thinking level 対応）を指定してください                   |
+| 名前                     | 種類                                           | 既定                            | 内容                                                                                      |
+| ------------------------ | ---------------------------------------------- | ------------------------------- | ----------------------------------------------------------------------------------------- |
+| `AI`                     | AI binding                                     | （設定済み）                    | Workers AI。未接続なら Workers AI のクイック修正は `workers_ai_unavailable`               |
+| `FAST_PATH_MODEL`        | Variable                                       | `@cf/google/gemma-4-26b-a4b-it` | クイック修正に使う Workers AI モデル                                                      |
+| `GEMINI_API_KEY`         | **Secret**（任意、設定ファイルには宣言しない） | 未設定（Gemini 無効）           | オーナー自身の Gemini API キー。設定すると画面にモデル切替（Workers AI / Gemini）が出ます |
+| `FAST_PATH_GEMINI_MODEL` | Variable                                       | `gemini-4-neon`                 | Gemini のモデル。Gemini 3 以降（thinking level 対応）を指定してください                   |
 
 ```bash
 vp exec cf workers secrets update GEMINI_API_KEY --mode production   # または Dashboard の Settings > Variables and Secrets
 ```
 
-Gemini は公式 SDK `@google/genai` の **fetch のみを使う web ビルド**（`@google/genai/web`）を初回利用時に動的 import して呼びます（Node 専用の `google-auth-library` / `ws` / `protobufjs` は読み込みません。Worker バンドルでは別チャンク約 1 MB）。AI Gateway の BYOK は使わず、キーは Worker Secret だけに置きます。`gemini-4-neon` は有料枠専用（入力 $3 / 出力 $15 per 1M tokens）で既定の thinking が high のため、クイック修正では `thinkingLevel: "LOW"` を指定します。
+`GEMINI_API_KEY` を `cloudflare.config.ts` に `bindings.secret()` で宣言しないのは、そうすると `secrets.required` になり、キーを設定していない Worker の `cf deploy` が失敗するためです（Gemini を使わないオーナーのデプロイを壊さないため）。Worker の型（`WorkerEnv`）では任意の値として扱います。宣言していないので、ローカル開発の `.dev.vars` からは読み込まれません。
+
+Gemini は公式 SDK `@google/genai` の **fetch のみを使う web ビルド**（`@google/genai/web`）を初回利用時に動的 import して呼びます（Node 専用の `google-auth-library` / `ws` / `protobufjs` は読み込みません。Worker バンドルでは別チャンク約 1 MB）。AI Gateway の BYOK は使わず、キーは Worker Secret だけに置きます。`gemini-4-neon` は有料枠専用（入力 $3 / 出力 $15 per 1M tokens）で既定の thinking が high のため、クイック修正では `thinkingLevel: "LOW"` を指定します。SDK の動作確認は Node 上で fetch をスタブしたテスト（ストリーミング・API キーのヘッダー・リクエスト本文）までで、workerd 上での実行と、その読み込みが Free プランの CPU 時間に与える影響は未検証です。
 
 ### モデル選定（Workers Free プラン）
 
-既定の `@cf/google/gemma-4-26b-a4b-it` は、2026-07-28 の変更（Kimi K2.6 / K2.7 Code / GLM-5.2 などを Workers Paid 限定に）の後も Free プランで使えるモデルのうち、多言語（日本語）性能・256K コンテキスト・MoE（4B active）による速さ・単価（入力 9,091 / 出力 27,273 Neurons per 1M tokens）の釣り合いが最もよいものとして選びました。thinking はプロンプトで有効にしない限りオフです。
+既定の `@cf/google/gemma-4-26b-a4b-it` は、2026-07-28 の変更（Kimi K2.6 / K2.7 Code / GLM-5.2 などを Workers Paid 限定に）の後も Free プランで使えるモデルのうち、多言語（日本語）性能・256K コンテキスト・MoE（4B active）による速さ・単価（入力 9,091 / 出力 27,273 Neurons per 1M tokens）の釣り合いが最もよいものとして選びました。カタログ上は reasoning 対応モデルです。Gemma 4 の thinking はプロンプトで有効にしない限りオフのはずですが、Workers AI 上での実挙動は未確認です（出力トークン数は比較スクリプトの表で確認できます）。
 
-- 目安: スライド単位の修正 1 回は入力 約 1.5〜2K トークン（システムプロンプト約 4.5K 文字 + 対象スライド）・出力 約 0.3〜0.8K トークンで **約 25〜40 Neurons**。無料枠 10,000 Neurons/日で **1 日 約 250〜400 回**。デッキ全体（10 枚程度）は 1 回 約 100〜150 Neurons で **約 70〜100 回/日**。次回入力候補（`suggestions.next`）も同じ 10,000 Neurons を使います。
+- 目安（thinking がオフで、出力がスライドの JSX だけの場合）: スライド単位の修正 1 回は入力 約 1.5〜2K トークン（システムプロンプト約 4.5K 文字 + 対象スライド）・出力 約 0.3〜0.8K トークンで **約 25〜40 Neurons**。無料枠 10,000 Neurons/日で **1 日 約 250〜400 回**。デッキ全体（10 枚程度）は 1 回 約 100〜150 Neurons で **約 70〜100 回/日**。次回入力候補（`suggestions.next`）も同じ 10,000 Neurons を使います。
 - Free の代替: `@cf/zai-org/glm-4.7-flash`（安価・多言語、reasoning 出力あり）、`@cf/qwen/qwen3-30b-a3b-fp8`（最安クラス）、`@cf/nvidia/nemotron-3-120b-a12b`・`@cf/openai/gpt-oss-120b`（大型・高価）。
 - Paid（または AI Gateway クレジット）が必要な上位候補: `@cf/zai-org/glm-5.3-flash`（13,636 / 45,455 Neurons）、`@cf/deepseek-ai/deepseek-v4.1-flash-1017`、`@cf/moonshotai/kimi-k2.6`、`@cf/zai-org/glm-5.2`。
 
@@ -106,7 +108,9 @@ FAST_PATH_EVAL_MODELS="@cf/google/gemma-4-26b-a4b-it,@cf/zai-org/glm-4.7-flash" 
 
 ### 制約・未検証事項
 
-- 実モデル（Workers AI / Gemini）への呼び出しは、このリポジトリのテストではすべてモックです。各モデルの実際の日本語品質・レイテンシ・ストリーム形式は上のスクリプトで確認してください。
+- 実モデル（Workers AI / Gemini）への呼び出しは、このリポジトリのテストではすべてモックです。各モデルの実際の日本語品質・レイテンシ・ストリーム形式、`max_tokens`（スライド単位 4,096 / デッキ全体 16,384）がそのまま受け付けられるかは、上のスクリプトで確認してください。
+- デッキ付きの指示が DO から Run の最初の入力として届くことは DO のテストで確認していますが、リレーとブリッジを通した実 Run では未確認です。
+- 「レイアウト修正を依頼」のクイック修正経路は、実ブラウザのテストがありません（ボタンの判定は `canQuickEdit` と同じです）。
 - Worker がクイック修正の途中で止まった場合（CPU 上限超過など）、会話は確保の期限（60 秒）まで `editing` のままで、期限後の最初の読み込み（ページ再読込・次の操作）で元の状態に戻ります。GitHub を問い合わせないよう、`editing` は reconcile のポーリング対象にしていません。
 - Workers Free の CPU 時間上限（10 ms / リクエスト）に対し、クイック修正の検証（パース数回）は 30 枚・7.5K 文字のデッキで手元計測 3〜6 ms です。非常に大きなデッキでは上限に近づく可能性があります。
 
@@ -169,7 +173,7 @@ Cloudflare Dashboard の **Workers & Pages** で **Cloudflare Workers and Pages 
 
 各 Worker の **Settings > Variables and Secrets** に環境ごとの値を設定してください（`cloudflare.config.ts` の `bindings.secret()` / `bindings.text()` に対応）:
 
-- Secret: `GITHUB_TOKEN`、任意で `GEMINI_API_KEY`（クイック修正の Gemini）
+- Secret: `GITHUB_TOKEN`、任意で `GEMINI_API_KEY`（クイック修正の Gemini。`cloudflare.config.ts` には宣言しません）
 - Variables: `GITHUB_CENTRAL_REPO_ID`, `GITHUB_CENTRAL_OWNER`, `GITHUB_CENTRAL_REPO`, `ALLOWED_TARGET_REPOS`, `OIDC_AUDIENCE`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`、任意で `FAST_PATH_MODEL` / `FAST_PATH_GEMINI_MODEL`
 
 ## 実機デプロイ前に確認が必要な事項

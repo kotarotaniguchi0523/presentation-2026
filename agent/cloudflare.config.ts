@@ -39,10 +39,10 @@ export default defineConfig(({ mode, isPreview }) => {
         CF_ACCESS_TEAM_DOMAIN: bindings.text(process.env.CF_ACCESS_TEAM_DOMAIN ?? ""),
         CF_ACCESS_AUD: bindings.text(process.env.CF_ACCESS_AUD ?? ""),
         // Quick edits (Worker-side fast path). Empty values fall back to the defaults in
-        // src/worker/fast-path/providers.ts; Gemini stays off until the GEMINI_API_KEY secret is set.
+        // src/worker/fast-path/providers.ts. The optional GEMINI_API_KEY secret is deliberately not
+        // declared: bindings.secret() makes a secret required, and a deploy without it would fail.
         FAST_PATH_MODEL: bindings.text(process.env.FAST_PATH_MODEL ?? ""),
         FAST_PATH_GEMINI_MODEL: bindings.text(process.env.FAST_PATH_GEMINI_MODEL ?? ""),
-        GEMINI_API_KEY: bindings.secret(),
         CONVERSATION_SESSION: bindings.durableObject({
           worker: workerName,
           exportName: "ConversationSessionDO",

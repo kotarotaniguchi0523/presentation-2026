@@ -294,8 +294,11 @@ describe("RPC error wording on the page", () => {
     expect(describeRpcError(rpcError({ error: "invalid_output" }), "x")).toBe(
       "モデルの出力が有効なスライドになりませんでした。スライドは変更していません。指示を変えるか継続実行をお試しください。",
     );
+    expect(describeRpcError(rpcError({ error: "no_slide_in_view" }), "x")).toBe(
+      "表示中のスライドが分からないため、スライド単位で修正できません。",
+    );
     expect(describeRpcError(rpcError({ error: "locate_failed" }), "x")).toBe(
-      "修正するスライドを特定できませんでした。スライドは変更していません。",
+      "デッキの中でスライドの位置を特定できませんでした（文字列の中に <Slide> があるなど）。「デッキ全体」を選んで再実行してください。スライドは変更していません。",
     );
     expect(describeRpcError(rpcError({ error: "verify_failed" }), "x")).toBe(
       "修正結果の検証に失敗したため、スライドは変更していません。もう一度お試しください。",

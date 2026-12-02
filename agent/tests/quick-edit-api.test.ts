@@ -244,7 +244,12 @@ describe("conversations.quickEdit", () => {
       AI: { run: async () => Promise.reject(new Error("capacity")) } as unknown as Ai,
     });
     await expect(
-      failing.client.conversations.quickEdit({ issueNumber: 12, prompt: "p", messageId: "q-1" }),
+      failing.client.conversations.quickEdit({
+        issueNumber: 12,
+        prompt: "p",
+        messageId: "q-1",
+        viewContext: VIEW_SLIDE_2,
+      }),
     ).rejects.toMatchObject({
       status: 502,
       data: { error: "provider_failed", detail: "capacity" },
@@ -262,6 +267,11 @@ describe("conversations.quickEdit", () => {
       }),
     ).rejects.toMatchObject({ status: 400, data: { error: "slide_out_of_range" } });
 
+    await expect(
+      h.client.conversations.quickEdit({ issueNumber: 12, prompt: "p", messageId: "q-3" }),
+    ).rejects.toMatchObject({ status: 400, data: { error: "no_slide_in_view" } });
+    expect(h.conversation(12).getState()!.status).toBe("idle");
+
     const empty = await createWorkerHarness({ env: { AI: ai } });
     await empty.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" });
     await empty.client.conversations.cancel({ issueNumber: 12 });
@@ -275,6 +285,7 @@ describe("conversations.quickEdit", () => {
     expect(QUICK_EDIT_ERROR_STATUS).toEqual({
       no_deck: "BAD_REQUEST",
       slide_out_of_range: "BAD_REQUEST",
+      no_slide_in_view: "BAD_REQUEST",
       invalid_output: "UNPROCESSABLE_CONTENT",
       locate_failed: "UNPROCESSABLE_CONTENT",
       verify_failed: "UNPROCESSABLE_CONTENT",
