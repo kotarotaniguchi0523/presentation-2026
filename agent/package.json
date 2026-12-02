@@ -19,9 +19,11 @@
     "test": "vp test run",
     "test:watch": "vp test",
     "mutate": "vp exec mutator",
-    "mutate:diff": "vp exec mutator --since origin/main"
+    "mutate:diff": "vp exec mutator --since origin/main",
+    "eval:fast-path": "vp test run --config tools/fast-path-eval.config.ts"
   },
   "dependencies": {
+    "@google/genai": "3.6.1",
     "@ingenui/incremental-jsx-parser": "0.0.3",
     "@moonshine-ai/moonshine-wasm": "0.1.6",
     "@orpc/client": "1.16.7",

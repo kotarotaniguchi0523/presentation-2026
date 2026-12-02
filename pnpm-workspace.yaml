@@ -5,6 +5,7 @@ packages:
 allowBuilds:
   esbuild: true
   workerd: true
+  protobufjs: false
 
 minimumReleaseAgeExclude:
   - "@cloudflare/build-output-utils@1.0.0-rc.5"

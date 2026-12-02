@@ -21,10 +21,12 @@ GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts / Dura
 │   ├── slides/                       # ingenui コア → suraido.js 単一 LiveDeck アダプター・HTML エクスポート（プレビューと同じ suraido.js ビューアを 1 ファイルに同梱）・プロンプト構造比較
 │   ├── session/                      # SQLite-backed Durable Object（WebSocket Hibernation・チャンク圧縮）
 │   ├── worker/                       # Hono + oRPC (RPCHandler / Valibot) / jose JWT (Access・GitHub OIDC) / Workers AI 次回入力候補 / GitHub REST API
+│   │   └── fast-path/                # ⚡ クイック修正: プロバイダー（Workers AI / Gemini）・プロンプト・検証付き適用・Deep path 同期
 │   └── ui/                           # Solid 2.0 + @ui-sdk/solid + TanStack Solid Router/Query + @orpc/tanstack-query + Moonshine WASM + 隔離 iframe プレビュー
 │       ├── agent-bridge.ts           # @ui-sdk/solid/agent createAgent + WebMCP registerTools（data-agent-confirm 承認ゲート）
 │       └── pages/                    # / (新規会話), /conversations/$issueNumber (チャット×プレビュー), /compare (プロンプト/JSX比較)
 ├── tools/export-viewer-plugin.ts     # エクスポート用ビューアを単独ビルドし /export-viewer.json として出力する Vite プラグイン
+├── tools/fast-path-eval.ts           # クイック修正モデルの比較スクリプト（実 API・手動実行専用、CI では動かない）
 ├── runner/                           # ホスト側 Trusted OIDC Relay・AWF 内 Claude Bridge・ローカル検証用シミュレータ
 ├── skills/slide-authoring/SKILL.md   # スライド制作スキル
 ├── tests/                            # 単体・SQLite統合・JWTセキュリティ・oRPC・実プロセスE2E・実Chrome UIテスト
@@ -40,7 +42,72 @@ GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts / Dura
 - **リアルタイム双方向ストリーミング**: Durable Objects の **WebSocket Hibernation API** を維持し、ブラウザ (`/ws/browser/:issueNumber`) と GitHub Actions Runner (`/ws/runner/:issueNumber`) の双方向フレームを低コストで中継します。
 - **Moonshine 日本語ストリーミング音声入力（ブラウザ WASM）**: `@moonshine-ai/moonshine-wasm`（`language: "ja"`, `max_tokens_per_second: "13.0"`）を動的ロードし、確定した発話を入力ドラフトへ追記します（自動送信は行いません）。`COOP: same-origin` / `COEP: require-corp` および `/preview.html` 側の `COEP/CORP` を設定済みです。
 - **Workers AI 次回入力候補**: `cloudflare.config.ts` の `bindings.ai()` 経由で会話文脈から次回入力候補チップを提案します（`env.AI` 未接続環境では静的フォールバックに安全に降格し、クリックしてもドラフト入力のみで自動実行しません）。
+- **⚡ クイック修正（Fast-path）**: 軽い修正は GitHub Actions を起動せず、Worker が直接モデル（既定は Workers AI、任意で Gemini）を呼んで数秒で返します。詳細は下の「[⚡ クイック修正](#-クイック修正fast-path)」を参照してください。
 - **プロンプト / スライド比較（`/compare`）**: 2 つのプロンプト案と JSX を左右の隔離 `SlidePreviewFrame` で同時描画し、`ingenui` パーサーでスライド枚数・見出し・JSX エラー差分を比較します。
+
+## ⚡ クイック修正（Fast-path）
+
+会話画面の「⚡ クイック修正」（継続実行の隣）は、見出しの言い換え・箇条書きの削減・はみ出しの解消のような軽い修正を、GitHub Actions Run を起動せずに Worker から直接モデルを呼んで反映します。待機中の「レイアウト修正を依頼」もこの経路を使います（Run の実行中は従来どおり Claude Code へ送ります）。
+
+### 流れ
+
+1. `conversations.quickEdit({ issueNumber, prompt, messageId, viewContext?, scope?, provider? })`（oRPC）が、Run の起動と同じ `reserveDispatch` で会話を確保します。状態は `editing` になり、Actions Run とも別のクイック修正とも重なりません（Run 実行中・保存処理中は `run_already_active`）。
+2. Worker がデッキの JSX を読み、モデルに渡すスライドを決めます。
+   - **スライド単位（既定）**: 表示中のスライド（`viewContext.slideIndex`）だけ、レイアウト修正ではブラウザが計測した警告のあるスライド（最大 4 枚）だけを書き直させ、Worker 上で元のデッキへ差し戻します。デッキ全体の見出し一覧は文脈として渡します。1 枚を最大 4 枚に分割できます。
+   - **デッキ全体**: 画面の「デッキ全体」を選んだとき（`scope: "deck"`）、`viewContext` が無いとき、スライドの位置を一意に特定できなかったときだけ、デッキ全体を書き直させます（Neurons を多く使います）。
+3. 返答は**まとめて検証してから一度に反映**します（逐次表示はしません）。ingenui パーサー + スライドスキーマで、返答のスライドにエラーが無いこと、差し戻したデッキを再パースして「触っていないスライドは元のまま・新しいスライドは返答どおり・エラーが増えていない」ことを確かめます。どれかを満たさなければ（不正な JSX・途中で切れた返答・枚数違い・45 秒のタイムアウト）エラーを返し、デッキも会話も元のままです。
+4. DO の `commitQuickEdit` が、ユーザーの指示（チャット）・`jsx.reset` + `jsx.delta`（32K 文字ごと）・短い要約（アシスタントの `text.delta`）・元の状態へ戻す `run.status` を 1 回で書き、リビジョンを上げます。これらのイベントは `attempt: 0`（`QUICK_EDIT_ATTEMPT`、GitHub の attempt は 1 から）と新リビジョンを `runId` に持ち、`activeRun` は付けません。そのため reconcile のポーリングも GitHub へのキャンセルも起きません。処理中に「Run停止」でキャンセルされた・確保が期限切れになった修正は `dispatch_withdrawn` で拒否されます。
+
+逐次表示ではなく一括反映にしたのは、プレビューの JSX ストリームが追記専用（`jsx.reset` で全消去してから追記）で、途中のスライドを書き換えるには結局デッキ全体を送り直す必要があり、しかも検証前の内容を出すと `jsx.reset` で元のデッキを消してしまい取り消せないからです。1 枚分の返答は数百トークンなので、待ち時間はモデルの応答時間とほぼ同じです。
+
+### Deep path との同期
+
+クイック修正後の状態には `deckEditedSinceCheckpoint: true` が付きます。次の「継続実行」では、Claude が再開するセッション（最後のチェックポイント）がその修正を知らないため、ワークフローに渡すプロンプトの先頭に「セッション外で編集された」旨の 1 行と現在のデッキ JSX を付けます（チャットに残るのはユーザーの指示だけです）。GitHub の `workflow_dispatch` 入力は合計 65,535 文字までなので、収まらない（6 万文字超）場合はデッキを省き、古いデッキを前提にしないよう伝える注記だけを付けます。フラグは、その後の Run がチェックポイントを保存して成功したときに外れます。
+
+### 設定
+
+| 名前                     | 種類       | 既定                            | 内容                                                                                      |
+| ------------------------ | ---------- | ------------------------------- | ----------------------------------------------------------------------------------------- |
+| `AI`                     | AI binding | （設定済み）                    | Workers AI。未接続なら Workers AI のクイック修正は `workers_ai_unavailable`               |
+| `FAST_PATH_MODEL`        | Variable   | `@cf/google/gemma-4-26b-a4b-it` | クイック修正に使う Workers AI モデル                                                      |
+| `GEMINI_API_KEY`         | **Secret** | 未設定（Gemini 無効）           | オーナー自身の Gemini API キー。設定すると画面にモデル切替（Workers AI / Gemini）が出ます |
+| `FAST_PATH_GEMINI_MODEL` | Variable   | `gemini-4-neon`                 | Gemini のモデル。Gemini 3 以降（thinking level 対応）を指定してください                   |
+
+```bash
+vp exec cf workers secrets update GEMINI_API_KEY --mode production   # または Dashboard の Settings > Variables and Secrets
+```
+
+Gemini は公式 SDK `@google/genai` の **fetch のみを使う web ビルド**（`@google/genai/web`）を初回利用時に動的 import して呼びます（Node 専用の `google-auth-library` / `ws` / `protobufjs` は読み込みません。Worker バンドルでは別チャンク約 1 MB）。AI Gateway の BYOK は使わず、キーは Worker Secret だけに置きます。`gemini-4-neon` は有料枠専用（入力 $3 / 出力 $15 per 1M tokens）で既定の thinking が high のため、クイック修正では `thinkingLevel: "LOW"` を指定します。
+
+### モデル選定（Workers Free プラン）
+
+既定の `@cf/google/gemma-4-26b-a4b-it` は、2026-07-28 の変更（Kimi K2.6 / K2.7 Code / GLM-5.2 などを Workers Paid 限定に）の後も Free プランで使えるモデルのうち、多言語（日本語）性能・256K コンテキスト・MoE（4B active）による速さ・単価（入力 9,091 / 出力 27,273 Neurons per 1M tokens）の釣り合いが最もよいものとして選びました。thinking はプロンプトで有効にしない限りオフです。
+
+- 目安: スライド単位の修正 1 回は入力 約 1.5〜2K トークン（システムプロンプト約 4.5K 文字 + 対象スライド）・出力 約 0.3〜0.8K トークンで **約 25〜40 Neurons**。無料枠 10,000 Neurons/日で **1 日 約 250〜400 回**。デッキ全体（10 枚程度）は 1 回 約 100〜150 Neurons で **約 70〜100 回/日**。次回入力候補（`suggestions.next`）も同じ 10,000 Neurons を使います。
+- Free の代替: `@cf/zai-org/glm-4.7-flash`（安価・多言語、reasoning 出力あり）、`@cf/qwen/qwen3-30b-a3b-fp8`（最安クラス）、`@cf/nvidia/nemotron-3-120b-a12b`・`@cf/openai/gpt-oss-120b`（大型・高価）。
+- Paid（または AI Gateway クレジット）が必要な上位候補: `@cf/zai-org/glm-5.3-flash`（13,636 / 45,455 Neurons）、`@cf/deepseek-ai/deepseek-v4.1-flash-1017`、`@cf/moonshotai/kimi-k2.6`、`@cf/zai-org/glm-5.2`。
+
+出典: [Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/)、[2026-07-28 changelog](https://developers.cloudflare.com/changelog/post/2026-07-28-models-require-workers-paid/)、[gemma-4-26b-a4b-it](https://developers.cloudflare.com/workers-ai/models/gemma-4-26b-a4b-it/)。
+
+### モデル比較スクリプト（手動実行・CI 対象外）
+
+`tools/fast-path-eval.ts` は、実際の Workers AI（と任意で Gemini）に日本語の修正指示 6 件（箇条書き削減・見出し短縮・はみ出し修正・分割・表追加・デッキ全体への追加）をフィクスチャのデッキで投げ、Worker と同じプロンプト・検証で、レイテンシ（全体と最初のトークンまで）・有効率・トークン数・推定 Neurons・1 日あたりの回数・全出力を比べます。実 API を呼び Neurons を消費するので CI では動きません（認証情報が無いとスキップ）。
+
+```bash
+# Workers AI の Read/Edit 権限を持つ API トークン
+CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... vp run eval:fast-path
+# 候補・繰り返し回数・Gemini を指定
+FAST_PATH_EVAL_MODELS="@cf/google/gemma-4-26b-a4b-it,@cf/zai-org/glm-4.7-flash" FAST_PATH_EVAL_RUNS=3 \
+  GEMINI_API_KEY=... CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... vp run eval:fast-path
+```
+
+結果は `agent/.fast-path-eval/report-<時刻>.md`（要約表 + 全出力）と `.json` に出力されます（git 管理外）。
+
+### 制約・未検証事項
+
+- 実モデル（Workers AI / Gemini）への呼び出しは、このリポジトリのテストではすべてモックです。各モデルの実際の日本語品質・レイテンシ・ストリーム形式は上のスクリプトで確認してください。
+- Worker がクイック修正の途中で止まった場合（CPU 上限超過など）、会話は確保の期限（60 秒）まで `editing` のままで、期限後の最初の読み込み（ページ再読込・次の操作）で元の状態に戻ります。GitHub を問い合わせないよう、`editing` は reconcile のポーリング対象にしていません。
+- Workers Free の CPU 時間上限（10 ms / リクエスト）に対し、クイック修正の検証（パース数回）は 30 枚・7.5K 文字のデッキで手元計測 3〜6 ms です。非常に大きなデッキでは上限に近づく可能性があります。
 
 ## 開発・検証コマンド（Vite+ `vp` & Cloudflare `cf` CLI）
 
@@ -54,6 +121,7 @@ vp run typecheck                      # tsrs 型チェックのみ（vp check --
 vp test run                           # Vitest（単体・SQLite DO・JWT認証・実プロセスE2E・実Chrome UI）
 vp run mutate                         # @mizchi/mutator ミューテーションテスト（コア・認証・秘匿マスク）
 vp run mutate:diff                    # origin/main との差分ミューテーションテスト
+vp run eval:fast-path                 # クイック修正モデル比較（実 API・要 CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN）
 vp run build                          # cf build --mode production（Worker + クライアント）+ vp pack（Runner CLI）
 vp run build:staging                  # cf build --mode staging + vp pack
 vp run dev                            # cf dev（Vite+ + Workers ランタイム統合開発サーバー）
@@ -100,8 +168,8 @@ Cloudflare Dashboard の **Workers & Pages** で **Cloudflare Workers and Pages 
 
 各 Worker の **Settings > Variables and Secrets** に環境ごとの値を設定してください（`cloudflare.config.ts` の `bindings.secret()` / `bindings.text()` に対応）:
 
-- Secret: `GITHUB_TOKEN`
-- Variables: `GITHUB_CENTRAL_REPO_ID`, `GITHUB_CENTRAL_OWNER`, `GITHUB_CENTRAL_REPO`, `ALLOWED_TARGET_REPOS`, `OIDC_AUDIENCE`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`
+- Secret: `GITHUB_TOKEN`、任意で `GEMINI_API_KEY`（クイック修正の Gemini）
+- Variables: `GITHUB_CENTRAL_REPO_ID`, `GITHUB_CENTRAL_OWNER`, `GITHUB_CENTRAL_REPO`, `ALLOWED_TARGET_REPOS`, `OIDC_AUDIENCE`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`、任意で `FAST_PATH_MODEL` / `FAST_PATH_GEMINI_MODEL`
 
 ## 実機デプロイ前に確認が必要な事項
 

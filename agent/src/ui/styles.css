@@ -878,3 +878,61 @@ input[type="text"] {
     grid-template-columns: 1fr;
   }
 }
+
+.badge-editing {
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel));
+  color: var(--accent-dark);
+}
+
+.quick-edit-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.segmented {
+  position: relative;
+  display: inline-flex;
+  isolation: isolate;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 2px;
+}
+
+.segmented-item {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.segmented-item[data-checked] {
+  color: var(--fg);
+}
+
+.segmented-indicator {
+  position: absolute;
+  z-index: -1;
+  top: var(--segmented-control-indicator-top);
+  left: var(--segmented-control-indicator-left);
+  width: var(--segmented-control-indicator-width);
+  height: var(--segmented-control-indicator-height);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 16%, var(--panel));
+  transition-property: top, left, width, height;
+  transition-duration: 200ms;
+}
+
+.segmented-indicator:not([data-visible]),
+.segmented-indicator[data-activation-direction="none"] {
+  transition: none;
+}
+
+.segmented-indicator:not([data-visible]) {
+  visibility: hidden;
+}

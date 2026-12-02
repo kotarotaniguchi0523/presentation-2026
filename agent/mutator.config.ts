@@ -16,6 +16,12 @@ export default defineConfig({
     "src/slides/measure-slide.ts",
     "src/ui/useConversationSocket.ts",
     "src/ui/rpc-errors.ts",
+    // Quick edits (Worker-side fast path)
+    "src/slides/deck-edit.ts",
+    "src/worker/fast-path/providers.ts",
+    "src/worker/fast-path/prompt.ts",
+    "src/worker/fast-path/quick-edit.ts",
+    "src/worker/fast-path/deck-sync.ts",
   ],
   vitestConfig: "vitest.mutator.config.ts",
   concurrency: 2,

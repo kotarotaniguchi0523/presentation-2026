@@ -46,6 +46,9 @@ export class ConversationSessionDO extends DurableObject {
   registerDispatchedRun(...args: Args<"registerDispatchedRun">) {
     return this.coordinator.registerDispatchedRun(...args);
   }
+  commitQuickEdit(...args: Args<"commitQuickEdit">) {
+    return this.coordinator.commitQuickEdit(...args);
+  }
   confirmPersistence(...args: Args<"confirmPersistence">) {
     return this.coordinator.confirmPersistence(...args);
   }

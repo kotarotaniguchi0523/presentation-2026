@@ -6,6 +6,7 @@ import {
   PositiveIntSchema,
   RepoFullNameSchema,
   TargetRepoEntrySchema,
+  ViewContextSchema,
   isRunStreaming,
   makeConversationId,
   type RunRef,
@@ -15,6 +16,15 @@ import type { ConversationSessionDO } from "../session/session-do";
 import { compareSlideDecks } from "../slides/compare";
 import type { AccessIdentity } from "./auth";
 import { buildHtmlExport } from "./export-viewer";
+import { withEditedDeck } from "./fast-path/deck-sync";
+import {
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_WORKERS_AI_MODEL,
+  createGeminiProvider,
+  createWorkersAiProvider,
+  type FastPathProvider,
+} from "./fast-path/providers";
+import { runQuickEdit, type QuickEditFailure } from "./fast-path/quick-edit";
 import type { GitHubClient } from "./github";
 import { suggestNextPrompts } from "./suggestions";
 
@@ -32,6 +42,12 @@ export interface WorkerEnv {
   OIDC_AUDIENCE: string;
   CF_ACCESS_TEAM_DOMAIN: string;
   CF_ACCESS_AUD: string;
+  /** Workers AI model for quick edits (default: DEFAULT_WORKERS_AI_MODEL). */
+  FAST_PATH_MODEL?: string;
+  /** Gemini model for quick edits when GEMINI_API_KEY is set (default: DEFAULT_GEMINI_MODEL). */
+  FAST_PATH_GEMINI_MODEL?: string;
+  /** The owner's own Gemini API key (a Worker secret); unset leaves Gemini off. */
+  GEMINI_API_KEY?: string;
 }
 
 export interface OrpcContext {
@@ -58,6 +74,15 @@ const ContinueConversationInputSchema = v.object({
   prompt: PromptSchema,
   messageId: NonEmptyIdSchema,
   targetRepos: v.optional(TargetReposArraySchema),
+});
+
+const QuickEditInputSchema = v.object({
+  issueNumber: PositiveIntSchema,
+  prompt: PromptSchema,
+  messageId: NonEmptyIdSchema,
+  viewContext: v.optional(ViewContextSchema),
+  scope: v.optional(v.picklist(["slide", "deck"])),
+  provider: v.optional(v.picklist(["workers-ai", "gemini"])),
 });
 
 const NextSuggestionsInputSchema = v.object({
@@ -180,7 +205,10 @@ async function dispatchRun(
   stub: ConversationStub,
   params: {
     issueNumber: number;
+    /** The user's instruction, as recorded in the chat. */
     prompt: string;
+    /** What the workflow is given, when it says more than the instruction (see continue). */
+    dispatchPrompt?: string;
     messageId: string;
     targetRepos: string[];
     continuationRunId?: number;
@@ -194,7 +222,7 @@ async function dispatchRun(
   try {
     runRef = await gh.dispatchWorkflow({
       issueNumber: params.issueNumber,
-      prompt: params.prompt,
+      prompt: params.dispatchPrompt ?? params.prompt,
       targetRepos: params.targetRepos,
       continuationRunId: params.continuationRunId,
       workerWsUrl: `${wsOrigin(ctx.requestUrl)}/ws/runner/${params.issueNumber}`,
@@ -249,6 +277,45 @@ async function dispatchRun(
   return registered.state;
 }
 
+/** How each quick-edit failure reaches the client (the code is in `data.error`). */
+export const QUICK_EDIT_ERROR_STATUS: Record<
+  QuickEditFailure,
+  "BAD_REQUEST" | "UNPROCESSABLE_CONTENT" | "BAD_GATEWAY" | "GATEWAY_TIMEOUT"
+> = {
+  no_deck: "BAD_REQUEST",
+  slide_out_of_range: "BAD_REQUEST",
+  invalid_output: "UNPROCESSABLE_CONTENT",
+  locate_failed: "UNPROCESSABLE_CONTENT",
+  verify_failed: "UNPROCESSABLE_CONTENT",
+  provider_failed: "BAD_GATEWAY",
+  provider_timeout: "GATEWAY_TIMEOUT",
+};
+
+function fastPathProvider(
+  env: WorkerEnv,
+  requested: "workers-ai" | "gemini" | undefined,
+): FastPathProvider {
+  if (requested === "gemini") {
+    if (!env.GEMINI_API_KEY) {
+      throw new ORPCError("BAD_REQUEST", {
+        message: "Gemini is not configured on this Worker",
+        data: { error: "gemini_not_configured" },
+      });
+    }
+    return createGeminiProvider(
+      env.GEMINI_API_KEY,
+      env.FAST_PATH_GEMINI_MODEL || DEFAULT_GEMINI_MODEL,
+    );
+  }
+  if (!env.AI) {
+    throw new ORPCError("SERVICE_UNAVAILABLE", {
+      message: "Workers AI is not bound to this Worker",
+      data: { error: "workers_ai_unavailable" },
+    });
+  }
+  return createWorkersAiProvider(env.AI, env.FAST_PATH_MODEL || DEFAULT_WORKERS_AI_MODEL);
+}
+
 const authed = os.$context<OrpcContext>();
 
 export const appRouter = {
@@ -260,6 +327,12 @@ export const appRouter = {
         allowedTargetRepos,
         user: context.user.email,
         workersAiEnabled: Boolean(context.env.AI),
+        quickEdit: {
+          workersAiModel: context.env.FAST_PATH_MODEL || DEFAULT_WORKERS_AI_MODEL,
+          geminiModel: context.env.GEMINI_API_KEY
+            ? context.env.FAST_PATH_GEMINI_MODEL || DEFAULT_GEMINI_MODEL
+            : null,
+        },
       };
     }),
   },
@@ -314,14 +387,63 @@ export const appRouter = {
         stub,
         orThrowNotFound(await stub.getState()),
       );
+      // Quick edits since the last checkpoint are news to Claude's resumed session.
+      const dispatchPrompt = state.deckEditedSinceCheckpoint
+        ? withEditedDeck(input.prompt, orThrowNotFound(await stub.getSnapshot()).jsx)
+        : undefined;
       const nextState = await dispatchRun(context, stub, {
         issueNumber: input.issueNumber,
         prompt: input.prompt,
+        dispatchPrompt,
         messageId: input.messageId,
         targetRepos: checkTargetRepos(context.env, input.targetRepos ?? state.targetRepos),
         continuationRunId: state.lastCheckpointRun?.runId,
       });
       return { state: nextState };
+    }),
+
+    /**
+     * A light edit answered by a model the Worker calls itself, in seconds, instead of a GitHub
+     * Actions run. It claims the conversation like a dispatch ("editing"), so it never overlaps a
+     * run or another quick edit, and commits the validated deck in one step, or nothing.
+     */
+    quickEdit: authed.input(QuickEditInputSchema).handler(async ({ input, context }) => {
+      const provider = fastPathProvider(context.env, input.provider);
+      const stub = getConversationStub(context.env, input.issueNumber);
+      const reservation = await stub.reserveDispatch(input.messageId, "editing");
+      if (!reservation.ok) throw conflict(reservation.error);
+
+      // Nothing else writes the deck while the claim is held.
+      const { jsx } = orThrowNotFound(await stub.getSnapshot());
+      const outcome = await runQuickEdit(provider, {
+        jsx,
+        instruction: input.prompt,
+        scope: input.scope,
+        viewContext: input.viewContext,
+      });
+      if (!outcome.ok || !outcome.changed) {
+        await stub.releaseDispatch(input.messageId);
+        if (!outcome.ok) {
+          throw new ORPCError(QUICK_EDIT_ERROR_STATUS[outcome.error], {
+            message: outcome.detail,
+            data: { error: outcome.error, detail: outcome.detail },
+          });
+        }
+        return { applied: false, scope: outcome.scope, summary: null, state: null };
+      }
+      const committed = await stub.commitQuickEdit({
+        messageId: input.messageId,
+        prompt: input.prompt,
+        jsx: outcome.jsx,
+        summary: outcome.summary,
+      });
+      if (!committed.ok) throw conflict(committed.error);
+      return {
+        applied: true,
+        scope: outcome.scope,
+        summary: outcome.summary,
+        state: committed.state,
+      };
     }),
 
     cancel: authed.input(IssueNumberInputSchema).handler(async ({ input, context }) => {

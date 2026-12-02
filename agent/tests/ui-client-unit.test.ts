@@ -278,6 +278,37 @@ describe("RPC error wording on the page", () => {
     expect(describeRpcError(rpcError({ error: "duplicate_dispatch" }), "x")).toBe(
       "この指示は既に送信されています。",
     );
+    // Quick edits: the deck is left as it was in every case
+    expect(describeRpcError(rpcError({ error: "gemini_not_configured" }), "x")).toBe(
+      "Gemini は設定されていません（Worker のシークレット GEMINI_API_KEY が必要です）。",
+    );
+    expect(describeRpcError(rpcError({ error: "workers_ai_unavailable" }), "x")).toBe(
+      "この Worker では Workers AI を使えません。継続実行を使ってください。",
+    );
+    expect(describeRpcError(rpcError({ error: "no_deck" }), "x")).toBe(
+      "まだスライドがありません。最初のデッキは継続実行で作ってください。",
+    );
+    expect(describeRpcError(rpcError({ error: "slide_out_of_range" }), "x")).toBe(
+      "表示中のスライドがデッキにありません。プレビューの更新を待ってもう一度お試しください。",
+    );
+    expect(describeRpcError(rpcError({ error: "invalid_output" }), "x")).toBe(
+      "モデルの出力が有効なスライドになりませんでした。スライドは変更していません。指示を変えるか継続実行をお試しください。",
+    );
+    expect(describeRpcError(rpcError({ error: "locate_failed" }), "x")).toBe(
+      "修正するスライドを特定できませんでした。スライドは変更していません。",
+    );
+    expect(describeRpcError(rpcError({ error: "verify_failed" }), "x")).toBe(
+      "修正結果の検証に失敗したため、スライドは変更していません。もう一度お試しください。",
+    );
+    expect(describeRpcError(rpcError({ error: "provider_failed" }), "x")).toBe(
+      "モデルの呼び出しに失敗しました。スライドは変更していません。",
+    );
+    expect(describeRpcError(rpcError({ error: "provider_timeout" }), "x")).toBe(
+      "モデルの応答が時間内に終わりませんでした。スライドは変更していません。",
+    );
+    // Only the table's own entries count, not what every object inherits
+    expect(describeRpcError(rpcError({ error: "toString" }), "x")).toBe("server text");
+    expect(describeRpcError(rpcError({ error: 42 }), "x")).toBe("server text");
     expect(describeRpcError(rpcError({ error: "not_initialized" }), "x")).toBe("server text");
     expect(describeRpcError("not an error", "fallback")).toBe("fallback");
   });

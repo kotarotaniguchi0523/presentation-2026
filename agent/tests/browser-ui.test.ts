@@ -50,9 +50,23 @@ const BASE_STATE = {
   updatedAt: "2026-11-28T00:00:00Z",
 };
 
-/** `state` overrides the conversation's state; `stub` adds DO methods beyond getSnapshot. */
+/** The deck the test socket streams in three chunks (also what getSnapshot reports). */
+const STREAMED_CHUNKS = [
+  '<Deck title="Chrome E2E"><Slide><Heading>Live Chrome ',
+  "Slide</Heading><Paragraph>Streamed over MessageChannel.</Paragraph></Slide>",
+  "<Slide><Heading>Slide Two</Heading></Slide></Deck>",
+];
+
+/**
+ * `state` overrides the conversation's state; `stub` adds DO methods beyond getSnapshot;
+ * `quickEditReply` is what Workers AI streams back to a quick edit.
+ */
 function startFullStackTestServer(
-  options: { state?: Record<string, unknown>; stub?: Record<string, unknown> } = {},
+  options: {
+    state?: Record<string, unknown>;
+    stub?: Record<string, unknown>;
+    quickEditReply?: string;
+  } = {},
 ) {
   const rpcHandler = new RPCHandler(appRouter);
 
@@ -65,7 +79,7 @@ function startFullStackTestServer(
         ...options.stub,
         getSnapshot: async () => ({
           state: mockState,
-          jsx: "",
+          jsx: STREAMED_CHUNKS.join(""),
           jsxFinalized: false,
           chatMessages: [
             {
@@ -80,7 +94,12 @@ function startFullStackTestServer(
       }),
     } as unknown as WorkerEnv["CONVERSATION_SESSION"],
     AI: {
-      async run() {
+      async run(_model: string, inputs: { stream?: boolean }) {
+        if (inputs.stream) {
+          return new Response(
+            `data: ${JSON.stringify({ response: options.quickEditReply ?? "" })}\n\ndata: [DONE]\n\n`,
+          ).body;
+        }
         return {
           response: JSON.stringify(["2枚目に比較表を追加して", "全体の文字量を減らして"]),
         };
@@ -224,12 +243,7 @@ function startFullStackTestServer(
       }),
     );
 
-    const chunks = [
-      '<Deck title="Chrome E2E"><Slide><Heading>Live Chrome ',
-      "Slide</Heading><Paragraph>Streamed over MessageChannel.</Paragraph></Slide>",
-      "<Slide><Heading>Slide Two</Heading></Slide></Deck>",
-    ];
-    chunks.forEach((text, i) => {
+    STREAMED_CHUNKS.forEach((text, i) => {
       setTimeout(
         () => {
           if (ws.readyState === ws.OPEN) {
@@ -484,6 +498,115 @@ describe.skipIf(!fs.existsSync(CHROME_PATH) || !fs.existsSync(DIST_CLIENT))(
         await page.getByText(/^停止する Run はありませんでした/).waitFor({ timeout: 15000 });
         expect(cancels).toBe(2);
         expect(consoleErrors).toEqual([]);
+      } finally {
+        await browser.close();
+        wss.close();
+        server.close();
+      }
+    }, 60_000);
+
+    it("answers a quick edit from the Worker's model and keeps the deep path for live runs", async () => {
+      const idle = { status: "idle", activeRun: null, runnerConnection: "offline" };
+      const reservations: unknown[][] = [];
+      const commits: Array<{ prompt: string; jsx: string; summary: string }> = [];
+      const { server, wss } = startFullStackTestServer({
+        state: idle,
+        quickEditReply:
+          "<Slide><Heading>Quick Fixed</Heading><Paragraph>Edited on the Worker.</Paragraph></Slide>",
+        stub: {
+          reserveDispatch: async (...args: unknown[]) => {
+            reservations.push(args);
+            return { ok: true };
+          },
+          releaseDispatch: async () => {},
+          commitQuickEdit: async (params: { prompt: string; jsx: string; summary: string }) => {
+            commits.push(params);
+            return { ok: true, state: { ...BASE_STATE, ...idle, revision: 2 } };
+          },
+        },
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const addr = server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      const browser = await chromium.launch({
+        executablePath: CHROME_PATH,
+        args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"],
+      });
+      try {
+        const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+        const consoleErrors: string[] = [];
+        page.on("console", (msg) => {
+          if (msg.type() === "error") consoleErrors.push(msg.text());
+        });
+        await page.goto(`http://127.0.0.1:${port}/conversations/1`, { waitUntil: "load" });
+        await page.waitForSelector(".badge-idle", { timeout: 15000 });
+        await page.waitForSelector(".pager-indicator:has-text('1 / 2')", { timeout: 15000 });
+
+        const quick = page.getByRole("button", { name: "⚡ クイック修正" });
+        // Nothing to send yet; Gemini is not configured, so there is no model choice
+        expect(await quick.isDisabled()).toBe(true);
+        expect(await page.getByRole("radiogroup", { name: "クイック修正のモデル" }).count()).toBe(
+          0,
+        );
+        await page.getByRole("radiogroup", { name: "クイック修正の範囲" }).waitFor();
+
+        await page.locator(".composer textarea").fill("見出しを直して");
+        await quick.click();
+        await page
+          .getByText("⚡ クイック修正: スライド 1 を修正しました")
+          .waitFor({ timeout: 15000 });
+        expect(reservations).toEqual([[expect.stringMatching(/^[0-9a-f-]{36}$/), "editing"]]);
+        expect(commits).toHaveLength(1);
+        expect(commits[0]!.prompt).toBe("見出しを直して");
+        expect(commits[0]!.jsx).toBe(
+          '<Deck title="Chrome E2E"><Slide><Heading>Quick Fixed</Heading><Paragraph>Edited on the Worker.</Paragraph></Slide><Slide><Heading>Slide Two</Heading></Slide></Deck>',
+        );
+        expect(await page.locator(".composer textarea").inputValue()).toBe("");
+
+        // An agent finds the quick edit by name and needs a person's approval to run it
+        const agentView = await page.evaluate(async () => {
+          const w = window as unknown as {
+            agent: {
+              snapshot(): Array<{ label?: string }>;
+              act(input: {
+                steps: Array<{ ref: string; action: string; args?: unknown[] }>;
+              }): Promise<{ ok: boolean }>;
+            };
+          };
+          const labels = w.agent.snapshot().map((e) => e.label);
+          const blocked = await w.agent.act({
+            steps: [{ ref: "⚡ クイック修正", action: "press" }],
+          });
+          return { labels, blockedOk: blocked.ok };
+        });
+        expect(agentView.labels).toContain("⚡ クイック修正");
+        expect(agentView.labels).toContain("クイック修正の範囲");
+        expect(agentView.blockedOk).toBe(false);
+        expect(consoleErrors).toEqual([]);
+      } finally {
+        await browser.close();
+        wss.close();
+        server.close();
+      }
+    }, 60_000);
+
+    it("offers no quick edit while a run is live", async () => {
+      const { server, wss } = startFullStackTestServer();
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const addr = server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      const browser = await chromium.launch({
+        executablePath: CHROME_PATH,
+        args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"],
+      });
+      try {
+        const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+        await page.goto(`http://127.0.0.1:${port}/conversations/1`, { waitUntil: "load" });
+        await page.waitForSelector(".badge-running", { timeout: 15000 });
+        await page.waitForSelector(".pager-indicator:has-text('1 / 2')", { timeout: 15000 });
+        await page.locator(".composer textarea").fill("見出しを直して");
+        expect(await page.getByRole("button", { name: "⚡ クイック修正" }).isDisabled()).toBe(true);
+        expect(await page.getByRole("button", { name: "追加指示を送信" }).isDisabled()).toBe(false);
       } finally {
         await browser.close();
         wss.close();

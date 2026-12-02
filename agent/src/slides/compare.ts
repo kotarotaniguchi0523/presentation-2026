@@ -53,7 +53,8 @@ function walkComponents(nodes: readonly Node[], counts: Record<string, number>):
   }
 }
 
-function extractHeading(slide: ElementNode, index: number): string {
+/** The text of the slide's first non-empty `<Heading>`, or "Slide N". */
+export function extractHeading(slide: ElementNode, index: number): string {
   for (const child of slide.children) {
     if (child.kind === "element" && child.tag === "Heading") {
       const text = collectText(child.children).trim();

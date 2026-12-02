@@ -2,6 +2,7 @@ import * as v from "valibot";
 import {
   ClientCommandSchema,
   MAX_WS_MESSAGE_BYTES,
+  QUICK_EDIT_ATTEMPT,
   RunnerToDoMessageSchema,
   byteLengthUtf8,
   isRunStreaming,
@@ -9,6 +10,7 @@ import {
   type DoToBrowserMessage,
   type DoToRunnerMessage,
   type PersistenceState,
+  type RunEventPayload,
   type RunRef,
   type SessionState,
 } from "../protocol";
@@ -40,6 +42,9 @@ export interface DurableObjectStateLike {
 
 /** How long a dispatch reservation blocks other dispatches if the Worker never completes it. */
 const DISPATCH_RESERVATION_TTL_MS = 60_000;
+
+/** A quick edit's deck goes out in `jsx.delta` events of at most this many characters. */
+const QUICK_EDIT_CHUNK_CHARS = 32 * 1024;
 
 export interface InitParams {
   repositoryId: string;
@@ -208,11 +213,14 @@ export class ConversationCoordinator {
 
   /**
    * Whether a run occupies the conversation, so a new dispatch must wait. The status alone says
-   * so: a reservation sets "dispatching" (undone by currentState() once it expires, or by a
-   * cancel), and an attached run stays "dispatching", "running" or "finalizing" until it ends.
+   * so: a reservation sets "dispatching" or "editing" (undone by currentState() once it expires,
+   * or by a cancel), and an attached run stays "dispatching", "running" or "finalizing" until it
+   * ends.
    */
   private isOccupied(state: SessionState): boolean {
-    return isRunStreaming(state.status) || state.status === "finalizing";
+    return (
+      isRunStreaming(state.status) || state.status === "finalizing" || state.status === "editing"
+    );
   }
 
   /**
@@ -231,9 +239,13 @@ export class ConversationCoordinator {
 
   /**
    * Claim the conversation for a new run BEFORE the Worker dispatches a workflow, so a double
-   * click or a still-finalizing run cannot leave an orphaned GitHub Actions run behind.
+   * click or a still-finalizing run cannot leave an orphaned GitHub Actions run behind. A quick
+   * edit claims it the same way ("editing"), so it never overlaps a run or another quick edit.
    */
-  reserveDispatch(messageId: string): Result<object> {
+  reserveDispatch(
+    messageId: string,
+    status: "dispatching" | "editing" = "dispatching",
+  ): Result<object> {
     const state = this.currentState();
     if (!state) return { ok: false, error: "not_initialized" };
     // Spec §4.2: At most 1 active run per conversation
@@ -247,7 +259,7 @@ export class ConversationCoordinator {
       expiresAt: Date.now() + DISPATCH_RESERVATION_TTL_MS,
       unstoppedRun: null,
     });
-    this.saveAndBroadcast({ ...state, status: "dispatching", activeRun: null });
+    this.saveAndBroadcast({ ...state, status, activeRun: null });
     return { ok: true };
   }
 
@@ -314,6 +326,71 @@ export class ConversationCoordinator {
     return { ok: true, state: this.saveAndBroadcast(updated) };
   }
 
+  /**
+   * Apply a quick edit made under `messageId`'s "editing" claim, all at once: the instruction as a
+   * chat message, the new deck as `jsx.reset` + `jsx.delta`s, the summary as assistant text, then
+   * the status the claim found. Its events carry QUICK_EDIT_ATTEMPT and the new revision as their
+   * runId; no run is attached, so nothing polls GitHub or cancels a workflow for it. A claim that
+   * was cancelled or expired meanwhile is refused and the deck stays as it was.
+   */
+  commitQuickEdit(params: {
+    messageId: string;
+    prompt: string;
+    jsx: string;
+    summary: string;
+  }): Result<{ state: SessionState }> {
+    const state = this.currentState();
+    if (!state) return { ok: false, error: "not_initialized" };
+    const reservation = this.store.getDispatchReservation();
+    if (reservation?.messageId !== params.messageId) {
+      return { ok: false, error: "dispatch_withdrawn" };
+    }
+    this.store.clearDispatchReservation();
+
+    const chatMessage = {
+      id: params.messageId,
+      role: "user" as const,
+      text: params.prompt,
+      ackStage: "do_accepted" as const,
+      createdAt: new Date().toISOString(),
+    };
+    this.store.addChatMessage(chatMessage);
+    this.broadcastToBrowsers({ type: "chat.append", message: chatMessage });
+
+    const revision = state.revision + 1;
+    const append = (payload: RunEventPayload) => {
+      const { event } = this.store.appendRunEvent({
+        // The claim is spent below, so one quick edit's events are never written twice.
+        eventId: `quick:${params.messageId}:${this.store.getState()!.lastSeq}`,
+        runId: revision,
+        attempt: QUICK_EDIT_ATTEMPT,
+        revision,
+        payload,
+      });
+      this.broadcastToBrowsers({ type: "event", event });
+    };
+    append({ type: "jsx.reset", reason: "quick_edit" });
+    for (let at = 0; at < params.jsx.length; at += QUICK_EDIT_CHUNK_CHARS) {
+      append({ type: "jsx.delta", text: params.jsx.slice(at, at + QUICK_EDIT_CHUNK_CHARS) });
+    }
+    this.store.markJsxFinalized(params.jsx);
+    append({ type: "text.delta", text: params.summary });
+    append({
+      type: "run.status",
+      status: reservation.previousStatus,
+      detail: "Quick edit applied",
+    });
+
+    const refreshed = this.store.getState()!;
+    const updated = this.saveAndBroadcast({
+      ...refreshed,
+      // The saved artifact no longer matches the deck.
+      persistence: { ...refreshed.persistence, artifactSaved: "unknown" },
+      deckEditedSinceCheckpoint: true,
+    });
+    return { ok: true, state: updated };
+  }
+
   /** Settle the active run from GitHub's view of the workflow once it has completed. */
   reconcileCompletedRun(
     runId: number,
@@ -349,6 +426,9 @@ export class ConversationCoordinator {
       activeRun: null,
       runnerConnection: "offline",
       lastCheckpointRun: checkpointed ? state.activeRun : refreshed.lastCheckpointRun,
+      // That run was handed the quick-edited deck (see the Worker's continue), so its checkpoint
+      // has seen it.
+      deckEditedSinceCheckpoint: checkpointed ? false : refreshed.deckEditedSinceCheckpoint,
     });
     return { ok: true, state: updated };
   }

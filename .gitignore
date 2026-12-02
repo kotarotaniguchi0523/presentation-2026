@@ -4,6 +4,7 @@ _site/
 .cloudflare/
 .vitest/
 .mutator/
+.fast-path-eval/
 .vite-hooks/_/
 coverage/
 *.log

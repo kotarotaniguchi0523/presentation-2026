@@ -3,6 +3,7 @@ import * as v from "valibot";
 import {
   DoToBrowserMessageSchema,
   PREVIEW_CHANNEL,
+  QUICK_EDIT_ATTEMPT,
   type ChatRecord,
   type RunEvent,
   type SessionState,
@@ -140,7 +141,8 @@ export function createConversationSocket(
       } else if (e.type === "jsx.reset" || e.type === "jsx.delta") {
         applyJsxEvent(ev);
       } else if (e.type === "run.status") {
-        if (e.status === "idle" || e.status === "finalizing") {
+        // A quick edit's deck is complete whatever status the conversation returns to.
+        if (e.status === "idle" || e.status === "finalizing" || ev.attempt === QUICK_EDIT_ATTEMPT) {
           currentFinalized = true;
           pushPreview({ channel: PREVIEW_CHANNEL, type: "end", revision: ev.revision });
         }

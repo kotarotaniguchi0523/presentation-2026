@@ -6,6 +6,25 @@ export function unstoppedRunsOf(err: unknown): number[] {
   return Array.isArray(ids) ? ids.filter((id): id is number => typeof id === "number") : [];
 }
 
+/** Quick-edit failures (see QuickEditFailure in worker/fast-path/quick-edit.ts); the deck is unchanged. */
+const QUICK_EDIT_ERRORS = new Map(
+  Object.entries({
+    gemini_not_configured:
+      "Gemini は設定されていません（Worker のシークレット GEMINI_API_KEY が必要です）。",
+    workers_ai_unavailable: "この Worker では Workers AI を使えません。継続実行を使ってください。",
+    no_deck: "まだスライドがありません。最初のデッキは継続実行で作ってください。",
+    slide_out_of_range:
+      "表示中のスライドがデッキにありません。プレビューの更新を待ってもう一度お試しください。",
+    invalid_output:
+      "モデルの出力が有効なスライドになりませんでした。スライドは変更していません。指示を変えるか継続実行をお試しください。",
+    locate_failed: "修正するスライドを特定できませんでした。スライドは変更していません。",
+    verify_failed:
+      "修正結果の検証に失敗したため、スライドは変更していません。もう一度お試しください。",
+    provider_failed: "モデルの呼び出しに失敗しました。スライドは変更していません。",
+    provider_timeout: "モデルの応答が時間内に終わりませんでした。スライドは変更していません。",
+  }),
+);
+
 /** User-facing text for an RPC error, in the page's language where the server's code is known. */
 export function describeRpcError(err: unknown, fallback: string): string {
   const data = (err as { data?: { error?: unknown; runId?: unknown } } | null)?.data;
@@ -18,5 +37,7 @@ export function describeRpcError(err: unknown, fallback: string): string {
   if (data?.error === "run_already_active")
     return "この会話ではまだ Run が動いています。終わるのを待つか「Run停止」で止めてから、もう一度送信してください。";
   if (data?.error === "duplicate_dispatch") return "この指示は既に送信されています。";
+  const quickEdit = QUICK_EDIT_ERRORS.get(data?.error as string);
+  if (quickEdit) return quickEdit;
   return err instanceof Error ? err.message : fallback;
 }

@@ -495,6 +495,31 @@ describe("Conversation WebSocket store", () => {
     dispose();
   });
 
+  it("ends the preview after a quick edit, whatever status the conversation returns to", () => {
+    const { live, socket, previews, bridge, dispose } = connect();
+    live.setPreviewBridge(bridge);
+    socket.receive(snapshot({ fullReload: true, jsxSnapshot: "<A>", snapshotSeq: 1, events: [] }));
+    const quick = (seq: number, payload: RunEvent["event"]) => ({
+      type: "event",
+      event: { version: 1, runId: 3, attempt: 0, seq, revision: 3, event: payload },
+    });
+    socket.receive(quick(2, { type: "jsx.reset", reason: "quick_edit" }));
+    socket.receive(quick(3, { type: "jsx.delta", text: "<B>" }));
+    socket.receive(
+      quick(4, { type: "run.status", status: "failed", detail: "Quick edit applied" }),
+    );
+    expect(live.jsxSnapshot()).toBe("<B>");
+    expect(previews.at(-1)).toEqual({ channel: "suraido-preview", type: "end", revision: 3 });
+    // A GitHub run that fails leaves its preview as it was
+    socket.receive({
+      type: "event",
+      event: { ...delta(5, "<C>"), event: { type: "run.status", status: "failed" } },
+    });
+    expect(previews.at(-1)).toEqual({ channel: "suraido-preview", type: "end", revision: 3 });
+    expect(previews.filter((p) => p.type === "end")).toHaveLength(1);
+    dispose();
+  });
+
   it("describes every interrupt outcome and keeps one copy of a re-sent chat message", () => {
     const { live, socket, dispose } = connect();
     socket.receive(snapshot({ fullReload: true, jsxSnapshot: "", snapshotSeq: 1, events: [] }));

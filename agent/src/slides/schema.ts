@@ -1,5 +1,6 @@
 import {
   createSchemaChecks,
+  formatPromptContract,
   type ComponentSchemaEntry,
   type SchemaChecks,
 } from "@ingenui/incremental-jsx-parser/core";
@@ -180,15 +181,24 @@ export const ALLOWED_THEMES: ReadonlySet<string> = new Set<AllowedTheme>([
   "laser",
 ]);
 
-export function createSlideSchemaChecks(): SchemaChecks {
+function slideComponentEntries(): Record<string, ComponentSchemaEntry | true> {
   const components: Record<string, ComponentSchemaEntry | true> = {};
   for (const [name, def] of Object.entries(slideDeckSchema.components)) {
     components[name] = def.props ? { props: def.props, description: def.description } : true;
   }
+  return components;
+}
+
+export function createSlideSchemaChecks(): SchemaChecks {
   return createSchemaChecks({
     elements: [],
-    components,
+    components: slideComponentEntries(),
   });
+}
+
+/** The same catalog as a contract for a model whose whole reply is JSX (no Markdown, no fences). */
+export function formatSlideJsxContract(): string {
+  return formatPromptContract({ elements: [], components: slideComponentEntries() });
 }
 
 export function formatSlideDeckPrompt(): string {

@@ -11,6 +11,11 @@ import {
 } from "@ui-sdk/solid/alert-dialog";
 import { Button } from "@ui-sdk/solid/button";
 import { Field, FieldLabel } from "@ui-sdk/solid/field";
+import {
+  SegmentedControl,
+  SegmentedControlIndicator,
+  SegmentedControlItem,
+} from "@ui-sdk/solid/segmented-control";
 import { Tabs, TabsList, TabsTab } from "@ui-sdk/solid/tabs";
 import { Textarea } from "@ui-sdk/solid/textarea";
 import { toast } from "@ui-sdk/solid/toast";
@@ -107,6 +112,10 @@ export function ConversationWorkspacePage() {
     },
   );
 
+  const configQuery = useQuery(() => ctx().orpc.config.get.queryOptions());
+  const [quickScope, setQuickScope] = createSignal<"slide" | "deck">("slide");
+  const [quickProvider, setQuickProvider] = createSignal<"workers-ai" | "gemini">("workers-ai");
+
   // A run is live once it is attached; "dispatching" without one is a dispatch still being made.
   const isRunning = createMemo(() => {
     const state = live.state();
@@ -118,6 +127,7 @@ export function ConversationWorkspacePage() {
     return status !== undefined && isRunStreaming(status);
   });
   const isFinalizing = createMemo(() => live.state()?.status === "finalizing");
+  const isEditing = createMemo(() => live.state()?.status === "editing");
   // The repo-wide durable workflow queue waits while a run idles for follow-ups; ending it saves
   // the checkpoint and lets the next run start without sitting out the idle timeout.
   const canEndRun = createMemo(() => isRunning() && live.state()?.runnerConnection === "online");
@@ -170,6 +180,35 @@ export function ConversationWorkspacePage() {
       },
     }),
   );
+
+  const quickEditMut = useMutation(() =>
+    ctx().orpc.conversations.quickEdit.mutationOptions({
+      onSuccess: (res) => {
+        if (res.applied) {
+          setDraft("");
+          toast.success(res.summary ?? "クイック修正を反映しました");
+        } else {
+          // Nothing changed: the instruction stays so it can be made more specific.
+          toast.info(
+            "モデルの回答はスライドを変えませんでした。指示を具体的にしてもう一度お試しください。",
+          );
+        }
+      },
+      onError: (err) => toast.error(describeRpcError(err, "クイック修正に失敗しました")),
+    }),
+  );
+  // A quick edit needs a deck and a conversation nothing else holds (no run, no other edit).
+  const canQuickEdit = createMemo(() => {
+    const status = live.state()?.status;
+    return (
+      status !== undefined &&
+      !isRunStreaming(status) &&
+      status !== "finalizing" &&
+      status !== "editing" &&
+      !quickEditMut.isPending &&
+      deckState().total > 0
+    );
+  });
 
   const cancelMut = useMutation(() =>
     ctx().orpc.conversations.cancel.mutationOptions({
@@ -241,6 +280,25 @@ export function ConversationWorkspacePage() {
       issueNumber: num,
       prompt: promptWithLayout,
       messageId,
+    });
+  };
+
+  /** `layout`: fix the slides the preview measured as broken, else edit the viewed slide or deck. */
+  const runQuickEdit = (text: string, layout: boolean) => {
+    const num = issueNumber();
+    const cleaned = text.trim();
+    if (!cleaned || !num || !canQuickEdit()) return;
+    const viewContext = layout
+      ? buildViewContext()
+      : { slideIndex: deckState().index, slideCount: deckState().total };
+    void quickEditMut.mutate({
+      issueNumber: num,
+      prompt: cleaned,
+      messageId:
+        typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `msg-${Date.now()}`,
+      viewContext,
+      scope: layout ? "slide" : quickScope(),
+      provider: configQuery.data.quickEdit.geminiModel ? quickProvider() : undefined,
     });
   };
 
@@ -441,13 +499,59 @@ export function ConversationWorkspacePage() {
               </Show>
 
               <Button
+                class="btn-ghost btn-sm"
+                disabled={!draft().trim() || !canQuickEdit()}
+                data-agent-confirm="Worker 上のモデルでスライドをすぐに修正します（GitHub Actions は起動しません）"
+                onClick={() => runQuickEdit(draft(), false)}
+              >
+                {quickEditMut.isPending ? "⚡ 修正中…" : "⚡ クイック修正"}
+              </Button>
+              <Button
                 type="submit"
                 class="btn-primary btn-sm"
-                disabled={!draft().trim() || continueMut.isPending || isFinalizing()}
+                disabled={!draft().trim() || continueMut.isPending || isFinalizing() || isEditing()}
                 data-agent-confirm="エージェントへ追加指示を送信します"
               >
                 {COMPOSER_TEXT[composerMode()].submit}
               </Button>
+            </div>
+            <div class="quick-edit-options">
+              <SegmentedControl
+                class="segmented"
+                aria-label="クイック修正の範囲"
+                value={quickScope()}
+                onValueChange={(next) => {
+                  if (next === "slide" || next === "deck") setQuickScope(next);
+                }}
+              >
+                <SegmentedControlIndicator class="segmented-indicator" />
+                <SegmentedControlItem class="segmented-item" value="slide">
+                  表示中のスライド
+                </SegmentedControlItem>
+                <SegmentedControlItem class="segmented-item" value="deck">
+                  デッキ全体
+                </SegmentedControlItem>
+              </SegmentedControl>
+              <Loading fallback={null}>
+                <Show when={configQuery.data.quickEdit.geminiModel}>
+                  <SegmentedControl
+                    class="segmented"
+                    aria-label="クイック修正のモデル"
+                    value={quickProvider()}
+                    onValueChange={(next) => {
+                      if (next === "workers-ai" || next === "gemini") setQuickProvider(next);
+                    }}
+                  >
+                    <SegmentedControlIndicator class="segmented-indicator" />
+                    <SegmentedControlItem class="segmented-item" value="workers-ai">
+                      Workers AI
+                    </SegmentedControlItem>
+                    <SegmentedControlItem class="segmented-item" value="gemini">
+                      Gemini
+                    </SegmentedControlItem>
+                  </SegmentedControl>
+                </Show>
+              </Loading>
             </div>
           </form>
         </section>
@@ -472,12 +576,14 @@ export function ConversationWorkspacePage() {
                   </span>
                   <Button
                     class="btn-warn btn-sm"
-                    data-agent-confirm="実ブラウザで検出したレイアウト崩れを Claude Code へ修正依頼します"
-                    onClick={() =>
-                      sendPromptText(
-                        "検出されたレイアウト警告（はみ出し・文字サイズ・コントラスト・画像エラー）を解消するようスライドを調整してください。",
-                      )
-                    }
+                    data-agent-confirm="実ブラウザで検出したレイアウト崩れの修正を依頼します（待機中はクイック修正、実行中は Claude Code へ）"
+                    onClick={() => {
+                      const fix =
+                        "検出されたレイアウト警告（はみ出し・文字サイズ・コントラスト・画像エラー）を解消するようスライドを調整してください。";
+                      // Idle: the Worker's model fixes the measured slides in seconds.
+                      if (canQuickEdit()) runQuickEdit(fix, true);
+                      else sendPromptText(fix);
+                    }}
                   >
                     レイアウト修正を依頼
                   </Button>

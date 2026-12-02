@@ -21,7 +21,9 @@
         "src/slides/export-viewer.ts",
         "runner/relay-cli.ts",
         "runner/claude-bridge-cli.ts",
-        "runner/mock-claude.ts"
+        "runner/mock-claude.ts",
+        "tools/fast-path-eval.config.ts",
+        "tools/fast-path-eval.ts"
       ],
       "project": ["src/**/*.{ts,tsx}", "runner/**/*.ts", "tools/**/*.ts", "tests/**/*.{ts,tsx}"],
       "ignoreDependencies": ["@cloudflare/workers-types"]

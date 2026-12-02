@@ -27,6 +27,10 @@
     "reason": "equivalent: a binary frame stringifies to non-JSON and is dropped by the parse step either way",
     "where": "src/ui/useConversationSocket.ts:221:15 typeof ev.data === \"string\" -> true"
   },
+  "1q8e0634ia2": {
+    "reason": "equivalent: '<Deck' and '</Deck>' differ in their second character, so they never start at the same index and end === start cannot occur",
+    "where": "src/slides/deck-edit.ts:219:20 end < start -> end <= start"
+  },
   "1sja4omp3y5": {
     "reason": "not reachable: a browser socket is only accepted for an initialized conversation and state is never deleted",
     "where": "src/session/conversation-do.ts:443:15 \"not_initialized\" -> \"\""
@@ -63,9 +67,17 @@
     "reason": "equivalent: the regex has no optional groups, so m[1] is always defined and the ?? fallback never runs",
     "where": "src/slides/measure-slide.ts:61:23 \"\" -> \"Stryker was here!\""
   },
+  "2f04w93jn1l": {
+    "reason": "equivalent: after a failed JSON.parse the line yields undefined instead of an empty string, and both are skipped by the falsy check before yielding",
+    "where": "src/worker/fast-path/providers.ts:86:13 { return \"\"; // [DONE], or a line that is not an event } -> {}"
+  },
   "4wwfl3zi91": {
     "reason": "equivalent: the initial lastReported only has to differ from any JSON array, which both the empty and the mutated string do",
     "where": "src/slides/measure-slide.ts:231:22 \"\" -> \"Stryker was here!\""
+  },
+  "89b0vu0kss": {
+    "reason": "equivalent: a prefix with no '<', fence or </think> before the reply is dropped by extractModelJsx, which starts at the first '<'",
+    "where": "src/worker/fast-path/quick-edit.ts:71:14 \"\" -> \"Stryker was here!\""
   },
   "8ae625emdo": {
     "reason": "equivalent: the conversation effect resets currentFinalized before anything reads it, so its declared initial value is never observed",

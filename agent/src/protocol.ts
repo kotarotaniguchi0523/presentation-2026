@@ -22,6 +22,8 @@ const ExecutionStatusSchema = v.picklist([
   "finalizing",
   "failed",
   "cancelled",
+  /** A quick edit (Worker-side model call, no GitHub run) holds the conversation. */
+  "editing",
 ]);
 export type ExecutionStatus = v.InferOutput<typeof ExecutionStatusSchema>;
 
@@ -68,6 +70,11 @@ const SessionStateSchema = v.object({
   revision: NonNegIntSchema,
   lastSeq: NonNegIntSchema,
   persistence: PersistenceStateSchema,
+  /**
+   * Quick edits changed the deck after the last checkpointed run, so the next run's Claude session
+   * has not seen it (absent on states stored before quick edits existed).
+   */
+  deckEditedSinceCheckpoint: v.optional(v.boolean()),
   updatedAt: v.pipe(v.string(), v.minLength(1)),
 });
 export type SessionState = v.InferOutput<typeof SessionStateSchema>;
@@ -79,7 +86,7 @@ const SlideLayoutIssueSchema = v.object({
 });
 export type SlideLayoutIssue = v.InferOutput<typeof SlideLayoutIssueSchema>;
 
-const ViewContextSchema = v.object({
+export const ViewContextSchema = v.object({
   slideIndex: NonNegIntSchema,
   slideCount: NonNegIntSchema,
   selectedNote: v.optional(v.pipe(v.string(), v.maxLength(512))),
@@ -139,10 +146,16 @@ const RunEventPayloadSchema = v.variant("type", [
 ]);
 export type RunEventPayload = v.InferOutput<typeof RunEventPayloadSchema>;
 
+/**
+ * Events a quick edit writes carry this attempt. GitHub numbers attempts from 1, so they can never
+ * be mistaken for a workflow run's; their runId is the revision the edit produced.
+ */
+export const QUICK_EDIT_ATTEMPT = 0;
+
 const RunEventSchema = v.object({
   version: v.literal(PROTOCOL_VERSION),
   runId: PositiveIntSchema,
-  attempt: PositiveIntSchema,
+  attempt: NonNegIntSchema,
   seq: PositiveIntSchema,
   revision: NonNegIntSchema,
   event: RunEventPayloadSchema,

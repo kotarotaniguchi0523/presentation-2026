@@ -129,6 +129,8 @@ describe("Phase B TDD: oRPC + Hono integration, Workers AI suggestions, and prom
       allowedTargetRepos: ["myorg/repo-a", "myorg/repo-b"],
       user: "owner@example.com",
       workersAiEnabled: true,
+      // Gemini stays off until the owner sets GEMINI_API_KEY
+      quickEdit: { workersAiModel: "@cf/google/gemma-4-26b-a4b-it", geminiModel: null },
     });
     expect((await h.client.conversations.list()).conversations.map((c) => c.issueNumber)).toEqual([
       7,
