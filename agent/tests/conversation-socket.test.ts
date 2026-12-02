@@ -49,6 +49,7 @@ const STATE: SessionState = {
   targetRepos: [],
   activeRun: { repositoryId: "1", runId: 10, attempt: 1 },
   lastCheckpoint: null,
+  pendingCheckpoint: null,
   lastDeckRun: null,
   status: "running",
   runnerConnection: "online",

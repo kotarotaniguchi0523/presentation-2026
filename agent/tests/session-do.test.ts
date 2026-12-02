@@ -377,7 +377,7 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
     return runner;
   }
 
-  function complete(coord: ConversationCoordinator, runner: MockSocket, sessionSaved: boolean) {
+  function complete(coord: ConversationCoordinator, runner: MockSocket, uploaded: boolean) {
     coord.handleWebSocketMessage(
       runner,
       JSON.stringify({
@@ -385,7 +385,7 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
         runId: RUN.runId,
         attempt: RUN.attempt,
         exitCode: 3,
-        sessionSaved,
+        sessionCheckpoint: uploaded ? "uploaded" : "failed",
       }),
     );
   }
@@ -476,7 +476,8 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
       status: "finalizing",
       activeRun: RUN,
       runnerConnection: "offline",
-      persistence: { sessionSaved: "saved" },
+      // It said it uploaded, but no upload landed
+      persistence: { sessionSaved: "failed" },
     });
     expect(coord.reserveDispatch("m-next")).toEqual({ ok: false, error: "run_already_active" });
 
@@ -492,14 +493,20 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
     expect(coord.reserveDispatch("m-next")).toEqual({ ok: true });
   });
 
-  it("keeps the checkpoint a run saved even if its workflow fails afterwards", async () => {
+  it("discards the session a run saved if its workflow fails afterwards", async () => {
     const coord = setup();
     const runner = startRun(coord);
     expect((await putCheckpoint(coord, RUN)).status).toBe(200);
     complete(coord, runner, true);
+    expect(coord.getState()!.persistence.sessionSaved).toBe("pending");
     expect(coord.reconcileCompletedRun(RUN.runId, RUN.attempt, "failure")).toMatchObject({
       ok: true,
-      state: { status: "failed", lastCheckpoint: { run: RUN } },
+      state: {
+        status: "failed",
+        lastCheckpoint: null,
+        pendingCheckpoint: null,
+        persistence: { sessionSaved: "discarded" },
+      },
     });
   });
 
@@ -801,7 +808,7 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
         runId: RUN.runId,
         attempt: RUN.attempt,
         exitCode: 3,
-        sessionSaved: true,
+        sessionCheckpoint: "uploaded",
         finalJsx: "<Deck><Slide>final</Slide></Deck>",
       }),
     );
@@ -838,7 +845,7 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
         runId: 502,
         attempt: 1,
         exitCode: 0,
-        sessionSaved: true,
+        sessionCheckpoint: "uploaded",
       }),
     );
 
@@ -1455,7 +1462,7 @@ describe("Browser commands", () => {
         runId: 501,
         attempt: 1,
         exitCode: 0,
-        sessionSaved: true,
+        sessionCheckpoint: "uploaded",
       }),
     );
     expect(coord.getState()?.status).toBe("finalizing");

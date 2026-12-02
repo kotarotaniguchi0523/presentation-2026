@@ -34,13 +34,11 @@ export interface RelayOptions {
   createWebSocket?: (url: string, token: string) => WebSocket;
   /**
    * Where Claude Code keeps its session and where its checkpoint goes. Without it nothing is
-   * saved and every run reports `sessionSaved: false`.
+   * saved and every run reports `sessionCheckpoint: "none"`.
    */
   session?: {
     dir: string;
     endpoint: CheckpointEndpoint;
-    /** Exact values a saved session must not contain (see `hostSecrets`). */
-    secrets: readonly string[];
   };
   /** How long `close()` waits for a checkpoint save still in progress (default 120 s). */
   saveTimeoutMs?: number;
@@ -382,13 +380,13 @@ export async function startHostRelay(options: RelayOptions): Promise<RelayHandle
         // ends and gh-aw's secret redaction rewrites the files under /tmp/gh-aw in place.
         const captured =
           options.session && instructionReachedClaude
-            ? captureSessionCheckpoint(options.session.dir, options.session.secrets)
+            ? captureSessionCheckpoint(options.session.dir)
             : ({ kind: "none" } as const);
         finishing = (async () => {
           const outcome: SaveOutcome = options.session
             ? await saveSessionCheckpoint(captured, options.session.endpoint)
-            : { saved: false };
-          if (!outcome.saved && outcome.code) {
+            : { status: "none" };
+          if (outcome.code) {
             enqueueEvent(0, { type: "error", code: outcome.code, message: outcome.message ?? "" });
           }
           // Wait briefly for in-flight deltas to be ACKed before sending runner.complete
@@ -400,7 +398,7 @@ export async function startHostRelay(options: RelayOptions): Promise<RelayHandle
             attempt: options.attempt,
             exitCode: msg.exitCode,
             sessionId: msg.sessionId,
-            sessionSaved: outcome.saved,
+            sessionCheckpoint: outcome.status,
             finalJsx: redactSensitiveText(msg.finalJsx, extraSecrets),
           });
           sendToBridge({ type: "complete.ack" });

@@ -35,6 +35,7 @@ const BASE_STATE = {
   targetRepos: ["owner/repo-a"],
   activeRun: { repositoryId: "999", runId: 101, attempt: 1 },
   lastCheckpoint: null,
+  pendingCheckpoint: null,
   lastDeckRun: null,
   status: "running" as const,
   runnerConnection: "online" as const,

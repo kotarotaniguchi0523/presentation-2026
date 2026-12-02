@@ -186,10 +186,12 @@ async function reconcileIfRunnerOffline(
   try {
     const runInfo = await ctx.getGitHub(ctx.env).getWorkflowRun(state.activeRun.runId);
     if (runInfo.status === "completed") {
+      // GitHub answers for the run's latest attempt. A re-run started on GitHub is not this
+      // conversation's run (its runner is refused), so its success says nothing of this one.
       const result = await stub.reconcileCompletedRun(
         state.activeRun.runId,
         state.activeRun.attempt,
-        runInfo.conclusion,
+        runInfo.attempt === state.activeRun.attempt ? runInfo.conclusion : "failure",
       );
       if (result.ok) return result.state;
     }

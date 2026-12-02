@@ -61,8 +61,24 @@ export type RunRef = v.InferOutput<typeof RunRefSchema>;
 
 const SaveOutcomeSchema = v.picklist(["unknown", "saved", "failed"]);
 
+/**
+ * What became of a run's Claude session: "none" (nothing to save: Claude took no instruction),
+ * "pending" (uploaded; kept only if the run succeeds), "saved" (the run succeeded, so the next run
+ * resumes it), "failed" (it could not be uploaded), "discarded" (uploaded, but the run did not
+ * succeed).
+ */
+const SessionSaveSchema = v.picklist([
+  "unknown",
+  "none",
+  "pending",
+  "saved",
+  "failed",
+  "discarded",
+]);
+export type SessionSave = v.InferOutput<typeof SessionSaveSchema>;
+
 const PersistenceStateSchema = v.object({
-  sessionSaved: SaveOutcomeSchema,
+  sessionSaved: SessionSaveSchema,
   artifactSaved: SaveOutcomeSchema,
   artifactUrl: v.nullable(UrlSchema),
   artifactId: v.nullable(NonEmptyIdSchema),
@@ -74,11 +90,11 @@ export type PersistenceState = v.InferOutput<typeof PersistenceStateSchema>;
 /** A SHA-256 digest as lowercase hex. */
 export const SHA256_HEX = /^[0-9a-f]{64}$/;
 
-/** The Claude Code session a conversation's next run resumes, as stored in the DO. */
+/** A Claude Code session stored in the DO, as its run's runner uploaded it. */
 const SessionCheckpointSchema = v.object({
   /** The run whose runner uploaded it. */
   run: RunRefSchema,
-  /** Which stored generation of chunks holds it (only this one is ever served). */
+  /** Which stored generation of chunks holds it. */
   generation: PositiveIntSchema,
   bytes: PositiveIntSchema,
   sha256: v.pipe(v.string(), v.regex(SHA256_HEX)),
@@ -95,7 +111,13 @@ const SessionStateSchema = v.object({
   title: v.pipe(v.string(), v.maxLength(256)),
   targetRepos: v.pipe(v.array(TargetRepoEntrySchema), v.maxLength(20)),
   activeRun: v.nullable(RunRefSchema),
+  /** The session the next run resumes: the latest one saved by a run that succeeded. */
   lastCheckpoint: v.nullable(SessionCheckpointSchema),
+  /**
+   * The active run's uploaded session, adopted as lastCheckpoint only once GitHub reports the run
+   * succeeded (and discarded otherwise). Never served.
+   */
+  pendingCheckpoint: v.nullable(SessionCheckpointSchema),
   /** The last run that wrote a deck, whose Actions artifact (slides.jsx) holds it. */
   lastDeckRun: v.nullable(RunRefSchema),
   status: ExecutionStatusSchema,
@@ -251,7 +273,11 @@ export const RunnerToDoMessageSchema = v.variant("type", [
     attempt: PositiveIntSchema,
     exitCode: IntSchema,
     sessionId: v.optional(NonEmptyIdSchema),
-    sessionSaved: v.boolean(),
+    /**
+     * The relay's checkpoint upload: "uploaded" (the Worker confirmed it), "failed" (it was not
+     * kept), "none" (nothing to save: Claude took no instruction).
+     */
+    sessionCheckpoint: v.picklist(["uploaded", "failed", "none"]),
     finalJsx: v.optional(v.pipe(v.string(), v.maxLength(512 * 1024))),
   }),
 ]);

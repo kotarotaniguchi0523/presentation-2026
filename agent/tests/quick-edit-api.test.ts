@@ -54,7 +54,13 @@ async function harnessWithDeck(env: Partial<WorkerEnv> = {}) {
     payload: { type: "jsx.delta", text: DECK },
   });
   expect((await putCheckpoint(coord, coord.getState()!.activeRun!)).status).toBe(200);
-  send({ type: "runner.complete", runId: 7001, attempt: 1, exitCode: 0, sessionSaved: true });
+  send({
+    type: "runner.complete",
+    runId: 7001,
+    attempt: 1,
+    exitCode: 0,
+    sessionCheckpoint: "uploaded",
+  });
   await h.client.conversations.reconcile({ issueNumber: 12 });
   expect(coord.getState()).toMatchObject({
     status: "idle",
@@ -364,7 +370,7 @@ describe("conversations.quickEdit", () => {
         runId,
         attempt: 1,
         exitCode: 0,
-        sessionSaved: true,
+        sessionCheckpoint: "uploaded",
       }),
     );
     expect((await h.client.conversations.reconcile({ issueNumber: 12 })).state).toMatchObject({

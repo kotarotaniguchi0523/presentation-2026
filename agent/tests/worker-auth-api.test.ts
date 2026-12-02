@@ -295,7 +295,7 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
         runId: run.runId,
         attempt: 1,
         exitCode: 0,
-        sessionSaved: save,
+        sessionCheckpoint: save ? "uploaded" : "failed",
       });
       await h.client.conversations.reconcile({ issueNumber: 12 });
     };
@@ -325,6 +325,29 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     expect(lastInstruction()).toBe(
       "[Session not restored] Your earlier session in this conversation could not be restored, so you do not remember it. This is the deck as it stands; revise it:\n\n```jsx\n<Deck>two</Deck>\n```\n\nmore",
     );
+  });
+
+  it("does not take a GitHub re-run's success as the conversation's run succeeding", async () => {
+    const h = await createWorkerHarness({
+      github: {
+        async getWorkflowRun(runId) {
+          // Re-run on GitHub: the latest attempt succeeded
+          return { runId, attempt: 2, status: "completed", conclusion: "success", htmlUrl: "" };
+        },
+      },
+    });
+    await h.client.conversations.create({ title: "T", prompt: "first", messageId: "m-1" });
+    const coord = h.conversation(12);
+    expect((await putCheckpoint(coord, coord.getState()!.activeRun!)).status).toBe(200);
+    const settled = vi.spyOn(coord, "reconcileCompletedRun");
+    const { state } = await h.client.conversations.reconcile({ issueNumber: 12 });
+    expect(settled).toHaveBeenCalledWith(7001, 1, "failure");
+    expect(state).toMatchObject({
+      status: "failed",
+      lastCheckpoint: null,
+      pendingCheckpoint: null,
+      persistence: { sessionSaved: "discarded" },
+    });
   });
 
   it("hands a run nothing extra when there is neither a checkpoint nor a deck", async () => {
@@ -784,23 +807,32 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
       "x-session-sha256": sha256,
       "x-session-bytes": "4",
     });
-    expect(coord.getState()!.lastCheckpoint).toMatchObject({
+    expect(coord.getState()!.pendingCheckpoint).toMatchObject({
       run: { repositoryId: "999888", runId: 7001, attempt: 1 },
       bytes: 4,
       sha256,
     });
+    // Pending until the run succeeds: not what a restore gets
+    const early = await h.fetch(
+      new Request(url, { headers: { Authorization: `Bearer ${token}` } }),
+    );
+    expect(early.status).toBe(204);
 
-    const get = await h.fetch(new Request(url, { headers: { Authorization: `Bearer ${token}` } }));
+    // The run succeeds, and the next one restores its session
+    coord.reconcileCompletedRun(7001, 1, "success");
+    await h.client.conversations.continue({ issueNumber: 12, prompt: "more", messageId: "m-2" });
+    const next = await h.oidc.sign({ ...OIDC_BASE, run_id: "7002" });
+    const get = await h.fetch(new Request(url, { headers: { Authorization: `Bearer ${next}` } }));
     expect(get.status).toBe(200);
     expect(new Uint8Array(await get.arrayBuffer())).toEqual(data);
     expect(get.headers.get(SESSION_SHA256_HEADER)).toBe(sha256);
-    const forwardedGet = seen.mock.calls[1]![0];
+    const forwardedGet = seen.mock.calls[2]![0];
     expect(forwardedGet.method).toBe("GET");
     expect(forwardedGet.body).toBeNull();
     expect(forwardedGet.headers.has(SESSION_SHA256_HEADER)).toBe(false);
 
     const drop = await h.fetch(
-      new Request(url, { method: "DELETE", headers: { Authorization: `Bearer ${token}` } }),
+      new Request(url, { method: "DELETE", headers: { Authorization: `Bearer ${next}` } }),
     );
     expect(drop.status).toBe(204);
     expect(coord.getState()!.lastCheckpoint).toBeNull();

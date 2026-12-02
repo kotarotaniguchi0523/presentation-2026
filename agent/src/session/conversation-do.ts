@@ -19,6 +19,7 @@ import {
   type RunEventPayload,
   type RunRef,
   type SessionCheckpoint,
+  type SessionSave,
   type SessionState,
 } from "../protocol";
 import { ConversationStore, type SqlStorageLike } from "./storage";
@@ -82,6 +83,16 @@ export const RUNNER_ATTEMPT_HEADER = "X-Runner-Attempt";
 
 function errorResponse(status: number, error: string): Response {
   return Response.json({ error }, { status });
+}
+
+/** What a run's completion report says of its session, given what the DO holds. */
+function sessionSaveOnCompletion(
+  state: SessionState,
+  msg: { runId: number; attempt: number; sessionCheckpoint: "uploaded" | "failed" | "none" },
+): SessionSave {
+  if (msg.sessionCheckpoint === "none") return "none";
+  const pending = state.pendingCheckpoint;
+  return pending && isSameRun(pending.run, msg.runId, msg.attempt) ? "pending" : "failed";
 }
 
 /** The run a forwarded request speaks for; anything missing simply matches no active run. */
@@ -171,24 +182,83 @@ export class ConversationCoordinator {
     }
   }
 
-  /** Delete the checkpoint once nobody has replaced it for the retention period. */
+  /**
+   * Drop what nobody will use: a pending upload whose run is over without being promoted, or that
+   * outlived the retention period, and the checkpoint once nobody has replaced it for that long.
+   */
   expireSessionCheckpoint(): void {
     const state = this.store.getState();
-    const checkpoint = state?.lastCheckpoint;
-    if (!state || !checkpoint) return;
-    const due = checkpoint.savedAt + SESSION_CHECKPOINT_RETENTION_MS;
-    // A run in progress may be about to restore it (it was told there is one), or to replace it:
-    // look again once it is surely over (a run's agent job times out within the hour).
-    if (this.isOccupied(state)) {
-      this.ctx.storage.setAlarm(this.nowSec() * 1000 + 60 * 60 * 1000);
+    if (!state) return;
+    const now = this.nowSec() * 1000;
+    // An upload in progress writes a generation not yet named anywhere: look again later.
+    if (this.checkpointUploadInProgress) {
+      this.ctx.storage.setAlarm(now + 60 * 60 * 1000);
       return;
     }
-    if (this.nowSec() * 1000 < due) {
-      this.ctx.storage.setAlarm(due);
-      return;
+    const pending = state.pendingCheckpoint;
+    const keepPending =
+      pending !== null &&
+      isSameRun(state.activeRun, pending.run.runId, pending.run.attempt) &&
+      now < pending.savedAt + SESSION_CHECKPOINT_RETENTION_MS;
+    // A run in progress may be about to restore the checkpoint (it was told there is one): keep it
+    // and look again once the run is surely over (its agent job times out within the hour).
+    const occupied = this.isOccupied(state);
+    const current = state.lastCheckpoint;
+    const keepCurrent =
+      current !== null && (occupied || now < current.savedAt + SESSION_CHECKPOINT_RETENTION_MS);
+    this.saveCheckpoints({
+      ...state,
+      lastCheckpoint: keepCurrent ? current : null,
+      pendingCheckpoint: keepPending ? pending : null,
+    });
+    if (occupied && keepCurrent) this.ctx.storage.setAlarm(now + 60 * 60 * 1000);
+  }
+
+  /** Wake the DO when the first stored checkpoint (current or pending) is due to expire. */
+  private scheduleCheckpointExpiry(state: SessionState): void {
+    const dues = [state.lastCheckpoint, state.pendingCheckpoint]
+      .filter((c) => c !== null)
+      .map((c) => c.savedAt + SESSION_CHECKPOINT_RETENTION_MS);
+    if (dues.length > 0) this.ctx.storage.setAlarm(Math.min(...dues));
+  }
+
+  /**
+   * What a run's end does to the session checkpoints: its pending upload becomes the checkpoint
+   * if the run succeeded, and is discarded otherwise (as is any other pending one).
+   */
+  private settleSessionCheckpoint(
+    state: SessionState,
+    run: RunRef,
+    succeeded: boolean,
+  ): Partial<SessionState> {
+    const pending = state.pendingCheckpoint;
+    const own = pending !== null && isSameRun(pending.run, run.runId, run.attempt);
+    if (succeeded && own) {
+      // This run was handed the deck as it then was (see the Worker's continue), so its session
+      // has seen any quick edit made before it.
+      return {
+        lastCheckpoint: pending,
+        pendingCheckpoint: null,
+        deckEditedSinceCheckpoint: false,
+        persistence: { ...state.persistence, sessionSaved: "saved" },
+      };
     }
-    this.store.deleteCheckpointChunksExcept(0);
-    this.saveAndBroadcast({ ...state, lastCheckpoint: null });
+    return {
+      pendingCheckpoint: null,
+      deckEditedSinceCheckpoint: this.deckMovedPastCheckpoint(state, run),
+      persistence: own ? { ...state.persistence, sessionSaved: "discarded" } : state.persistence,
+    };
+  }
+
+  /** Save `next` and drop the chunks of every generation it no longer names. */
+  private saveCheckpoints(next: SessionState): SessionState {
+    const saved = this.saveAndBroadcast(next);
+    this.store.deleteCheckpointChunksExcept(
+      saved.lastCheckpoint?.generation ?? 0,
+      saved.pendingCheckpoint?.generation ?? 0,
+    );
+    this.scheduleCheckpointExpiry(saved);
+    return saved;
   }
 
   private readSessionCheckpoint(): Response {
@@ -205,19 +275,24 @@ export class ConversationCoordinator {
     });
   }
 
+  /** Drop every stored session: the runner found its own would never fit. */
   private dropSessionCheckpoint(): Response {
     if (this.checkpointUploadInProgress) return errorResponse(409, "checkpoint_upload_in_progress");
-    this.store.deleteCheckpointChunksExcept(0);
-    this.saveAndBroadcast({ ...this.store.getState()!, lastCheckpoint: null });
+    this.saveCheckpoints({
+      ...this.store.getState()!,
+      lastCheckpoint: null,
+      pendingCheckpoint: null,
+    });
     return new Response(null, { status: 204 });
   }
 
   private checkpointUploadInProgress = false;
 
   /**
-   * Store the body as a new generation of chunks and switch to it only once all of it is in, the
-   * size matches and the run is still the active one; until then the previous generation stays
-   * the one served, and whatever went wrong leaves nothing of the new one behind.
+   * Store the body as a new generation of chunks and make it the run's pending checkpoint only
+   * once all of it is in, the size matches and the run is still the active one. It replaces any
+   * earlier pending one; the checkpoint served stays until the run succeeds (see
+   * reconcileCompletedRun), and whatever went wrong leaves nothing of the new one behind.
    */
   private async writeSessionCheckpoint(run: RunRef, request: Request): Promise<Response> {
     const sha256 = request.headers.get(SESSION_SHA256_HEADER) ?? "";
@@ -231,12 +306,14 @@ export class ConversationCoordinator {
     if (this.checkpointUploadInProgress) return errorResponse(409, "checkpoint_upload_in_progress");
     this.checkpointUploadInProgress = true;
 
-    const served = this.store.getState()!.lastCheckpoint?.generation ?? 0;
-    const generation = served + 1;
+    const before = this.store.getState()!;
+    const current = before.lastCheckpoint?.generation ?? 0;
+    const pending = before.pendingCheckpoint?.generation ?? 0;
+    const generation = Math.max(current, pending) + 1;
     let committed = false;
     try {
       // Leftovers of an upload that never finished (the DO was evicted mid-way).
-      this.store.deleteCheckpointChunksExcept(served);
+      this.store.deleteCheckpointChunksExcept(current, pending);
       const received = await this.storeCheckpointChunks(generation, request.body, bytes);
       if (received !== bytes) return errorResponse(400, "checkpoint_size_mismatch");
       // The run may have been cancelled or completed while the body streamed in.
@@ -250,16 +327,8 @@ export class ConversationCoordinator {
         sha256,
         savedAt: this.nowSec() * 1000,
       };
-      // This run was handed the deck as it is now (see the Worker's continue), so its session
-      // has seen any quick edit made before it.
-      this.saveAndBroadcast({
-        ...this.store.getState()!,
-        lastCheckpoint: checkpoint,
-        deckEditedSinceCheckpoint: false,
-      });
+      this.saveCheckpoints({ ...this.store.getState()!, pendingCheckpoint: checkpoint });
       committed = true;
-      this.store.deleteCheckpointChunksExcept(generation);
-      this.ctx.storage.setAlarm(checkpoint.savedAt + SESSION_CHECKPOINT_RETENTION_MS);
       return Response.json({ ok: true, generation });
     } catch {
       return errorResponse(400, "checkpoint_upload_failed");
@@ -612,13 +681,14 @@ export class ConversationCoordinator {
     });
     this.broadcastToBrowsers({ type: "event", event });
 
+    // Only a successful run's session is resumed: GitHub's conclusion includes threat detection.
     const refreshed = this.store.getState()!;
-    const updated = this.saveAndBroadcast({
+    const updated = this.saveCheckpoints({
       ...refreshed,
+      ...this.settleSessionCheckpoint(refreshed, state.activeRun!, mappedStatus === "idle"),
       status: mappedStatus,
       activeRun: null,
       runnerConnection: "offline",
-      deckEditedSinceCheckpoint: this.deckMovedPastCheckpoint(refreshed, state.activeRun!),
     });
     return { ok: true, state: updated };
   }
@@ -707,14 +777,12 @@ export class ConversationCoordinator {
     // A dispatch still in flight loses its claim, so it cannot attach (see registerDispatchedRun).
     this.store.clearDispatchReservation();
     const refreshed = this.store.getState()!;
-    const updated = this.saveAndBroadcast({
+    const updated = this.saveCheckpoints({
       ...refreshed,
+      ...(active ? this.settleSessionCheckpoint(refreshed, active, false) : {}),
       status: "cancelled",
       activeRun: null,
       runnerConnection: "offline",
-      deckEditedSinceCheckpoint: active
-        ? this.deckMovedPastCheckpoint(refreshed, active)
-        : refreshed.deckEditedSinceCheckpoint,
     });
     return { state: updated, cancelled: true, cancelledRun: active ?? heldRun };
   }
@@ -971,12 +1039,12 @@ export class ConversationCoordinator {
           revision: state.revision,
           payload: {
             type: "persistence.update",
-            persistence: { sessionSaved: msg.sessionSaved ? "saved" : "failed" },
+            persistence: { sessionSaved: sessionSaveOnCompletion(state, msg) },
           },
         });
-        // The relay saved the checkpoint before sending this (sessionSaved says whether it
-        // landed), but the workflow still runs its closing jobs, so the run stays active as
-        // "finalizing" until GitHub reports it completed (see reconcileCompletedRun).
+        // The relay uploaded the session before sending this, but the workflow still runs its
+        // closing jobs (threat detection among them), so the run stays active as "finalizing"
+        // until GitHub reports how it ended (see reconcileCompletedRun).
         const finalizing = this.store.appendRunEvent({
           eventId: `finalizing:${msg.runId}:${msg.attempt}`,
           runId: msg.runId,

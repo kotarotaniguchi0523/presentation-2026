@@ -8,7 +8,6 @@ import {
   DEFAULT_CLAUDE_CONFIG_DIR,
   MAX_SESSION_RAW_BYTES,
   captureSessionCheckpoint,
-  hostSecrets,
   readSessionId,
   restoreSessionArchive,
   restoreSessionCheckpoint,
@@ -59,6 +58,12 @@ function sessionDir(): string {
   return dir;
 }
 
+/** A token shaped like a signed JWT carrying `claims`. */
+function jwt(claims: Record<string, unknown>): string {
+  const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  return `${part({ alg: "RS256", typ: "JWT" })}.${part(claims)}.${"s1gn4tur3_-".repeat(3)}`;
+}
+
 function filesUnder(root: string): Record<string, string> {
   const out: Record<string, string> = {};
   const walk = (rel: string) => {
@@ -95,7 +100,7 @@ describe("capturing the session", () => {
     const dir = sessionDir();
     const opened = vi.spyOn(fs, "openSync");
     const closed = vi.spyOn(fs, "closeSync");
-    const captured = captureSessionCheckpoint(dir, []);
+    const captured = captureSessionCheckpoint(dir);
     // Every file it opened, it closed
     expect(opened).toHaveBeenCalledTimes(6);
     expect(closed.mock.calls.map(([fd]) => fd)).toEqual(
@@ -125,39 +130,39 @@ describe("capturing the session", () => {
   });
 
   it("has nothing to keep without a session directory or a session.json", () => {
-    expect(captureSessionCheckpoint(path.join(tempDir(), "missing"), [])).toEqual({
+    expect(captureSessionCheckpoint(path.join(tempDir(), "missing"))).toEqual({
       kind: "none",
     });
     const dir = tempDir();
     write(dir, `projects/-work/${ID}.jsonl`, "x");
-    expect(captureSessionCheckpoint(dir, [])).toEqual({ kind: "none" });
+    expect(captureSessionCheckpoint(dir)).toEqual({ kind: "none" });
   });
 
   it("refuses a session whose transcript was never written: there is nothing to resume", () => {
     const dir = sessionDir();
     fs.rmSync(path.join(dir, `projects/-work/${ID}.jsonl`));
-    expect(captureSessionCheckpoint(dir, [])).toEqual({
+    expect(captureSessionCheckpoint(dir)).toEqual({
       kind: "refused",
       code: "session_checkpoint_incomplete",
       message: `Session ${ID} has no transcript to resume`,
     });
     // Its subagents' transcripts, or another directory's file of that name, are not it
     write(dir, `tasks/-work/${ID}.jsonl`, "{}");
-    expect(captureSessionCheckpoint(dir, []).kind).toBe("refused");
+    expect(captureSessionCheckpoint(dir).kind).toBe("refused");
     write(dir, `projects/${ID}.jsonl`, "{}");
-    expect(captureSessionCheckpoint(dir, []).kind).toBe("archive");
+    expect(captureSessionCheckpoint(dir).kind).toBe("archive");
   });
 
   it("refuses a session.json the bridge did not write", () => {
     const dir = tempDir();
     write(dir, "session.json", JSON.stringify({ version: 1, engine: "claude", id: "not-a-uuid" }));
-    expect(captureSessionCheckpoint(dir, [])).toEqual({
+    expect(captureSessionCheckpoint(dir)).toEqual({
       kind: "refused",
       code: "session_checkpoint_unsafe",
       message: "Invalid Claude session.json",
     });
     write(dir, "session.json", "{");
-    expect(captureSessionCheckpoint(dir, [])).toMatchObject({
+    expect(captureSessionCheckpoint(dir)).toMatchObject({
       kind: "refused",
       code: "session_checkpoint_unsafe",
     });
@@ -196,7 +201,7 @@ describe("capturing the session", () => {
     for (const [label, plant] of cases) {
       const dir = sessionDir();
       plant(dir);
-      const captured = captureSessionCheckpoint(dir, []);
+      const captured = captureSessionCheckpoint(dir);
       expect(captured, label).toMatchObject({
         kind: "refused",
         code: "session_checkpoint_unsafe",
@@ -209,7 +214,7 @@ describe("capturing the session", () => {
     const target = sessionDir();
     const link = path.join(tempDir(), "claude");
     fs.symlinkSync(target, link);
-    expect(captureSessionCheckpoint(link, [])).toEqual({
+    expect(captureSessionCheckpoint(link)).toEqual({
       kind: "refused",
       code: "session_checkpoint_unsafe",
       message: "The session directory is not a directory",
@@ -219,29 +224,75 @@ describe("capturing the session", () => {
     const fifo = path.join(dir, `tasks/${ID}/pipe`);
     const { status } = spawnSync("mkfifo", [fifo]);
     expect(status).toBe(0);
-    expect(captureSessionCheckpoint(dir, [])).toEqual({
+    expect(captureSessionCheckpoint(dir)).toEqual({
       kind: "refused",
       code: "session_checkpoint_unsafe",
       message: `Session path tasks/${ID}/pipe is not a regular file`,
     });
   });
 
-  it("refuses a session holding a secret of the runner's, but not a token-shaped string", () => {
+  it.each([
+    ["an Anthropic API key", `sk-ant-api03-${"A1b2_C3d-".repeat(10)}`],
+    ["a GitHub token", `ghp_${"a1B2c3D4e5".repeat(3)}a1B2c3`],
+    ["a GitHub token", `ghs_${"Z".repeat(36)}`],
+    ["a GitHub token", `gho_${"0".repeat(36)}`],
+    ["a GitHub token", `ghu_${"x".repeat(36)}`],
+    ["a GitHub token", `ghr_${"y".repeat(36)}`],
+    ["a GitHub fine-grained token", `github_pat_${"A".repeat(22)}_${"b".repeat(59)}`],
+    ["a GitHub token", `ghs_${"Q".repeat(40)}`],
+    [
+      "a GitHub Actions token",
+      jwt({ iss: "https://token.actions.githubusercontent.com", sub: "repo:o/r:ref:main" }),
+    ],
+    ["a GitHub Actions token", jwt({ iss: "https://vstoken.actions.githubusercontent.com" })],
+    ["a private key", "-----BEGIN RSA PRIVATE KEY-----"],
+    ["a private key", "-----BEGIN OPENSSH PRIVATE KEY-----"],
+    ["a private key", "-----BEGIN PRIVATE KEY-----"],
+  ])("refuses a session holding %s", (kind, credential) => {
     const dir = sessionDir();
-    const token = ["ghp", "1234567890abcdefghijklmnopqrst"].join("_");
-    write(dir, `projects/-work/${ID}.jsonl`, `{"text":"example ${token}"}\n`);
-    expect(captureSessionCheckpoint(dir, ["runner-secret-value"]).kind).toBe("archive");
-
-    write(dir, `tasks/${ID}/1.json`, '{"leak":"runner-secret-value"}');
-    expect(captureSessionCheckpoint(dir, ["runner-secret-value"])).toEqual({
+    write(dir, `tasks/${ID}/1.json`, JSON.stringify({ text: `see ${credential} here` }));
+    expect(captureSessionCheckpoint(dir)).toEqual({
       kind: "refused",
       code: "session_checkpoint_contains_credential",
-      message: `Session file tasks/${ID}/1.json contains a credential held by the runner`,
+      message: `Session file tasks/${ID}/1.json contains ${kind}`,
     });
-    // Only the resumed session's files are read, so another session's content does not count
-    write(dir, `tasks/${ID}/1.json`, "{}");
-    write(dir, `tasks/${OTHER}/1.json`, "runner-secret-value");
-    expect(captureSessionCheckpoint(dir, ["runner-secret-value"]).kind).toBe("archive");
+  });
+
+  it.each([
+    ["a short example token", `ghp_${"a".repeat(25)}`],
+    ["a token one character short", `ghp_${"a".repeat(35)}`],
+    ["an unrecognized prefix", `ghx_${"a".repeat(36)}`],
+    ["an Anthropic-looking key too short", `sk-ant-api03-${"a".repeat(19)}`],
+    ["two JWT-looking segments", `eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJyZXBvIn0`],
+    ["jwt.io's example token", jwt({ sub: "1234567890", name: "John Doe", iat: 1516239022 })],
+    ["a token from another issuer", jwt({ iss: "https://accounts.example.com" })],
+    [
+      "a token naming the issuer as a prefix",
+      jwt({ iss: "https://token.actions.githubusercontent.com.evil" }),
+    ],
+    ["a token with no JSON payload", `eyJhbGciOiJIUzI1NiJ9.eyJub3QganNvbg.${"s".repeat(16)}`],
+    ["a token whose issuer is not a string", jwt({ iss: 7 })],
+    ["a public key", "-----BEGIN PUBLIC KEY-----"],
+  ])("keeps a session holding only %s", (_label, text) => {
+    const dir = sessionDir();
+    write(dir, `projects/-work/${ID}.jsonl`, `${JSON.stringify({ text })}\n`);
+    expect(captureSessionCheckpoint(dir).kind).toBe("archive");
+  });
+
+  it("finds a credential at the start of a line in the JSONL transcript", () => {
+    const dir = sessionDir();
+    const token = `ghp_${"a1B2c3D4e5".repeat(3)}a1B2c3`;
+    write(dir, `projects/-work/${ID}.jsonl`, `${JSON.stringify({ content: `.env:\n${token}` })}\n`);
+    expect(captureSessionCheckpoint(dir)).toMatchObject({
+      kind: "refused",
+      code: "session_checkpoint_contains_credential",
+    });
+  });
+
+  it("looks only at the resumed session's files", () => {
+    const dir = sessionDir();
+    write(dir, `tasks/${OTHER}/1.json`, `ghs_${"Z".repeat(36)}`);
+    expect(captureSessionCheckpoint(dir).kind).toBe("archive");
   });
 
   it("refuses a session over the raw size limit, and keeps one exactly at it", () => {
@@ -258,9 +309,9 @@ describe("capturing the session", () => {
       .map((rel) => fs.statSync(path.join(dir, rel)).size)
       .reduce((a, b) => a + b, 0);
     write(dir, `projects/-work/${ID}/big.bin`, Buffer.alloc(MAX_SESSION_RAW_BYTES - keptSoFar));
-    expect(captureSessionCheckpoint(dir, []).kind).toBe("archive");
+    expect(captureSessionCheckpoint(dir).kind).toBe("archive");
     write(dir, `projects/-work/${ID}/big.bin`, Buffer.alloc(MAX_SESSION_RAW_BYTES - keptSoFar + 1));
-    expect(captureSessionCheckpoint(dir, [])).toEqual({
+    expect(captureSessionCheckpoint(dir)).toEqual({
       kind: "refused",
       code: "session_checkpoint_too_large",
       // Whichever file is read last pushes it over
@@ -277,7 +328,7 @@ describe("capturing the session", () => {
     for (let i = 0; i < noise.length; i += 4)
       noise.writeUInt32LE((Math.random() * 2 ** 32) >>> 0, i);
     write(dir, `projects/-work/${ID}/noise.bin`, noise);
-    const captured = captureSessionCheckpoint(dir, []);
+    const captured = captureSessionCheckpoint(dir);
     expect(captured).toMatchObject({
       kind: "refused",
       code: "session_checkpoint_too_large",
@@ -291,9 +342,9 @@ describe("capturing the session", () => {
 
   it("keeps an archive exactly at the given limit and refuses one a byte over it", () => {
     const dir = sessionDir();
-    const size = archiveOf(captureSessionCheckpoint(dir, [])).byteLength;
-    expect(captureSessionCheckpoint(dir, [], size).kind).toBe("archive");
-    expect(captureSessionCheckpoint(dir, [], size - 1)).toEqual({
+    const size = archiveOf(captureSessionCheckpoint(dir)).byteLength;
+    expect(captureSessionCheckpoint(dir, size).kind).toBe("archive");
+    expect(captureSessionCheckpoint(dir, size - 1)).toEqual({
       kind: "refused",
       code: "session_checkpoint_too_large",
       message: `The compressed session is ${size} bytes, over the ${size - 1}-byte limit`,
@@ -312,7 +363,7 @@ describe("capturing the session", () => {
       return original(file, flags, mode);
     }) as typeof fs.openSync);
     try {
-      expect(captureSessionCheckpoint(dir, [])).toEqual({
+      expect(captureSessionCheckpoint(dir)).toEqual({
         kind: "unreadable",
         message: "EACCES: permission denied",
       });
@@ -348,7 +399,7 @@ describe("capturing the session", () => {
       return original(file, flags, mode);
     }) as typeof fs.openSync);
     try {
-      expect(captureSessionCheckpoint(dir, [])).toEqual({
+      expect(captureSessionCheckpoint(dir)).toEqual({
         kind: "refused",
         code: "session_checkpoint_unsafe",
         message: `Session path projects/-work/${ID}.jsonl ${reason}`,
@@ -356,21 +407,6 @@ describe("capturing the session", () => {
     } finally {
       open.mockRestore();
     }
-  });
-
-  it("takes as secrets the host environment's credential-named values of 8 characters or more", () => {
-    expect(
-      hostSecrets({
-        ACTIONS_ID_TOKEN_REQUEST_TOKEN: "abcdefgh",
-        MY_API_KEY: "12345678",
-        SOME_SECRET: "1234567",
-        DB_PASSWORD: "hunter22",
-        AWS_CREDENTIALS: "credential",
-        lower_token: "tokentoken",
-        PATH: "/usr/bin:/bin",
-        UNSET_TOKEN: undefined,
-      }),
-    ).toEqual(["abcdefgh", "12345678", "hunter22", "credential", "tokentoken"]);
   });
 });
 
@@ -500,7 +536,7 @@ describe("restoring an archive", () => {
 
   it("never writes over a file already there", () => {
     const dir = sessionDir();
-    const archive = archiveOf(captureSessionCheckpoint(dir, []));
+    const archive = archiveOf(captureSessionCheckpoint(dir));
     expect(() => restoreSessionArchive(archive, dir)).toThrow(/EEXIST/);
   });
 });
@@ -559,7 +595,7 @@ describe("saving the checkpoint", () => {
       new Response(null, { status: 503 }),
       Response.json({ ok: true }),
     ]);
-    expect(await saveSessionCheckpoint(ARCHIVE, ep)).toEqual({ saved: true });
+    expect(await saveSessionCheckpoint(ARCHIVE, ep)).toEqual({ status: "uploaded" });
     expect(calls).toEqual([
       {
         method: "PUT",
@@ -584,7 +620,7 @@ describe("saving the checkpoint", () => {
       new TypeError("reset"),
       new Response(null, { status: 200 }),
     ]);
-    expect(await saveSessionCheckpoint(ARCHIVE, twice.ep)).toEqual({ saved: true });
+    expect(await saveSessionCheckpoint(ARCHIVE, twice.ep)).toEqual({ status: "uploaded" });
     expect(twice.calls).toHaveLength(3);
 
     const down = endpoint([
@@ -593,7 +629,7 @@ describe("saving the checkpoint", () => {
       new Response(null, { status: 503 }),
     ]);
     expect(await saveSessionCheckpoint(ARCHIVE, down.ep)).toEqual({
-      saved: false,
+      status: "failed",
       code: "session_checkpoint_not_saved",
       message: "The Worker refused the session checkpoint (503)",
     });
@@ -601,7 +637,7 @@ describe("saving the checkpoint", () => {
 
     const offline = endpoint([new TypeError("a"), new TypeError("b")], 2);
     expect(await saveSessionCheckpoint(ARCHIVE, offline.ep)).toEqual({
-      saved: false,
+      status: "failed",
       code: "session_checkpoint_not_saved",
       message: "The session checkpoint could not be sent: b",
     });
@@ -615,7 +651,7 @@ describe("saving the checkpoint", () => {
     ]);
     ep.retryDelayMs = 40;
     const started = Date.now();
-    expect(await saveSessionCheckpoint(ARCHIVE, ep)).toEqual({ saved: true });
+    expect(await saveSessionCheckpoint(ARCHIVE, ep)).toEqual({ status: "uploaded" });
     // 40 ms, then 80 ms
     expect(Date.now() - started).toBeGreaterThanOrEqual(115);
   });
@@ -632,7 +668,7 @@ describe("saving the checkpoint", () => {
         })) as typeof fetch,
     };
     expect(await saveSessionCheckpoint(ARCHIVE, hanging)).toEqual({
-      saved: false,
+      status: "failed",
       code: "session_checkpoint_not_saved",
       message: expect.stringMatching(/^The session checkpoint could not be sent: .*time/i),
     });
@@ -641,7 +677,7 @@ describe("saving the checkpoint", () => {
   it("does not retry a refusal that will not change, such as a run no longer active", async () => {
     const { ep, calls } = endpoint([new Response(null, { status: 403 })]);
     expect(await saveSessionCheckpoint(ARCHIVE, ep)).toEqual({
-      saved: false,
+      status: "failed",
       code: "session_checkpoint_not_saved",
       message: "The Worker refused the session checkpoint (403)",
     });
@@ -654,7 +690,7 @@ describe("saving the checkpoint", () => {
       new Response(null, { status: 204 }),
     ]);
     expect(await saveSessionCheckpoint(ARCHIVE, ep)).toEqual({
-      saved: false,
+      status: "failed",
       code: "session_checkpoint_too_large",
       message:
         "The Worker refused the session checkpoint as too large; the next run starts a new session",
@@ -665,34 +701,46 @@ describe("saving the checkpoint", () => {
     ]);
   });
 
-  it("drops the stored checkpoint for a session it refused to keep, and says if that failed", async () => {
+  it("keeps the stored checkpoint for a session it refused to keep, sending nothing", async () => {
+    for (const code of [
+      "session_checkpoint_contains_credential",
+      "session_checkpoint_unsafe",
+      "session_checkpoint_incomplete",
+    ] as const) {
+      const none = endpoint([]);
+      expect(
+        await saveSessionCheckpoint({ kind: "refused", code, message: "Why" }, none.ep),
+      ).toEqual({ status: "failed", code, message: "Why; the stored checkpoint is kept" });
+      expect(none.calls).toEqual([]);
+    }
+  });
+
+  it("drops the stored checkpoint for a session too large to ever fit, and says if that failed", async () => {
     const refused: CapturedCheckpoint = {
       kind: "refused",
-      code: "session_checkpoint_contains_credential",
-      message: "Session file x contains a credential held by the runner",
+      code: "session_checkpoint_too_large",
+      message: "The session is over the limit",
     };
     const ok = endpoint([new Response(null, { status: 204 })]);
     expect(await saveSessionCheckpoint(refused, ok.ep)).toEqual({
-      saved: false,
-      code: "session_checkpoint_contains_credential",
-      message:
-        "Session file x contains a credential held by the runner; the next run starts a new session",
+      status: "failed",
+      code: "session_checkpoint_too_large",
+      message: "The session is over the limit; the next run starts a new session",
     });
     expect(ok.calls.map((c) => c.method)).toEqual(["DELETE"]);
 
     const failing = endpoint([new Response(null, { status: 403 })]);
     expect(await saveSessionCheckpoint(refused, failing.ep)).toMatchObject({
-      message:
-        "Session file x contains a credential held by the runner; dropping the stored checkpoint failed (403)",
+      message: "The session is over the limit; dropping the stored checkpoint failed (403)",
     });
   });
 
   it("sends nothing when there is no session, or reports one it could not read", async () => {
     const none = endpoint([]);
-    expect(await saveSessionCheckpoint({ kind: "none" }, none.ep)).toEqual({ saved: false });
+    expect(await saveSessionCheckpoint({ kind: "none" }, none.ep)).toEqual({ status: "none" });
     expect(await saveSessionCheckpoint({ kind: "unreadable", message: "EACCES" }, none.ep)).toEqual(
       {
-        saved: false,
+        status: "failed",
         code: "session_checkpoint_not_saved",
         message: "The session could not be read: EACCES",
       },
@@ -714,7 +762,7 @@ describe("restoring the checkpoint", () => {
   }
 
   it("restores the conversation's session for the bridge to resume", async () => {
-    const archive = archiveOf(captureSessionCheckpoint(sessionDir(), []));
+    const archive = archiveOf(captureSessionCheckpoint(sessionDir()));
     const target = path.join(tempDir(), "claude");
     const { ep, calls } = endpoint([new Response(null, { status: 500 }), served(archive)]);
     await expect(restoreSessionCheckpoint(target, ep)).resolves.toBe("restored");
@@ -769,7 +817,7 @@ describe("restoring the checkpoint", () => {
 
   it("fails without dropping a good checkpoint when this runner cannot write it", async () => {
     const dir = sessionDir();
-    const archive = archiveOf(captureSessionCheckpoint(dir, []));
+    const archive = archiveOf(captureSessionCheckpoint(dir));
     // The session is already there: writing over it is refused
     const { ep, calls } = endpoint([served(archive)]);
     await expect(restoreSessionCheckpoint(dir, ep)).rejects.toThrow(/EEXIST/);
@@ -777,7 +825,7 @@ describe("restoring the checkpoint", () => {
   });
 
   it("fetches a checkpoint damaged on the way once more, and restores it if it arrives whole", async () => {
-    const archive = archiveOf(captureSessionCheckpoint(sessionDir(), []));
+    const archive = archiveOf(captureSessionCheckpoint(sessionDir()));
     const target = path.join(tempDir(), "claude");
     const { ep, calls } = endpoint([
       served(archive, { [SESSION_BYTES_HEADER]: String(archive.byteLength + 1) }),
@@ -789,7 +837,7 @@ describe("restoring the checkpoint", () => {
   });
 
   it("drops a checkpoint damaged twice, so the next run starts afresh", async () => {
-    const archive = archiveOf(captureSessionCheckpoint(sessionDir(), []));
+    const archive = archiveOf(captureSessionCheckpoint(sessionDir()));
     const target = path.join(tempDir(), "claude");
     for (const damaged of [
       () => served(archive, { [SESSION_BYTES_HEADER]: String(archive.byteLength + 1) }),

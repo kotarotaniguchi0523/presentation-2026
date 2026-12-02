@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import * as v from "valibot";
+import { findCredential } from "./redact";
 import {
   MAX_SESSION_CHECKPOINT_BYTES,
   SESSION_BYTES_HEADER,
@@ -101,22 +102,6 @@ class Refusal extends Error {
 }
 
 /**
- * Values of the host's environment that look like secrets. A session containing one exactly is
- * not kept. Generic token patterns are not refused: they fire on example tokens in files Claude
- * read, and the checkpoint is stored privately, unlike the run's logs.
- */
-export function hostSecrets(env: NodeJS.ProcessEnv): string[] {
-  return Object.entries(env)
-    .filter(
-      ([name, value]) =>
-        /TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL/i.test(name) &&
-        value !== undefined &&
-        value.length >= 8,
-    )
-    .map(([, value]) => value!);
-}
-
-/**
  * Every entry under `relative` that is not a directory (relative paths), refusing symbolic links
  * anywhere; what is kept is checked to be a regular file when it is read.
  */
@@ -190,7 +175,6 @@ function serialize(files: Array<{ path: string; data: Buffer }>): Buffer {
  */
 export function captureSessionCheckpoint(
   sessionDir: string,
-  secrets: readonly string[],
   maxArchiveBytes = MAX_SESSION_CHECKPOINT_BYTES,
 ): CapturedCheckpoint {
   try {
@@ -231,10 +215,12 @@ export function captureSessionCheckpoint(
       return { path: rel, data };
     });
     for (const file of files) {
-      if (secrets.some((secret) => file.data.includes(secret))) {
+      // latin1 maps every byte to one character: no decoding work, and ASCII tokens match as is.
+      const credential = findCredential(file.data.toString("latin1"));
+      if (credential) {
         throw new Refusal(
           "session_checkpoint_contains_credential",
-          `Session file ${file.path} contains a credential held by the runner`,
+          `Session file ${file.path} contains ${credential}`,
         );
       }
     }
@@ -379,24 +365,29 @@ async function request(
 
 const transient = (status: number) => status >= 500 || status === 409;
 
-export type SaveOutcome = { saved: true } | { saved: false; code?: string; message?: string };
+/** How a run's session checkpoint went, as `runner.complete` reports it. */
+export interface SaveOutcome {
+  status: "uploaded" | "failed" | "none";
+  /** Why it was not uploaded, for the run's error event. */
+  code?: string;
+  message?: string;
+}
 
 /**
- * Upload a captured checkpoint and wait for the Worker to confirm it is the one the next run gets.
- * A refusal drops the stored checkpoint instead: it would recur on every later save and pin the
- * conversation to an ever older one, while without one the next run is handed the current deck.
+ * Upload a captured checkpoint and wait for the Worker to confirm it as the run's pending one.
+ * A refused session keeps the stored checkpoint, except one too large to ever fit: the session
+ * resumed from it only grows, so it is dropped and the next run starts a new session.
  */
 export async function saveSessionCheckpoint(
   captured: CapturedCheckpoint,
   endpoint: CheckpointEndpoint,
 ): Promise<SaveOutcome> {
-  if (captured.kind === "none") return { saved: false };
+  if (captured.kind === "none") return { status: "none" };
   if (captured.kind === "unreadable") {
-    return {
-      saved: false,
-      code: "session_checkpoint_not_saved",
-      message: `The session could not be read: ${captured.message}`,
-    };
+    return failed(
+      "session_checkpoint_not_saved",
+      `The session could not be read: ${captured.message}`,
+    );
   }
   try {
     if (captured.kind === "archive") {
@@ -413,13 +404,12 @@ export async function saveSessionCheckpoint(
         },
         transient,
       );
-      if (res.ok) return { saved: true };
+      if (res.ok) return { status: "uploaded" };
       if (res.status !== 413) {
-        return {
-          saved: false,
-          code: "session_checkpoint_not_saved",
-          message: `The Worker refused the session checkpoint (${res.status})`,
-        };
+        return failed(
+          "session_checkpoint_not_saved",
+          `The Worker refused the session checkpoint (${res.status})`,
+        );
       }
       captured = {
         kind: "refused",
@@ -427,19 +417,24 @@ export async function saveSessionCheckpoint(
         message: "The Worker refused the session checkpoint as too large",
       };
     }
+    if (captured.code !== "session_checkpoint_too_large") {
+      return failed(captured.code, `${captured.message}; the stored checkpoint is kept`);
+    }
     const res = await request(endpoint, { method: "DELETE" }, transient);
-    return {
-      saved: false,
-      code: captured.code,
-      message: `${captured.message}; ${res.ok ? "the next run starts a new session" : `dropping the stored checkpoint failed (${res.status})`}`,
-    };
+    return failed(
+      captured.code,
+      `${captured.message}; ${res.ok ? "the next run starts a new session" : `dropping the stored checkpoint failed (${res.status})`}`,
+    );
   } catch (err) {
-    return {
-      saved: false,
-      code: "session_checkpoint_not_saved",
-      message: `The session checkpoint could not be sent: ${err instanceof Error ? err.message : String(err)}`,
-    };
+    return failed(
+      "session_checkpoint_not_saved",
+      `The session checkpoint could not be sent: ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
+}
+
+function failed(code: string, message: string): SaveOutcome {
+  return { status: "failed", code, message };
 }
 
 /** A stored checkpoint that will not restore however often it is fetched. */

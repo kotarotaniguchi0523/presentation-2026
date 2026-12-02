@@ -281,8 +281,6 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
             url: sessionUrlFromWorkerWsUrl(runnerUrl1),
             getOidcToken: async () => "test-oidc-token",
           },
-          // Only exact host secrets refuse a save; the token-shaped text the user typed does not
-          secrets: [dummyAnthropicKey],
         },
       });
 
@@ -326,15 +324,19 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
       expect(fs.existsSync(sessionJsonPath)).toBe(true);
       const savedSession = JSON.parse(fs.readFileSync(sessionJsonPath, "utf8")) as { id: string };
 
-      // The relay saved the checkpoint before reporting the run complete; GitHub then reports
-      // the workflow done
+      // The relay uploaded the session before reporting the run complete; it becomes the
+      // checkpoint once GitHub reports the workflow succeeded
       expect(coord.getSnapshot()!.state).toMatchObject({
         status: "finalizing",
+        lastCheckpoint: null,
+        pendingCheckpoint: { run: { runId: 501 } },
+        persistence: { sessionSaved: "pending" },
+      });
+      coord.reconcileCompletedRun(501, 1, "success");
+      expect(coord.getSnapshot()!.state).toMatchObject({
         lastCheckpoint: { run: { runId: 501 } },
         persistence: { sessionSaved: "saved" },
       });
-      coord.reconcileCompletedRun(501, 1, "success");
-      expect(coord.getSnapshot()!.state.lastCheckpoint?.run.runId).toBe(501);
 
       // --- RUN 2: Resume exact native session in a new run ---
       coord.reserveDispatch("init-2");
@@ -563,7 +565,6 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
             url: sessionUrlFromWorkerWsUrl(runnerUrl),
             getOidcToken: async () => "test-oidc-token",
           },
-          secrets: [],
         },
       });
 
@@ -591,7 +592,7 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
       expect(fs.existsSync(path.join(sessionDir, "session.json"))).toBe(true);
       expect(coord.getSnapshot()!.state).toMatchObject({
         status: "finalizing",
-        persistence: { sessionSaved: "saved" },
+        persistence: { sessionSaved: "pending" },
       });
       expect(errorCodes).toEqual(["run_closing"]);
       expect(lateAckStages).toEqual(["do_accepted"]);
@@ -889,7 +890,7 @@ describe("Host relay: saving the session checkpoint when Claude exits", () => {
       runId: 801,
       attempt: 1,
       getOidcToken: async () => "t",
-      session: { dir: sessionDir, endpoint, secrets: [] },
+      session: { dir: sessionDir, endpoint },
       saveTimeoutMs,
     });
     const bridge = net.createConnection(ipcSocketPath);
@@ -937,7 +938,7 @@ describe("Host relay: saving the session checkpoint when Claude exits", () => {
       await until(() => h.fromRelay.some((m) => m.type === "complete.ack"));
       await until(() => h.coord.getState()!.status === "finalizing");
       expect(uploads).toBe(0);
-      expect(h.coord.getState()!.persistence.sessionSaved).toBe("failed");
+      expect(h.coord.getState()!.persistence.sessionSaved).toBe("none");
       h.bridgeExits();
       await h.relay.close();
     } finally {

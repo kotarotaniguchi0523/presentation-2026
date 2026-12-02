@@ -19,6 +19,8 @@ import {
 
 const NOW_SEC = 1_700_000_000;
 const RUN: RunRef = { repositoryId: "repo-1", runId: 501, attempt: 1 };
+const RUN2: RunRef = { ...RUN, runId: 502 };
+const RUN3: RunRef = { ...RUN, runId: 503 };
 
 class Socket implements WebSocketLike {
   sent: string[] = [];
@@ -41,13 +43,14 @@ class Socket implements WebSocketLike {
 /** A conversation whose run RUN is dispatched (and may restore or save its session). */
 function setup() {
   const storage = createFakeDoStorage();
-  const sockets: Socket[] = [];
+  const sockets: Array<{ ws: Socket; tags: string[] }> = [];
   let nowSec = NOW_SEC;
   const coord = new ConversationCoordinator(
     {
       storage,
-      acceptWebSocket: (ws) => void sockets.push(ws as Socket),
-      getWebSockets: () => sockets.filter((s) => !s.closed),
+      acceptWebSocket: (ws, tags = []) => void sockets.push({ ws: ws as Socket, tags }),
+      getWebSockets: (tag) =>
+        sockets.filter((s) => !s.ws.closed && (!tag || s.tags.includes(tag))).map((s) => s.ws),
     },
     () => nowSec,
   );
@@ -69,27 +72,39 @@ function setup() {
     ).toBe(true);
   };
   dispatch(RUN, "m-1");
-  /** The run reports Claude's exit (it is then finalizing) and GitHub reports it done. */
-  const finish = (run: RunRef, conclusion = "success", finalJsx?: string) => {
+  /** The run reports Claude's exit (it is then finalizing). */
+  const complete = (
+    run: RunRef,
+    {
+      finalJsx,
+      sessionCheckpoint = "uploaded",
+    }: { finalJsx?: string; sessionCheckpoint?: string } = {},
+  ) => {
     const runner = new Socket();
     coord.attachSocket(runner, { role: "runner", connectedAt: "", ...run });
     coord.handleWebSocketMessage(
       runner,
-      JSON.stringify({
-        type: "runner.complete",
-        ...run,
-        exitCode: 0,
-        sessionSaved: true,
-        finalJsx,
-      }),
+      JSON.stringify({ type: "runner.complete", ...run, exitCode: 0, sessionCheckpoint, finalJsx }),
     );
+  };
+  /** The run reports Claude's exit and GitHub reports how the workflow ended. */
+  const finish = (run: RunRef, conclusion = "success", finalJsx?: string) => {
+    complete(run, { finalJsx });
     coord.reconcileCompletedRun(run.runId, run.attempt, conclusion);
+  };
+  /** `run` saves `data` and succeeds, so it is the checkpoint; then `next` is dispatched. */
+  const adopt = async (run: RunRef, data: Uint8Array, next: RunRef) => {
+    expect((await putCheckpoint(coord, run, data)).status).toBe(200);
+    finish(run);
+    dispatch(next, `m-${next.runId}`);
   };
   return {
     coord,
     storage,
     dispatch,
+    complete,
     finish,
+    adopt,
     setNow: (sec: number) => void (nowSec = sec),
   };
 }
@@ -149,14 +164,40 @@ function upload(
   );
 }
 
+const chunkRows = (storage: ReturnType<typeof createFakeDoStorage>) =>
+  storage.sql
+    .exec("SELECT generation, COUNT(*) AS n FROM session_checkpoint_chunks GROUP BY generation")
+    .toArray();
+
+/** A body that sends `data` and then waits for `release()` before ending. */
+function heldBody(data: Uint8Array) {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let sent = false;
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (sent) {
+        await held;
+        controller.close();
+        return;
+      }
+      sent = true;
+      controller.enqueue(data);
+    },
+  });
+  return { body, release };
+}
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
 describe("Session checkpoint in the conversation DO", () => {
   it("has nothing to restore before a run saves one", async () => {
     const { coord } = setup();
     expect(await restore(coord)).toMatchObject({ status: 204, body: new Uint8Array() });
   });
 
-  it("stores an upload in chunks, serves it back whole and expires it 90 days later", async () => {
-    const { coord, storage } = setup();
+  it("holds an upload as the run's pending checkpoint, never serves it, and adopts it once the run succeeds", async () => {
+    const { coord, storage, finish, dispatch } = setup();
     const data = bytes(2 * SESSION_CHECKPOINT_CHUNK_BYTES + 5);
     const res = await putCheckpoint(coord, RUN, data);
     expect(res.status).toBe(200);
@@ -168,7 +209,7 @@ describe("Session checkpoint in the conversation DO", () => {
       sha256: sha256Hex(data),
       savedAt: NOW_SEC * 1000,
     };
-    expect(coord.getState()!.lastCheckpoint).toEqual(checkpoint);
+    expect(coord.getState()).toMatchObject({ lastCheckpoint: null, pendingCheckpoint: checkpoint });
     expect(storage.alarms).toEqual([NOW_SEC * 1000 + SESSION_CHECKPOINT_RETENTION_MS]);
     expect(SESSION_CHECKPOINT_RETENTION_MS).toBe(90 * 24 * 60 * 60 * 1000);
     // Three rows: two full chunks and the 5-byte rest
@@ -181,7 +222,17 @@ describe("Session checkpoint in the conversation DO", () => {
       { idx: 1, n: SESSION_CHECKPOINT_CHUNK_BYTES },
       { idx: 2, n: 5 },
     ]);
-    expect(await restore(coord)).toEqual({
+    // Not served while pending
+    expect((await restore(coord)).status).toBe(204);
+
+    finish(RUN);
+    expect(coord.getState()).toMatchObject({
+      lastCheckpoint: checkpoint,
+      pendingCheckpoint: null,
+      persistence: { sessionSaved: "saved" },
+    });
+    dispatch(RUN2, "m-2");
+    expect(await restore(coord, RUN2)).toEqual({
       status: 200,
       body: data,
       sha256: sha256Hex(data),
@@ -191,7 +242,7 @@ describe("Session checkpoint in the conversation DO", () => {
   });
 
   it("joins a body that arrives in odd pieces into whole chunks, with no empty last one", async () => {
-    const { coord, storage } = setup();
+    const { coord, storage, finish, dispatch } = setup();
     const data = bytes(SESSION_CHECKPOINT_CHUNK_BYTES * 2);
     const pieces = [
       data.subarray(0, 3),
@@ -203,48 +254,159 @@ describe("Session checkpoint in the conversation DO", () => {
       bytes: String(data.byteLength),
     });
     expect(res.status).toBe(200);
-    expect(
-      storage.sql.exec("SELECT COUNT(*) AS n FROM session_checkpoint_chunks").toArray(),
-    ).toEqual([{ n: 2 }]);
-    expect((await restore(coord)).body).toEqual(data);
+    expect(chunkRows(storage)).toEqual([{ generation: 1, n: 2 }]);
+    finish(RUN);
+    dispatch(RUN2, "m-2");
+    expect((await restore(coord, RUN2)).body).toEqual(data);
   });
 
-  it("replaces the previous generation only once the new one has fully landed", async () => {
-    const { coord, storage, dispatch, finish } = setup();
+  it("keeps serving the previous checkpoint until the run that replaces it succeeds", async () => {
+    const { coord, storage, adopt, finish, dispatch } = setup();
     const first = bytes(10, 1);
-    expect((await putCheckpoint(coord, RUN, first)).status).toBe(200);
-    finish(RUN);
-    const run2 = { ...RUN, runId: 502 };
-    dispatch(run2, "m-2");
-    expect((await restore(coord, run2)).body).toEqual(first);
+    await adopt(RUN, first, RUN2);
+    expect((await restore(coord, RUN2)).body).toEqual(first);
 
     const second = bytes(20, 2);
-    expect(await (await putCheckpoint(coord, run2, second)).json()).toEqual({
+    expect(await (await putCheckpoint(coord, RUN2, second)).json()).toEqual({
       ok: true,
       generation: 2,
     });
-    expect(coord.getState()!.lastCheckpoint).toMatchObject({ run: run2, generation: 2 });
-    expect((await restore(coord, run2)).body).toEqual(second);
-    expect(
-      storage.sql.exec("SELECT DISTINCT generation FROM session_checkpoint_chunks").toArray(),
-    ).toEqual([{ generation: 2 }]);
+    expect(coord.getState()).toMatchObject({
+      lastCheckpoint: { run: RUN, generation: 1 },
+      pendingCheckpoint: { run: RUN2, generation: 2 },
+    });
+    expect((await restore(coord, RUN2)).body).toEqual(first);
+    expect(chunkRows(storage)).toEqual([
+      { generation: 1, n: 1 },
+      { generation: 2, n: 1 },
+    ]);
+
+    finish(RUN2);
+    expect(coord.getState()).toMatchObject({
+      lastCheckpoint: { run: RUN2, generation: 2 },
+      pendingCheckpoint: null,
+    });
+    expect(chunkRows(storage)).toEqual([{ generation: 2, n: 1 }]);
+    dispatch(RUN3, "m-3");
+    expect((await restore(coord, RUN3)).body).toEqual(second);
   });
 
-  describe("a partial or bad upload never replaces the previous generation", () => {
+  describe("a run that does not succeed never replaces the checkpoint", () => {
+    async function withPending() {
+      const env = setup();
+      const first = bytes(10, 1);
+      await env.adopt(RUN, first, RUN2);
+      expect((await putCheckpoint(env.coord, RUN2, bytes(20, 2))).status).toBe(200);
+      const expectPreviousKept = async () => {
+        expect(env.coord.getState()).toMatchObject({
+          lastCheckpoint: { run: RUN, generation: 1 },
+          pendingCheckpoint: null,
+          // Its session is older than the deck it left behind: the next run is handed the deck
+          deckEditedSinceCheckpoint: true,
+        });
+        expect(chunkRows(env.storage)).toEqual([{ generation: 1, n: 1 }]);
+        env.dispatch(RUN3, "m-3");
+        expect((await restore(env.coord, RUN3)).body).toEqual(first);
+      };
+      return { ...env, expectPreviousKept };
+    }
+
+    it.each([
+      ["failed (threat detection included: it fails the workflow)", "failure"],
+      ["was cancelled on GitHub", "cancelled"],
+      ["ended with no conclusion", null],
+    ])("when its workflow %s", async (_label, conclusion) => {
+      const { coord, complete, expectPreviousKept } = await withPending();
+      complete(RUN2);
+      expect(coord.getState()!.persistence.sessionSaved).toBe("pending");
+      coord.reconcileCompletedRun(RUN2.runId, RUN2.attempt, conclusion);
+      expect(coord.getState()!.persistence.sessionSaved).toBe("discarded");
+      await expectPreviousKept();
+    });
+
+    it("when the user cancels it", async () => {
+      const { coord, expectPreviousKept } = await withPending();
+      coord.markRunCancelled();
+      expect(coord.getState()!.persistence.sessionSaved).toBe("discarded");
+      await expectPreviousKept();
+    });
+
+    it("and another run's success does not adopt it", async () => {
+      const { coord, storage } = await withPending();
+      const store = new ConversationStore(storage.sql);
+      // A pending upload left over from a run the DO no longer tracks
+      store.saveState({ ...store.getState()!, activeRun: RUN3 });
+      coord.reconcileCompletedRun(RUN3.runId, RUN3.attempt, "success");
+      expect(coord.getState()).toMatchObject({
+        lastCheckpoint: { run: RUN },
+        pendingCheckpoint: null,
+      });
+      expect(chunkRows(storage)).toEqual([{ generation: 1, n: 1 }]);
+    });
+  });
+
+  it("refuses an upload once the run has reported completion or ended", async () => {
+    const { coord, complete } = setup();
+    complete(RUN);
+    expect((await putCheckpoint(coord, RUN)).status).toBe(403);
+    coord.reconcileCompletedRun(RUN.runId, RUN.attempt, "success");
+    expect((await putCheckpoint(coord, RUN)).status).toBe(403);
+    expect(coord.getState()).toMatchObject({ lastCheckpoint: null, pendingCheckpoint: null });
+  });
+
+  it("lets a run replace its own pending upload, keeping one at most", async () => {
+    const { coord, storage, adopt } = setup();
+    await adopt(RUN, bytes(10, 1), RUN2);
+    expect(await (await putCheckpoint(coord, RUN2, bytes(3))).json()).toMatchObject({
+      generation: 2,
+    });
+    expect(await (await putCheckpoint(coord, RUN2, bytes(4))).json()).toMatchObject({
+      generation: 3,
+    });
+    expect(coord.getState()!.pendingCheckpoint).toMatchObject({ generation: 3, bytes: 4 });
+    expect(chunkRows(storage)).toEqual([
+      { generation: 1, n: 1 },
+      { generation: 3, n: 1 },
+    ]);
+  });
+
+  it("replaces a stale pending upload of another run", async () => {
+    const { coord, storage, adopt } = setup();
+    await adopt(RUN, bytes(10, 1), RUN2);
+    const store = new ConversationStore(storage.sql);
+    store.writeCheckpointChunk(2, 0, bytes(3));
+    store.saveState({
+      ...store.getState()!,
+      pendingCheckpoint: {
+        run: RUN3,
+        generation: 2,
+        bytes: 3,
+        sha256: sha256Hex(bytes(3)),
+        savedAt: NOW_SEC * 1000,
+      },
+    });
+    expect(await (await putCheckpoint(coord, RUN2, bytes(5))).json()).toMatchObject({
+      generation: 3,
+    });
+    expect(coord.getState()!.pendingCheckpoint).toMatchObject({ run: RUN2, generation: 3 });
+    expect(chunkRows(storage)).toEqual([
+      { generation: 1, n: 1 },
+      { generation: 3, n: 1 },
+    ]);
+  });
+
+  describe("a partial or bad upload changes nothing", () => {
     async function withSaved() {
       const env = setup();
       const saved = bytes(10, 1);
-      expect((await putCheckpoint(env.coord, RUN, saved)).status).toBe(200);
-      const chunkRows = () =>
-        env.storage.sql
-          .exec(
-            "SELECT generation, COUNT(*) AS n FROM session_checkpoint_chunks GROUP BY generation",
-          )
-          .toArray();
+      await env.adopt(RUN, saved, RUN2);
       const expectUnchanged = async () => {
-        expect(env.coord.getState()!.lastCheckpoint).toMatchObject({ generation: 1, bytes: 10 });
-        expect((await restore(env.coord)).body).toEqual(saved);
-        expect(chunkRows()).toEqual([{ generation: 1, n: 1 }]);
+        expect(env.coord.getState()).toMatchObject({
+          lastCheckpoint: { generation: 1, bytes: 10 },
+          pendingCheckpoint: null,
+        });
+        expect((await restore(env.coord, RUN2)).body).toEqual(saved);
+        expect(chunkRows(env.storage)).toEqual([{ generation: 1, n: 1 }]);
       };
       return { ...env, expectUnchanged };
     }
@@ -252,7 +414,7 @@ describe("Session checkpoint in the conversation DO", () => {
     it("when the body is shorter than declared", async () => {
       const { coord, expectUnchanged } = await withSaved();
       const data = bytes(SESSION_CHECKPOINT_CHUNK_BYTES + 1);
-      const res = await upload(coord, RUN, data, {
+      const res = await upload(coord, RUN2, data, {
         sha256: sha256Hex(data),
         bytes: String(data.byteLength + 1),
       });
@@ -272,11 +434,11 @@ describe("Session checkpoint in the conversation DO", () => {
         },
         // The sender is told to stop before the DO answers
         async cancel() {
-          await new Promise((resolve) => setTimeout(resolve, 0));
+          await tick();
           cancelled = true;
         },
       });
-      const res = await upload(coord, RUN, endless, { sha256: "a".repeat(64), bytes: "6" });
+      const res = await upload(coord, RUN2, endless, { sha256: "a".repeat(64), bytes: "6" });
       expect(cancelled).toBe(true);
       expect(await res.json()).toEqual({ error: "checkpoint_size_mismatch" });
       expect(pulled).toBeLessThan(5);
@@ -286,7 +448,7 @@ describe("Session checkpoint in the conversation DO", () => {
     it("when the connection drops mid-way", async () => {
       const { coord, expectUnchanged } = await withSaved();
       const data = bytes(SESSION_CHECKPOINT_CHUNK_BYTES + 1);
-      const res = await upload(coord, RUN, streamOf([data], true), {
+      const res = await upload(coord, RUN2, streamOf([data], true), {
         sha256: sha256Hex(data),
         bytes: String(data.byteLength * 2),
       });
@@ -296,45 +458,39 @@ describe("Session checkpoint in the conversation DO", () => {
     });
 
     it("when the run is cancelled while the body streams in", async () => {
-      const { coord } = await withSaved();
+      const { coord, storage } = await withSaved();
       const data = bytes(8);
-      let release!: () => void;
-      const held = new Promise<void>((resolve) => (release = resolve));
-      let sent = false;
-      const body = new ReadableStream<Uint8Array>({
-        async pull(controller) {
-          if (sent) {
-            await held;
-            controller.close();
-            return;
-          }
-          sent = true;
-          controller.enqueue(data);
-        },
-      });
-      const pending = upload(coord, RUN, body, {
+      const { body, release } = heldBody(data);
+      const pending = upload(coord, RUN2, body, {
         sha256: sha256Hex(data),
         bytes: String(data.byteLength),
       });
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      coord.markRunCancelled(RUN.runId);
+      await tick();
+      coord.markRunCancelled(RUN2.runId);
       release();
       const res = await pending;
       expect(res.status).toBe(403);
       expect(await res.json()).toEqual({ error: "runner_not_authorized_for_conversation" });
-      expect(coord.getState()!.lastCheckpoint).toMatchObject({ generation: 1, bytes: 10 });
+      expect(coord.getState()).toMatchObject({
+        lastCheckpoint: { generation: 1, bytes: 10 },
+        pendingCheckpoint: null,
+      });
+      expect(chunkRows(storage)).toEqual([{ generation: 1, n: 1 }]);
     });
 
     it("and an upload the DO never finished is cleared by the next one", async () => {
       const { coord, storage } = await withSaved();
       // As left behind by a DO evicted mid-upload
       new ConversationStore(storage.sql).writeCheckpointChunk(2, 0, bytes(3));
-      const next = bytes(7);
-      expect(await (await putCheckpoint(coord, RUN, next)).json()).toEqual({
+      expect(await (await putCheckpoint(coord, RUN2, bytes(7))).json()).toEqual({
         ok: true,
         generation: 2,
       });
-      expect((await restore(coord)).body).toEqual(next);
+      expect(chunkRows(storage)).toEqual([
+        { generation: 1, n: 1 },
+        { generation: 2, n: 1 },
+      ]);
+      expect(coord.getState()!.pendingCheckpoint).toMatchObject({ generation: 2, bytes: 7 });
     });
   });
 
@@ -355,7 +511,7 @@ describe("Session checkpoint in the conversation DO", () => {
 
     const largest = bytes(MAX_SESSION_CHECKPOINT_BYTES);
     expect((await putCheckpoint(coord, RUN, largest)).status).toBe(200);
-    expect(coord.getState()!.lastCheckpoint?.bytes).toBe(MAX_SESSION_CHECKPOINT_BYTES);
+    expect(coord.getState()!.pendingCheckpoint?.bytes).toBe(MAX_SESSION_CHECKPOINT_BYTES);
   });
 
   it.each([
@@ -371,13 +527,13 @@ describe("Session checkpoint in the conversation DO", () => {
     const res = await upload(coord, RUN, bytes(3), meta);
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({ error: "invalid_checkpoint_upload" });
-    expect(coord.getState()!.lastCheckpoint).toBeNull();
+    expect(coord.getState()!.pendingCheckpoint).toBeNull();
   });
 
   it("takes a checkpoint of a single byte", async () => {
     const { coord } = setup();
     expect((await putCheckpoint(coord, RUN, bytes(1))).status).toBe(200);
-    expect(coord.getState()!.lastCheckpoint?.bytes).toBe(1);
+    expect(coord.getState()!.pendingCheckpoint?.bytes).toBe(1);
   });
 
   it("takes uploads again after one fails before reading its body", async () => {
@@ -390,7 +546,7 @@ describe("Session checkpoint in the conversation DO", () => {
     try {
       expect((await putCheckpoint(coord, RUN)).status).toBe(400);
       expect((await putCheckpoint(coord, RUN)).status).toBe(200);
-      expect(coord.getState()!.lastCheckpoint?.generation).toBe(1);
+      expect(coord.getState()!.pendingCheckpoint?.generation).toBe(1);
     } finally {
       spy.mockRestore();
     }
@@ -402,8 +558,8 @@ describe("Session checkpoint in the conversation DO", () => {
     expect(await res.json()).toEqual({ error: "invalid_checkpoint_upload" });
   });
 
-  it("answers only the active run, and not once it is finalizing", async () => {
-    const { coord, finish } = setup();
+  it("answers only the active run", async () => {
+    const { coord } = setup();
     for (const run of [
       { ...RUN, runId: 999 },
       { ...RUN, attempt: 2 },
@@ -420,31 +576,14 @@ describe("Session checkpoint in the conversation DO", () => {
       new Request("https://do.internal/session", { method: "GET" }),
     );
     expect(bare.status).toBe(403);
-
-    finish(RUN);
-    expect((await putCheckpoint(coord, RUN)).status).toBe(403);
-    expect(coord.getState()!.lastCheckpoint).toBeNull();
   });
 
   it("refuses a second upload, or a drop, while one is still streaming in", async () => {
     const { coord } = setup();
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => (release = resolve));
     const data = bytes(4);
-    let sent = false;
-    const slow = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        if (sent) {
-          await held;
-          controller.close();
-          return;
-        }
-        sent = true;
-        controller.enqueue(data);
-      },
-    });
-    const first = upload(coord, RUN, slow, { sha256: sha256Hex(data), bytes: "4" });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    const { body, release } = heldBody(data);
+    const first = upload(coord, RUN, body, { sha256: sha256Hex(data), bytes: "4" });
+    await tick();
     const second = await putCheckpoint(coord, RUN, bytes(4));
     expect(second.status).toBe(409);
     expect(await second.json()).toEqual({ error: "checkpoint_upload_in_progress" });
@@ -457,16 +596,15 @@ describe("Session checkpoint in the conversation DO", () => {
     expect((await putCheckpoint(coord, RUN, bytes(5))).status).toBe(200);
   });
 
-  it("drops the checkpoint when the runner refuses to keep the session", async () => {
-    const { coord, storage } = setup();
-    expect((await putCheckpoint(coord, RUN)).status).toBe(200);
-    const res = await coord.handleSessionRequest(sessionRequest("DELETE", RUN));
+  it("drops the checkpoint and any pending one when the runner finds the session will never fit", async () => {
+    const { coord, storage, adopt } = setup();
+    await adopt(RUN, bytes(10), RUN2);
+    expect((await putCheckpoint(coord, RUN2)).status).toBe(200);
+    const res = await coord.handleSessionRequest(sessionRequest("DELETE", RUN2));
     expect(res.status).toBe(204);
-    expect(coord.getState()!.lastCheckpoint).toBeNull();
-    expect(
-      storage.sql.exec("SELECT COUNT(*) AS n FROM session_checkpoint_chunks").toArray(),
-    ).toEqual([{ n: 0 }]);
-    expect((await restore(coord)).status).toBe(204);
+    expect(coord.getState()).toMatchObject({ lastCheckpoint: null, pendingCheckpoint: null });
+    expect(chunkRows(storage)).toEqual([]);
+    expect((await restore(coord, RUN2)).status).toBe(204);
   });
 
   it("answers anything but GET, PUT and DELETE with 405", async () => {
@@ -476,42 +614,89 @@ describe("Session checkpoint in the conversation DO", () => {
     expect(await res.json()).toEqual({ error: "method_not_allowed" });
   });
 
-  it("counts quick edits as seen by a run that saves its session", async () => {
-    const { coord, storage } = setup();
+  it("counts quick edits as seen only once the run that saved its session succeeds", async () => {
+    const { coord, storage, finish } = setup();
     const store = new ConversationStore(storage.sql);
     store.saveState({ ...store.getState()!, deckEditedSinceCheckpoint: true });
     expect((await putCheckpoint(coord, RUN)).status).toBe(200);
+    expect(coord.getState()!.deckEditedSinceCheckpoint).toBe(true);
+    finish(RUN);
     expect(coord.getState()!.deckEditedSinceCheckpoint).toBe(false);
   });
 
-  it("tells browsers about the new checkpoint", async () => {
-    const { coord } = setup();
+  it("tells browsers about the pending upload and its adoption", async () => {
+    const { coord, finish } = setup();
     const browser = new Socket();
     coord.attachSocket(browser, { role: "browser", connectedAt: "" });
-    browser.sent.length = 0;
+    const lastState = () =>
+      browser.sent
+        .map(
+          (m) =>
+            JSON.parse(m) as {
+              type: string;
+              state?: { lastCheckpoint: unknown; pendingCheckpoint: unknown };
+            },
+        )
+        .filter((m) => m.type === "state")
+        .at(-1)?.state;
     expect((await putCheckpoint(coord, RUN)).status).toBe(200);
-    const states = browser.sent
-      .map((m) => JSON.parse(m) as { type: string; state?: { lastCheckpoint: unknown } })
-      .filter((m) => m.type === "state");
-    expect(states.at(-1)?.state?.lastCheckpoint).toMatchObject({ run: RUN });
+    expect(lastState()).toMatchObject({ lastCheckpoint: null, pendingCheckpoint: { run: RUN } });
+    finish(RUN);
+    expect(lastState()).toMatchObject({ lastCheckpoint: { run: RUN }, pendingCheckpoint: null });
+  });
+
+  describe("what the run's completion report records of its session", () => {
+    it("pending once its upload landed, saved once the run succeeded", async () => {
+      const { coord, complete } = setup();
+      expect((await putCheckpoint(coord, RUN)).status).toBe(200);
+      complete(RUN);
+      expect(coord.getState()!.persistence.sessionSaved).toBe("pending");
+      coord.reconcileCompletedRun(RUN.runId, RUN.attempt, "success");
+      expect(coord.getState()!.persistence.sessionSaved).toBe("saved");
+    });
+
+    it("failed when the relay says it uploaded but nothing landed", () => {
+      const { coord, complete } = setup();
+      complete(RUN);
+      expect(coord.getState()!.persistence.sessionSaved).toBe("failed");
+      coord.reconcileCompletedRun(RUN.runId, RUN.attempt, "failure");
+      // Nothing was uploaded, so nothing was discarded
+      expect(coord.getState()!.persistence.sessionSaved).toBe("failed");
+    });
+
+    it.each(["failed", "none"])("%s when the relay says so", (reported) => {
+      const { coord, complete } = setup();
+      complete(RUN, { sessionCheckpoint: reported });
+      expect(coord.getState()!.persistence.sessionSaved).toBe(reported);
+    });
+
+    it("failed when the run's upload is not the one pending", async () => {
+      const { coord, storage, complete } = setup();
+      expect((await putCheckpoint(coord, RUN)).status).toBe(200);
+      const store = new ConversationStore(storage.sql);
+      const state = store.getState()!;
+      store.saveState({
+        ...state,
+        pendingCheckpoint: { ...state.pendingCheckpoint!, run: { ...RUN, attempt: 2 } },
+      });
+      complete(RUN);
+      expect(coord.getState()!.persistence.sessionSaved).toBe("failed");
+    });
   });
 
   describe("a run that ends without saving its session", () => {
     async function savedThenNextRun() {
       const env = setup();
-      expect((await putCheckpoint(env.coord, RUN)).status).toBe(200);
-      env.finish(RUN);
+      await env.adopt(RUN, bytes(3), RUN2);
       expect(env.coord.getState()).toMatchObject({ deckEditedSinceCheckpoint: false });
-      const run2 = { ...RUN, runId: 502 };
-      env.dispatch(run2, "m-2");
-      return { ...env, run2 };
+      return env;
     }
 
     it.each(["success", "failure", "cancelled"])(
       "leaves the deck ahead of the checkpoint (conclusion %s), so the next run is handed it",
       async (conclusion) => {
-        const { coord, finish, run2 } = await savedThenNextRun();
-        finish(run2, conclusion);
+        const { coord, finish } = await savedThenNextRun();
+        finish(RUN2, conclusion);
         expect(coord.getState()).toMatchObject({
           lastCheckpoint: { run: RUN },
           deckEditedSinceCheckpoint: true,
@@ -523,16 +708,6 @@ describe("Session checkpoint in the conversation DO", () => {
       const { coord } = await savedThenNextRun();
       coord.markRunCancelled();
       expect(coord.getState()).toMatchObject({ deckEditedSinceCheckpoint: true });
-    });
-
-    it("but a run that saved one leaves it current, whatever its workflow's conclusion", async () => {
-      const { coord, finish, run2 } = await savedThenNextRun();
-      expect((await putCheckpoint(coord, run2)).status).toBe(200);
-      finish(run2, "failure");
-      expect(coord.getState()).toMatchObject({
-        lastCheckpoint: { run: run2 },
-        deckEditedSinceCheckpoint: false,
-      });
     });
 
     it("and without any checkpoint there is nothing to mark", () => {
@@ -561,50 +736,94 @@ describe("Session checkpoint in the conversation DO", () => {
     finish(RUN, "success", "<Deck />");
     expect(coord.getState()!.lastDeckRun).toEqual(RUN);
     // A run that wrote nothing (or only whitespace) staged no slides.jsx
-    const run2 = { ...RUN, runId: 502 };
-    dispatch(run2, "m-2");
-    finish(run2, "failure", "  \n");
+    dispatch(RUN2, "m-2");
+    finish(RUN2, "failure", "  \n");
     expect(coord.getState()!.lastDeckRun).toEqual(RUN);
-    const run3 = { ...RUN, runId: 503 };
-    dispatch(run3, "m-3");
-    finish(run3, "failure");
+    dispatch(RUN3, "m-3");
+    finish(RUN3, "failure");
     expect(coord.getState()!.lastDeckRun).toEqual(RUN);
   });
 
   describe("expiry", () => {
+    const HOUR = 60 * 60 * 1000;
+
     it("deletes the checkpoint once its retention has passed, and not a moment before", async () => {
       const { coord, storage, setNow, finish } = setup();
       expect((await putCheckpoint(coord, RUN)).status).toBe(200);
       finish(RUN);
       const due = NOW_SEC * 1000 + SESSION_CHECKPOINT_RETENTION_MS;
+      expect(storage.alarms).toEqual([due, due]);
 
-      // An early wake-up (the alarm was set for a checkpoint replaced since) sets it again
+      // An early wake-up sets the alarm again
       setNow(due / 1000 - 1);
       coord.expireSessionCheckpoint();
       expect(coord.getState()!.lastCheckpoint).not.toBeNull();
-      expect(storage.alarms).toEqual([due, due]);
+      expect(storage.alarms).toEqual([due, due, due]);
 
       setNow(due / 1000);
       coord.expireSessionCheckpoint();
       expect(coord.getState()!.lastCheckpoint).toBeNull();
-      expect(
-        storage.sql.exec("SELECT COUNT(*) AS n FROM session_checkpoint_chunks").toArray(),
-      ).toEqual([{ n: 0 }]);
-      expect(storage.alarms).toHaveLength(2);
+      expect(chunkRows(storage)).toEqual([]);
+      expect(storage.alarms).toHaveLength(3);
+    });
+
+    it("wakes for whichever of the checkpoint and the pending upload expires first", async () => {
+      const { coord, storage, adopt, setNow } = setup();
+      await adopt(RUN, bytes(3), RUN2);
+      setNow(NOW_SEC + 100);
+      expect((await putCheckpoint(coord, RUN2)).status).toBe(200);
+      expect(storage.alarms.at(-1)).toBe(NOW_SEC * 1000 + SESSION_CHECKPOINT_RETENTION_MS);
     });
 
     it("keeps an expired checkpoint for a run already dispatched to restore it", async () => {
-      const { coord, storage, setNow, finish, dispatch } = setup();
-      expect((await putCheckpoint(coord, RUN)).status).toBe(200);
-      finish(RUN);
-      const run2 = { ...RUN, runId: 502 };
-      dispatch(run2, "m-2");
+      const { coord, storage, setNow, adopt } = setup();
+      await adopt(RUN, bytes(3), RUN2);
       const due = NOW_SEC + SESSION_CHECKPOINT_RETENTION_MS / 1000;
       setNow(due);
       coord.expireSessionCheckpoint();
       expect(coord.getState()!.lastCheckpoint).not.toBeNull();
-      expect(storage.alarms.at(-1)).toBe(due * 1000 + 60 * 60 * 1000);
-      expect((await restore(coord, run2)).status).toBe(200);
+      expect(storage.alarms.at(-1)).toBe(due * 1000 + HOUR);
+      expect((await restore(coord, RUN2)).status).toBe(200);
+    });
+
+    it("discards a pending upload that outlived the retention period, even while its run lasts", async () => {
+      const { coord, storage, adopt, setNow } = setup();
+      await adopt(RUN, bytes(3), RUN2);
+      setNow(NOW_SEC + 10);
+      expect((await putCheckpoint(coord, RUN2, bytes(4))).status).toBe(200);
+      const due = NOW_SEC + 10 + SESSION_CHECKPOINT_RETENTION_MS / 1000;
+      setNow(due - 1);
+      coord.expireSessionCheckpoint();
+      expect(coord.getState()!.pendingCheckpoint).not.toBeNull();
+      expect(chunkRows(storage)).toEqual([
+        { generation: 1, n: 1 },
+        { generation: 2, n: 1 },
+      ]);
+      setNow(due);
+      coord.expireSessionCheckpoint();
+      expect(coord.getState()).toMatchObject({
+        lastCheckpoint: { run: RUN },
+        pendingCheckpoint: null,
+      });
+      expect(chunkRows(storage)).toEqual([{ generation: 1, n: 1 }]);
+      // Its run still holds the conversation: look again in an hour
+      expect(storage.alarms.at(-1)).toBe(due * 1000 + HOUR);
+    });
+
+    it("discards a pending upload whose run is over without being adopted", async () => {
+      const { coord, storage, adopt } = setup();
+      await adopt(RUN, bytes(3), RUN2);
+      expect((await putCheckpoint(coord, RUN2, bytes(4))).status).toBe(200);
+      const store = new ConversationStore(storage.sql);
+      // As if the run's end were never settled through the DO
+      store.saveState({ ...store.getState()!, activeRun: null, status: "idle" });
+      coord.expireSessionCheckpoint();
+      expect(coord.getState()).toMatchObject({
+        lastCheckpoint: { run: RUN },
+        pendingCheckpoint: null,
+      });
+      expect(chunkRows(storage)).toEqual([{ generation: 1, n: 1 }]);
+      expect(storage.alarms.at(-1)).toBe(NOW_SEC * 1000 + SESSION_CHECKPOINT_RETENTION_MS);
     });
 
     it("does nothing without a checkpoint, or before the conversation exists", () => {
@@ -619,43 +838,31 @@ describe("Session checkpoint in the conversation DO", () => {
       expect(() => empty.expireSessionCheckpoint()).not.toThrow();
     });
 
-    it("leaves the checkpoint alone while a run is in progress and looks again an hour later", async () => {
-      const { coord, storage, setNow } = setup();
-      expect((await putCheckpoint(coord, RUN, bytes(3))).status).toBe(200);
-      let release!: () => void;
-      const held = new Promise<void>((resolve) => (release = resolve));
-      const data = bytes(4);
-      let sent = false;
-      const slow = new ReadableStream<Uint8Array>({
-        async pull(controller) {
-          if (sent) {
-            await held;
-            controller.close();
-            return;
-          }
-          sent = true;
-          controller.enqueue(data);
-        },
+    it("leaves everything alone while an upload streams in and looks again an hour later", async () => {
+      const { coord, storage, adopt, setNow } = setup();
+      await adopt(RUN, bytes(3), RUN2);
+      // Its first chunk is already stored when the alarm fires
+      const data = bytes(SESSION_CHECKPOINT_CHUNK_BYTES + 1);
+      const { body, release } = heldBody(data);
+      const pending = upload(coord, RUN2, body, {
+        sha256: sha256Hex(data),
+        bytes: String(data.byteLength),
       });
-      const pending = upload(coord, RUN, slow, { sha256: sha256Hex(data), bytes: "4" });
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await tick();
       const later = NOW_SEC + SESSION_CHECKPOINT_RETENTION_MS / 1000;
       setNow(later);
       coord.expireSessionCheckpoint();
-      // Should the upload fail, that alarm is what expires the old checkpoint
-      expect(storage.alarms.at(-1)).toBe(later * 1000 + 60 * 60 * 1000);
+      expect(storage.alarms.at(-1)).toBe(later * 1000 + HOUR);
       release();
       expect((await pending).status).toBe(200);
-      expect((await restore(coord)).body).toEqual(data);
-      expect(storage.alarms).toEqual([
-        NOW_SEC * 1000 + SESSION_CHECKPOINT_RETENTION_MS,
-        later * 1000 + 60 * 60 * 1000,
-        later * 1000 + SESSION_CHECKPOINT_RETENTION_MS,
+      expect(coord.getState()!.pendingCheckpoint).toMatchObject({ bytes: data.byteLength });
+      expect(chunkRows(storage)).toEqual([
+        { generation: 1, n: 1 },
+        { generation: 2, n: 2 },
       ]);
     });
   });
 });
-
 describe("ConversationStore: states stored before checkpoints moved into the DO", () => {
   it("reads an artifact-era checkpoint as no checkpoint at all", () => {
     const sql = createSqliteStorage();
@@ -667,16 +874,26 @@ describe("ConversationStore: states stored before checkpoints moved into the DO"
       title: "T",
       targetRepos: [],
     });
-    const { lastCheckpoint: _, lastDeckRun: __, ...legacy } = state;
+    const { lastCheckpoint: _, pendingCheckpoint: ___, lastDeckRun: __, ...legacy } = state;
     const run = { repositoryId: "1", runId: 9, attempt: 1 };
     sql.exec(
       "UPDATE session_meta SET state_json = ? WHERE id = 1",
       JSON.stringify({ ...legacy, lastCheckpointRun: run }),
     );
     // That run's Actions artifact still holds the deck
-    expect(store.getState()).toEqual({ ...state, lastCheckpoint: null, lastDeckRun: run });
+    expect(store.getState()).toEqual({
+      ...state,
+      lastCheckpoint: null,
+      pendingCheckpoint: null,
+      lastDeckRun: run,
+    });
     expect(store.getState()).not.toHaveProperty("lastCheckpointRun");
     sql.exec("UPDATE session_meta SET state_json = ? WHERE id = 1", JSON.stringify(legacy));
-    expect(store.getState()).toEqual({ ...state, lastCheckpoint: null, lastDeckRun: null });
+    expect(store.getState()).toEqual({
+      ...state,
+      lastCheckpoint: null,
+      pendingCheckpoint: null,
+      lastDeckRun: null,
+    });
   });
 });

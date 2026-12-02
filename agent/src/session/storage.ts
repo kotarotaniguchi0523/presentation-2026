@@ -122,9 +122,9 @@ export class ConversationStore {
         unstopped_run_json TEXT NOT NULL
       )
     `);
-    // A Claude Code session checkpoint, as BLOB rows of one generation at a time: state's
-    // lastCheckpoint names the generation that is served, and any other is an upload in progress
-    // or one that never finished.
+    // Claude Code session checkpoints as BLOB rows, by generation: state's lastCheckpoint names
+    // the one served and pendingCheckpoint the active run's upload; any other is an upload in
+    // progress or one that never finished.
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS session_checkpoint_chunks (
         generation INTEGER NOT NULL,
@@ -154,6 +154,7 @@ export class ConversationStore {
     return {
       ...state,
       lastCheckpoint: state.lastCheckpoint ?? null,
+      pendingCheckpoint: state.pendingCheckpoint ?? null,
       lastDeckRun: state.lastDeckRun ?? lastCheckpointRun ?? null,
     };
   }
@@ -189,6 +190,7 @@ export class ConversationStore {
       targetRepos: params.targetRepos,
       activeRun: null,
       lastCheckpoint: null,
+      pendingCheckpoint: null,
       lastDeckRun: null,
       status: "idle",
       runnerConnection: "offline",
@@ -264,9 +266,13 @@ export class ConversationStore {
       .map((row) => new Uint8Array(row.data as ArrayBuffer));
   }
 
-  /** Drop every stored generation but `keep` (pass 0 to drop them all). */
-  deleteCheckpointChunksExcept(keep: number): void {
-    this.sql.exec("DELETE FROM session_checkpoint_chunks WHERE generation != ?", keep);
+  /** Drop every stored generation but those named (0 names none). */
+  deleteCheckpointChunksExcept(keep: number, alsoKeep = 0): void {
+    this.sql.exec(
+      "DELETE FROM session_checkpoint_chunks WHERE generation NOT IN (?, ?)",
+      keep,
+      alsoKeep,
+    );
   }
 
   deleteCheckpointGeneration(generation: number): void {

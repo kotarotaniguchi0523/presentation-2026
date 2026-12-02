@@ -255,7 +255,7 @@ describe("finalize and export", () => {
         runId: 7001,
         attempt: 1,
         exitCode: 0,
-        sessionSaved: true,
+        sessionCheckpoint: "uploaded",
         finalJsx: JSX,
       });
     if (settle) {

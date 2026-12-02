@@ -61,7 +61,13 @@ async function conversationWithDeck(conclusion = "success") {
     send({ type: "runner.event", eventId, runId: 1001, attempt: 1, revision: 1, payload });
   }
   expect((await putCheckpoint(coord, coord.getState()!.activeRun!)).status).toBe(200);
-  send({ type: "runner.complete", runId: 1001, attempt: 1, exitCode: 0, sessionSaved: true });
+  send({
+    type: "runner.complete",
+    runId: 1001,
+    attempt: 1,
+    exitCode: 0,
+    sessionCheckpoint: "uploaded",
+  });
   coord.reconcileCompletedRun(1001, 1, conclusion);
   const browser = new Socket();
   coord.attachSocket(browser, { role: "browser", connectedAt: "" });
@@ -284,7 +290,7 @@ describe("quick edits in the conversation DO", () => {
           runId,
           attempt: 1,
           exitCode: 0,
-          sessionSaved: saved,
+          sessionCheckpoint: saved ? "uploaded" : "failed",
         }),
       );
       return coord.reconcileCompletedRun(runId, 1, conclusion);
@@ -295,12 +301,20 @@ describe("quick edits in the conversation DO", () => {
     expect(await runOnce(2002, "success", false)).toMatchObject({
       state: { status: "idle", deckEditedSinceCheckpoint: true },
     });
-    // Saved, even by a run whose workflow then fails: its session has seen the deck
+    // Saved by a run whose workflow then fails: discarded, so the edit still stands
     expect(await runOnce(2003, "failure", true)).toMatchObject({
       state: {
         status: "failed",
+        deckEditedSinceCheckpoint: true,
+        lastCheckpoint: { run: { runId: 1001 } },
+      },
+    });
+    // Saved by a run that succeeds: its session has seen the deck
+    expect(await runOnce(2004, "success", true)).toMatchObject({
+      state: {
+        status: "idle",
         deckEditedSinceCheckpoint: false,
-        lastCheckpoint: { run: { runId: 2003 } },
+        lastCheckpoint: { run: { runId: 2004 } },
       },
     });
   });

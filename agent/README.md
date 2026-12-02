@@ -40,9 +40,11 @@ GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts）を�
 - **Agent-ready ヘッドレス UI（`@ui-sdk/solid` × `@ui-sdk/core`）**: フォーム・チェックボックス群・タブ・ツールバー・トグル・確認ダイアログ・ボタンを Vercel Labs UI SDK の Solid 2.0 コンポーネントで構成し、`agent-bridge.ts` の `createAgent()` + `registerTools()`（WebMCP）でエージェントが `snapshot()` / `act()` から直接操作可能。送信・停止・確定保存には `data-agent-confirm` を付与し、未承認操作を拒否します。
 - **型安全 RPC + キャッシュ連携**: Hono 上の `/rpc/*` に oRPC `RPCHandler` をマウント（Access JWT ミドルウェアはボディを読まず、応答は `c.newResponse(response.body, response)` で返却し `Body Already Used` を防止）。フロントエンドは **Solid 2.0 + TanStack Solid Router + TanStack Solid Query + `@orpc/tanstack-query`** でルートプリロード・URL Search Params バリデーション・キャッシュ無効化を一貫管理します。
 - **セッションの保存と再開（gh-aw `engine.durable` は使わない）**: Claude Code のセッション（`CLAUDE_CONFIG_DIR=/tmp/gh-aw/agent/claude-session/claude` の `session.json` と、そのセッション ID を名前に含む `projects/`・`tasks/`・`todos/` 配下）は、会話ごとの SQLite Durable Object に gzip アーカイブとして 1 MiB の BLOB 行で保存します（上限 8 MiB、展開後 64 MiB）。
-  - 保存: Claude が終了すると、AWF サンドボックス外のホスト Relay が `/tmp/gh-aw` を gh-aw の secret redaction が書き換える前に読み取ります（lstat、シンボリックリンク拒否、`O_NOFOLLOW`、通常ファイルのみ、パス許可リスト、ホストの secret 値の照合）。それを OIDC 付きで `PUT /ws/runner/:issueNumber/session` し、Worker（本文を読まずに DO へ流すだけ）経由で DO が新世代として書き終えてから旧世代を消します。確認後に `runner.complete`（`sessionSaved` = 保存確認済み）を送ります。Claude が指示を一度も受け取らなかった Run は保存しません。上限超過や secret を含むなど毎回再発する理由で保存できないときはチェックポイントを破棄し、次の Run は新しいセッションに現在のデッキを渡して始めます。
+  - 保存: Claude が終了すると、AWF サンドボックス外のホスト Relay が `/tmp/gh-aw` を gh-aw の secret redaction が書き換える前に読み取ります（lstat、シンボリックリンク拒否、`O_NOFOLLOW`、通常ファイルのみ、パス許可リスト、認証情報の形をしたもの（Anthropic API キー、GitHub トークン、JWT、PEM 秘密鍵）の検査。Relay には workflow の secret を渡しません）。それを OIDC 付きで `PUT /ws/runner/:issueNumber/session` し、Worker（本文を読まずに DO へ流すだけ）経由で DO がその Run の**保留中**世代として書き終えた後、`runner.complete` を送ります。Claude が指示を一度も受け取らなかった Run は保存しません（`sessionSaved: "none"`）。
+  - 採用: 保留中の世代は、GitHub がその Run の成功（threat detection を含む）を報告したときにだけ現在のチェックポイントになり、旧世代はそのとき消えます。失敗・キャンセル・結論なしでは破棄して旧チェックポイントを残し、次の Run にはデッキを指示の先頭で渡します。`persistence.sessionSaved` は `none` / `pending` / `saved` / `failed` / `discarded` のいずれかです。
+  - 保存できないとき: 認証情報を含む、不正なファイルがある、transcript が無い場合は旧チェックポイントを残します。上限（8 MiB、展開後 64 MiB）を超える場合だけ、毎回再発するのでチェックポイントを破棄し、次の Run は新しいセッションに現在のデッキを渡して始めます。
   - 再開: pre-agent ステップ（`session-restore-cli`）が Bridge より先に `GET` して展開します。チェックポイントがあるのに取得・展開できなければ Run を失敗させます（壊れたアーカイブなら破棄して、次の Run は新しいセッションで始まります）。
-  - 保持: 最後の保存から 90 日で DO の alarm が削除します。
+  - 保持: 最後の保存から 90 日で DO の alarm が削除します。採用されないまま残った保留中の世代（Run が終わった、または 90 日経った）も alarm が削除します。
   - 同時実行: 会話ごとの agent ジョブ concurrency（`gh-aw-agent-session-<issue>`）だけで、repo 全体のキューはありません。
 - **リアルタイム双方向ストリーミング**: Durable Objects の **WebSocket Hibernation API** を維持し、ブラウザ (`/ws/browser/:issueNumber`) と GitHub Actions Runner (`/ws/runner/:issueNumber`) の双方向フレームを低コストで中継します。
 - **指示は workflow_dispatch の入力に載せない**: Worker が送る dispatch 入力は `issue_number`・`target_repos`・`worker_ws_url`・`aw_context` だけです（入力は公開 Run ログの「Print prompt」や Artifact に残るため）。ユーザーの指示は Durable Object の `pending_inputs` 先頭に積まれ、Runner の `runner.hello` を受けて OIDC 認証済み Relay 経由の `do.input` として 1 度だけ届きます（3 段階 ACK は追指示と同じ）。Relay は Bridge 接続前に届いた入力を順に保持し、Bridge はワークフローのタスク文（`prompt.txt`）にこの最初の指示を続けたものを Claude の最初のターンにします。指示が既定 180 秒以内に届かなければ Claude を起動せず非ゼロ終了します。そのため Worker を通さず手動で起動した Run には指示がなく失敗し、gh-aw の threat-detection ジョブも指示本文を見ません。なお Claude の会話記録には指示が含まれますが、そのチェックポイントは公開 Artifact ではなく会話の Durable Object に保存します（下記「セッションの保存と再開」）。
@@ -68,7 +70,7 @@ GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts）を�
 
 ### Deep path との同期
 
-クイック修正後の状態には `deckEditedSinceCheckpoint: true` が付きます。次の「継続実行」では、Claude が再開するセッション（最後のチェックポイント）がその修正を知らないため、Run に渡す指示（workflow の入力ではなく、DO からリレー経由で最初の入力として届く指示）の先頭に「セッション外で編集された」旨の 1 行と現在のデッキ JSX を付けます。チャットに残るのはユーザーの指示だけです。この指示は 1 件 32K 文字（`MAX_INPUT_CHARS`）までなので、収まらない場合はデッキを省き、古いデッキを前提にしないよう伝える注記だけを付けます。フラグは、その後の Run がチェックポイントを保存したときに外れます。チェックポイントを保存しないまま終わった Run（保存失敗・中断・キャンセル）の後もフラグが立ち、チェックポイントが無い会話（未保存・破棄・期限切れ、および旧 Artifact 方式の会話）では「セッションを復元できなかった」旨の注記と現在のデッキを付けます。
+クイック修正後の状態には `deckEditedSinceCheckpoint: true` が付きます。次の「継続実行」では、Claude が再開するセッション（最後のチェックポイント）がその修正を知らないため、Run に渡す指示（workflow の入力ではなく、DO からリレー経由で最初の入力として届く指示）の先頭に「セッション外で編集された」旨の 1 行と現在のデッキ JSX を付けます。チャットに残るのはユーザーの指示だけです。この指示は 1 件 32K 文字（`MAX_INPUT_CHARS`）までなので、収まらない場合はデッキを省き、古いデッキを前提にしないよう伝える注記だけを付けます。フラグは、その後の Run が保存したチェックポイントが（Run の成功で）採用されたときに外れます。チェックポイントを保存しないまま終わった Run（保存失敗・中断・キャンセル）の後もフラグが立ち、チェックポイントが無い会話（未保存・破棄・期限切れ、および旧 Artifact 方式の会話）では「セッションを復元できなかった」旨の注記と現在のデッキを付けます。
 
 ### 設定
 
