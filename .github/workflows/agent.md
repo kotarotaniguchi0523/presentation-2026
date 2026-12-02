@@ -139,12 +139,6 @@ pre-agent-steps:
       OIDC_AUDIENCE: ${{ vars.OIDC_AUDIENCE }}
       GH_AW_RELAY_SOCKET: /tmp/gh-aw/relay/ipc.sock
       CLAUDE_CONFIG_DIR: /tmp/gh-aw/agent/claude-session/claude
-      # Compared only: a saved session that contains one of these is not kept (the checkpoint is
-      # read before gh-aw's own secret redaction runs).
-      SECRET_ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      SECRET_GH_AW_GITHUB_MCP_SERVER_TOKEN: ${{ secrets.GH_AW_GITHUB_MCP_SERVER_TOKEN }}
-      SECRET_GH_AW_GITHUB_TOKEN: ${{ secrets.GH_AW_GITHUB_TOKEN }}
-      SECRET_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     run: |
       mkdir -p /tmp/gh-aw/relay
       chmod 755 /tmp/gh-aw/relay
