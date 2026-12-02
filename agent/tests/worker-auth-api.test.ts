@@ -196,8 +196,8 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     });
     expect(h.calls.dispatches).toEqual([
       {
+        // No instruction: it is queued in the DO for the runner, never a public workflow input
         issueNumber: 12,
-        prompt: "Compare repo-alpha and repo-beta",
         targetRepos: ["owner/repo-alpha", "Owner/Repo-Beta"],
         continuationRunId: undefined,
         workerWsUrl: "wss://agent.example.workers.dev/ws/runner/12",
@@ -239,9 +239,11 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
       messageId: "m-3",
     });
     expect(continued.state.activeRun?.runId).toBe(7002);
-    expect(h.calls.dispatches.at(-1)).toMatchObject({
-      prompt: "again",
+    expect(h.calls.dispatches.at(-1)).toEqual({
+      issueNumber: 12,
+      targetRepos: [],
       continuationRunId: undefined,
+      workerWsUrl: "wss://agent.example.workers.dev/ws/runner/12",
     });
   });
 
@@ -980,6 +982,44 @@ describe("buildAwContextPayload", () => {
         continuation_run_id: 7001,
       },
     );
+  });
+});
+
+describe("GitHub client: dispatchWorkflow", () => {
+  it("never puts the user's instruction in the workflow inputs, which the run log prints", async () => {
+    const bodies: unknown[] = [];
+    const client = createGitHubClient({
+      token: "t",
+      owner: "owner",
+      repo: "central",
+      repositoryId: "1",
+      workflowFile: "agent.lock.yml",
+      workflowRef: "main",
+      fetchFn: async (_input, init) => {
+        bodies.push(typeof init?.body === "string" ? JSON.parse(init.body) : init?.body);
+        return Response.json({ workflow_run_id: 4242 });
+      },
+    });
+    await expect(
+      client.dispatchWorkflow({
+        issueNumber: 12,
+        targetRepos: ["owner/a", "owner/b"],
+        continuationRunId: 7001,
+        workerWsUrl: "wss://agent.example/ws/runner/12",
+      }),
+    ).resolves.toEqual({ repositoryId: "1", runId: 4242, attempt: 1 });
+    expect(bodies).toEqual([
+      {
+        ref: "main",
+        return_run_details: true,
+        inputs: {
+          issue_number: "12",
+          target_repos: "owner/a,owner/b",
+          worker_ws_url: "wss://agent.example/ws/runner/12",
+          aw_context: buildAwContextPayload({ issueNumber: 12, continuationRunId: 7001 }),
+        },
+      },
+    ]);
   });
 });
 

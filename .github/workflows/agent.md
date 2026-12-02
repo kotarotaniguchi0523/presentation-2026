@@ -8,10 +8,6 @@ on:
         description: Central repository Issue number identifying the conversation
         required: true
         type: string
-      prompt:
-        description: User instruction for this run
-        required: true
-        type: string
       target_repos:
         description: Comma-separated allowlisted repositories to inspect (read-only)
         required: false
@@ -168,4 +164,4 @@ Follow `agent/skills/slide-authoring/SKILL.md` strictly:
 
 ## User Instruction
 
-${{ inputs.prompt }}
+The user's instruction is not part of this workflow. It arrives through the live session and follows below; later instructions arrive the same way.

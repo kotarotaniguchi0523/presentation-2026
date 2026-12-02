@@ -194,7 +194,6 @@ async function dispatchRun(
   try {
     runRef = await gh.dispatchWorkflow({
       issueNumber: params.issueNumber,
-      prompt: params.prompt,
       targetRepos: params.targetRepos,
       continuationRunId: params.continuationRunId,
       workerWsUrl: `${wsOrigin(ctx.requestUrl)}/ws/runner/${params.issueNumber}`,

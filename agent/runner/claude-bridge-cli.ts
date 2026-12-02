@@ -1,21 +1,20 @@
-import fs from "node:fs";
 import { runClaudeBridge } from "./claude-bridge";
 
 const DEFAULT_ALLOWED_TOOLS = "Read,Glob,Grep,mcp__github__*,mcp__safeoutputs__*";
 const DEFAULT_DISALLOWED_TOOLS = "Write,Edit,NotebookEdit,Bash";
 
 async function main(): Promise<void> {
-  const configuredSocket = process.env.GH_AW_RELAY_SOCKET ?? "/tmp/gh-aw/relay/ipc.sock";
-  const ipcSocketPath = fs.existsSync(configuredSocket) ? configuredSocket : undefined;
+  const ipcSocketPath = process.env.GH_AW_RELAY_SOCKET ?? "/tmp/gh-aw/relay/ipc.sock";
   const sessionDir = process.env.CLAUDE_CONFIG_DIR ?? "/tmp/gh-aw/agent/durable-sessions/claude";
   const resumed = process.env.GH_AW_DURABLE_RESUMED === "true";
-  const initialPrompt = process.env.GH_AW_INITIAL_PROMPT ?? "";
+  // gh-aw's prompt.txt: the task framing only. The instruction arrives through the relay.
+  const taskPrompt = process.env.GH_AW_INITIAL_PROMPT ?? "";
   const claudeCommand = process.env.GH_AW_CLAUDE_COMMAND ?? "claude";
   const mcpConfig = process.env.GH_AW_MCP_CONFIG;
   const allowedTools = process.env.GH_AW_CLAUDE_ALLOWED_TOOLS ?? DEFAULT_ALLOWED_TOOLS;
   const disallowedTools = process.env.GH_AW_CLAUDE_DISALLOWED_TOOLS ?? DEFAULT_DISALLOWED_TOOLS;
   const parsedIdleMs = Number.parseInt(process.env.GH_AW_IDLE_EXIT_MS ?? "", 10);
-  // Unset: the bridge decides (it waits for follow-ups only when a relay is connected).
+  // Unset: the bridge's default applies.
   const idleExitMs = Number.isFinite(parsedIdleMs) ? parsedIdleMs : undefined;
 
   // `--no-chrome` is verified in Claude Code CLI reference & gh-aw `claude_engine.go:253`
@@ -35,7 +34,7 @@ async function main(): Promise<void> {
   const exitCode = await runClaudeBridge({
     claudeCommand,
     claudeBaseArgs: baseArgs,
-    initialPrompt,
+    taskPrompt,
     ipcSocketPath,
     sessionDir,
     resumed,

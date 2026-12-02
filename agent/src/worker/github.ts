@@ -36,9 +36,13 @@ export interface GitHubClient {
     title: string;
     targetRepos: string[];
   }): Promise<ConversationIssueSummary>;
+  /**
+   * Start the workflow for a conversation. The user's instruction is deliberately not an input:
+   * workflow_dispatch inputs are printed in the public run log. The run reads it from the
+   * Durable Object through the authenticated relay once it connects.
+   */
   dispatchWorkflow(params: {
     issueNumber: number;
-    prompt: string;
     targetRepos: string[];
     continuationRunId?: number;
     workerWsUrl: string;
@@ -180,7 +184,6 @@ export function createGitHubClient(config: GitHubClientConfig): GitHubClient {
             return_run_details: true,
             inputs: {
               issue_number: String(params.issueNumber),
-              prompt: params.prompt,
               target_repos: params.targetRepos.join(","),
               worker_ws_url: params.workerWsUrl,
               aw_context: awContext,

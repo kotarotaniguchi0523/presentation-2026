@@ -238,7 +238,11 @@ export class ConversationCoordinator {
     if (!state) return { ok: false, error: "not_initialized" };
     // Spec §4.2: At most 1 active run per conversation
     if (this.isOccupied(state)) return { ok: false, error: "run_already_active" };
-    if (!this.store.recordIdempotencyKey(`dispatch:${messageId}`)) {
+    // The message becomes the run's queued instruction, so it must not reuse an input's id either.
+    if (
+      this.store.hasIdempotencyKey(`input:${messageId}`) ||
+      !this.store.recordIdempotencyKey(`dispatch:${messageId}`)
+    ) {
       return { ok: false, error: "duplicate_dispatch" };
     }
     this.store.setDispatchReservation({
@@ -288,8 +292,8 @@ export class ConversationCoordinator {
     }
     this.store.clearDispatchReservation();
 
-    // Spec §4.2: Record initial prompt in chat history WITHOUT enqueueing into pending_inputs
-    // so it is NOT double-sent as both initial dispatch prompt and follow-up stdin input!
+    // The instruction is not a workflow input (those are printed in the public run log): it is
+    // queued here and reaches the runner after its hello, ahead of anything else, exactly once.
     const chatMessage = {
       id: params.initialPromptMessageId,
       role: "user" as const,
@@ -298,6 +302,7 @@ export class ConversationCoordinator {
       createdAt: new Date().toISOString(),
     };
     this.store.addChatMessage(chatMessage);
+    this.store.enqueueRunInstruction(params.initialPromptMessageId, params.initialPromptText);
     this.broadcastToBrowsers({ type: "chat.append", message: chatMessage });
 
     const updated: SessionState = {
