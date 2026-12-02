@@ -1,6 +1,6 @@
 ---
 name: Generative Slide Agent
-description: Interactive GitHub-native Generative Agent that streams suraido.js slides via ingenui ui+jsx blocks with durable session continuation.
+description: Interactive GitHub-native Generative Agent that streams suraido.js slides via ingenui ui+jsx blocks, resuming each conversation's Claude session from its Durable Object.
 on:
   workflow_dispatch:
     inputs:
@@ -31,8 +31,22 @@ imports:
 engine:
   id: claude-interactive
   model: anthropic/claude-sonnet-4
-  durable:
-    retention-days: 90
+  # One agent job per conversation at a time: the next run restores the session this one saves.
+  # The Worker already starts a conversation's next run only once this one has finished, so this
+  # is a safety net; holding just the agent job (keyed by conversation) means other
+  # conversations never wait for it.
+  concurrency:
+    group: "gh-aw-agent-session-${{ inputs.issue_number }}"
+    cancel-in-progress: false
+    queue: max
+
+# Without a group of its own the workflow would get gh-aw's default, shared by every dispatch.
+# The Worker already runs one run per conversation at a time, so each run gets a group to itself.
+concurrency:
+  group: "gh-aw-agent-run-${{ github.run_id }}"
+  cancel-in-progress: false
+  # Makes the conclusion job's group per conversation too (gh-aw appends it there).
+  job-discriminator: ${{ inputs.issue_number }}
 
 timeout-minutes: 15
 max-turns: 40
@@ -108,12 +122,29 @@ steps:
     run: vp run build:runner
 
 pre-agent-steps:
+  # Before the bridge starts it resumes whatever session.json names, so this must finish first.
+  # It fails the run when the conversation has a checkpoint that cannot be restored, rather than
+  # let Claude start a session unrelated to the conversation.
+  - name: Restore the conversation's Claude session (outside AWF sandbox)
+    if: ${{ inputs.worker_ws_url != '' }}
+    env:
+      WORKER_WS_URL: ${{ inputs.worker_ws_url }}
+      OIDC_AUDIENCE: ${{ vars.OIDC_AUDIENCE }}
+      CLAUDE_CONFIG_DIR: /tmp/gh-aw/agent/claude-session/claude
+    run: node agent/dist/runner/session-restore-cli.mjs
   - name: Start trusted host OIDC relay (outside AWF sandbox)
     if: ${{ inputs.worker_ws_url != '' }}
     env:
       WORKER_WS_URL: ${{ inputs.worker_ws_url }}
       OIDC_AUDIENCE: ${{ vars.OIDC_AUDIENCE }}
       GH_AW_RELAY_SOCKET: /tmp/gh-aw/relay/ipc.sock
+      CLAUDE_CONFIG_DIR: /tmp/gh-aw/agent/claude-session/claude
+      # Compared only: a saved session that contains one of these is not kept (the checkpoint is
+      # read before gh-aw's own secret redaction runs).
+      SECRET_ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      SECRET_GH_AW_GITHUB_MCP_SERVER_TOKEN: ${{ secrets.GH_AW_GITHUB_MCP_SERVER_TOKEN }}
+      SECRET_GH_AW_GITHUB_TOKEN: ${{ secrets.GH_AW_GITHUB_TOKEN }}
+      SECRET_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     run: |
       mkdir -p /tmp/gh-aw/relay
       chmod 755 /tmp/gh-aw/relay
@@ -127,13 +158,15 @@ pre-agent-steps:
       done
 
 post-steps:
+  # The relay saves the session checkpoint before it acks the bridge, so this normally finds it
+  # done; if the bridge gave up waiting, the relay finishes the upload first (up to 120 s).
   - name: Flush and stop trusted host relay
     if: always()
     run: |
       if [ -f "${RUNNER_TEMP}/relay.pid" ]; then
         PID="$(cat "${RUNNER_TEMP}/relay.pid")"
         kill -TERM "${PID}" 2>/dev/null || true
-        for _ in $(seq 1 25); do
+        for _ in $(seq 1 650); do
           if ! kill -0 "${PID}" 2>/dev/null; then
             break
           fi
@@ -145,7 +178,7 @@ post-steps:
     uses: actions/upload-artifact@v7
     with:
       name: slide-source-run-${{ github.run_id }}
-      path: /tmp/gh-aw/agent/durable-sessions/slide-output/slides.jsx
+      path: /tmp/gh-aw/agent/claude-session/slide-output/slides.jsx
       retention-days: 30
       if-no-files-found: ignore
 ---
