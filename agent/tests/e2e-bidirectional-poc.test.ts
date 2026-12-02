@@ -678,6 +678,10 @@ describe("Claude Bridge: the run's instruction arrives through the relay", () =>
         { type: "input.ack", messageId: "m-1", stage: "model_accepted" },
       ]);
       expect(relay.received.at(-1)).toMatchObject({ type: "complete", sessionSaved: true });
+      // The final JSX is also staged for the Actions artifact fallback
+      expect(
+        fs.readFileSync(path.join(sessionDir, "..", "slide-output", "slides.jsx"), "utf8"),
+      ).toContain("<Deck");
     });
   });
 
