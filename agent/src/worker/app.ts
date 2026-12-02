@@ -1,7 +1,16 @@
 import { RPCHandler } from "@orpc/server/fetch";
 import { Hono, type Context } from "hono";
 import * as v from "valibot";
-import { PositiveNumericStringSchema } from "../protocol";
+import {
+  PositiveNumericStringSchema,
+  SESSION_BYTES_HEADER,
+  SESSION_SHA256_HEADER,
+} from "../protocol";
+import {
+  RUNNER_ATTEMPT_HEADER,
+  RUNNER_REPOSITORY_ID_HEADER,
+  RUNNER_RUN_ID_HEADER,
+} from "../session/conversation-do";
 import {
   AuthError,
   JwksCache,
@@ -164,17 +173,12 @@ export function createWorkerApp(deps: WorkerDependencies = {}) {
     });
   });
 
-  // GitHub Actions OIDC authenticated Runner WebSocket Upgrade -> DO WebSocket Hibernation (Spec §11.3)
-  app.get("/ws/runner/:issueNumber", async (c) => {
-    const issueNumber = socketTarget(c);
-    if (issueNumber instanceof Response) return issueNumber;
-
+  /** The run a request's GitHub Actions OIDC token speaks for, or the response refusing it. */
+  const authenticateRunner = async (c: Context<AppEnv>) => {
     const bearer = extractBearerToken(c.req.raw);
     if (!bearer) return c.json({ error: "missing_oidc_token" }, 401);
-
-    let claims;
     try {
-      claims = await verifyGitHubOidcJwt(
+      return await verifyGitHubOidcJwt(
         bearer,
         {
           audience: c.env.OIDC_AUDIENCE,
@@ -190,6 +194,14 @@ export function createWorkerApp(deps: WorkerDependencies = {}) {
       }
       return c.json({ error: "oidc_verification_failed" }, 401);
     }
+  };
+
+  // GitHub Actions OIDC authenticated Runner WebSocket Upgrade -> DO WebSocket Hibernation (Spec §11.3)
+  app.get("/ws/runner/:issueNumber", async (c) => {
+    const issueNumber = socketTarget(c);
+    if (issueNumber instanceof Response) return issueNumber;
+    const claims = await authenticateRunner(c);
+    if (claims instanceof Response) return claims;
 
     // Answer a runner of another run with a plain 403 rather than an upgrade that closes at once;
     // attachSocket re-checks, since a new run may start between this call and the attach.
@@ -205,9 +217,37 @@ export function createWorkerApp(deps: WorkerDependencies = {}) {
     return forwardSocket(c.env, issueNumber, "/ws", {
       "X-Socket-Role": "runner",
       "X-Runner-Exp": String(claims.exp),
-      "X-Runner-Run-Id": String(claims.runId),
-      "X-Runner-Attempt": String(claims.attempt),
+      [RUNNER_RUN_ID_HEADER]: String(claims.runId),
+      [RUNNER_ATTEMPT_HEADER]: String(claims.attempt),
     });
+  });
+
+  // The runner's Claude Code session checkpoint (restore, save, drop), under the runner socket's
+  // path so it shares that route's place in front of Access. The body is streamed through to the
+  // conversation DO untouched: on Workers Free the Worker has 10 ms of CPU, so it never reads,
+  // hashes or decompresses it, and the DO checks the run is still the active one.
+  app.on(["GET", "PUT", "DELETE"], "/ws/runner/:issueNumber/session", async (c) => {
+    const parsed = v.safeParse(PositiveNumericStringSchema, c.req.param("issueNumber"));
+    if (!parsed.success) return c.json({ error: "invalid_issue_number" }, 400);
+    const claims = await authenticateRunner(c);
+    if (claims instanceof Response) return claims;
+
+    const headers: Record<string, string> = {
+      [RUNNER_REPOSITORY_ID_HEADER]: claims.repositoryId,
+      [RUNNER_RUN_ID_HEADER]: String(claims.runId),
+      [RUNNER_ATTEMPT_HEADER]: String(claims.attempt),
+    };
+    for (const name of [SESSION_SHA256_HEADER, SESSION_BYTES_HEADER]) {
+      const value = c.req.header(name);
+      if (value !== undefined) headers[name] = value;
+    }
+    // Only a PUT has a body; `duplex` lets Node's fetch (tests) stream one as Workers do.
+    return getConversationStub(c.env, parsed.output).fetch("https://do.internal/session", {
+      method: c.req.method,
+      headers,
+      body: c.req.raw.body,
+      duplex: "half",
+    } as RequestInit);
   });
 
   // Static assets + SPA fallback with Cross-Origin Isolation headers for Moonshine WASM pthreads

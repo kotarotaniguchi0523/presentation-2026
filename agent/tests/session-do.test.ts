@@ -6,7 +6,7 @@ import {
   type WebSocketLike,
 } from "../src/session/conversation-do";
 import { ConversationStore } from "../src/session/storage";
-import { createSqliteStorage } from "./helpers/fake-do";
+import { createSqliteStorage, putCheckpoint } from "./helpers/fake-do";
 
 class MockSocket implements WebSocketLike {
   readonly sent: string[] = [];
@@ -37,7 +37,7 @@ function createMockDoState(): {
   const sql = createSqliteStorage();
   const sockets = new Map<string, Set<MockSocket>>();
   const ctx: DurableObjectStateLike = {
-    storage: { sql },
+    storage: { sql, setAlarm() {} },
     acceptWebSocket(ws, tags = []) {
       for (const tag of tags) {
         let set = sockets.get(tag);
@@ -476,7 +476,6 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
       status: "finalizing",
       activeRun: RUN,
       runnerConnection: "offline",
-      lastCheckpointRun: null,
       persistence: { sessionSaved: "saved" },
     });
     expect(coord.reserveDispatch("m-next")).toEqual({ ok: false, error: "run_already_active" });
@@ -488,22 +487,19 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
     });
     expect(coord.reconcileCompletedRun(RUN.runId, RUN.attempt, "success")).toMatchObject({
       ok: true,
-      state: {
-        status: "idle",
-        activeRun: null,
-        runnerConnection: "offline",
-        lastCheckpointRun: RUN,
-      },
+      state: { status: "idle", activeRun: null, runnerConnection: "offline" },
     });
     expect(coord.reserveDispatch("m-next")).toEqual({ ok: true });
   });
 
-  it("does not adopt the checkpoint of a workflow that failed after Claude exited", () => {
+  it("keeps the checkpoint a run saved even if its workflow fails afterwards", async () => {
     const coord = setup();
-    complete(coord, startRun(coord), true);
+    const runner = startRun(coord);
+    expect((await putCheckpoint(coord, RUN)).status).toBe(200);
+    complete(coord, runner, true);
     expect(coord.reconcileCompletedRun(RUN.runId, RUN.attempt, "failure")).toMatchObject({
       ok: true,
-      state: { status: "failed", lastCheckpointRun: null },
+      state: { status: "failed", lastCheckpoint: { run: RUN } },
     });
   });
 
@@ -606,7 +602,7 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
     complete(coord, startRun(coord), false);
     expect(coord.getState()).toMatchObject({
       status: "finalizing",
-      lastCheckpointRun: null,
+      lastCheckpoint: null,
       persistence: { sessionSaved: "failed" },
     });
   });
@@ -854,8 +850,8 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
       .filter((m) => m.event?.event.status === "finalizing")
       .map((m) => [m.event?.runId, m.event?.event.detail]);
     expect(finalizing).toEqual([
-      [501, "Claude Code exited with code 3; saving the session checkpoint"],
-      [502, "Claude Code exited with code 0; saving the session checkpoint"],
+      [501, "Claude Code exited with code 3; waiting for the workflow to finish"],
+      [502, "Claude Code exited with code 0; waiting for the workflow to finish"],
     ]);
   });
 
@@ -873,15 +869,6 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
       }),
     );
     expect(runner.closed).toEqual({ code: 4003, reason: "run_completed" });
-  });
-
-  it("only moves the checkpoint for a successful workflow whose session was saved", () => {
-    const coord = setup();
-    complete(coord, startRun(coord), false);
-    expect(coord.reconcileCompletedRun(RUN.runId, RUN.attempt, "success")).toMatchObject({
-      ok: true,
-      state: { status: "idle", lastCheckpointRun: null },
-    });
   });
 
   it("tells browsers when a run is cancelled and when a save is recorded", () => {

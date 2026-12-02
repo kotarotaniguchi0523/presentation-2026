@@ -1,6 +1,6 @@
 # GitHub-native Generative Agent
 
-GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts / Durable Engine）をエージェントの実行・記憶・権限・成果物基盤とし、Cloudflare Workers + SQLite-backed Durable Objects でリアルタイム双方向調停を行い、`ingenui` × `suraido.js` で単一 Deck を逐次描画するセルフホスト型パーソナルエージェントの実装です。
+GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts）をエージェントの実行・権限・成果物基盤とし、Cloudflare Workers + SQLite-backed Durable Objects でリアルタイム双方向調停を行い、`ingenui` × `suraido.js` で単一 Deck を逐次描画するセルフホスト型パーソナルエージェントの実装です。
 
 ## ドキュメント・一次調査資料
 
@@ -12,7 +12,7 @@ GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts / Dura
 ```text
 .
 ├── .github/workflows/
-│   ├── shared/claude-interactive.md  # BehaviorDefinedEngine (behaviors.durable + MCP Gateway)
+│   ├── shared/claude-interactive.md  # BehaviorDefinedEngine (harness-script + MCP Gateway)
 │   ├── agent.md                      # gh-aw 宣言的 Workflow 定義（voidzero-dev/setup-vp + vp pack）
 │   └── agent.lock.yml                # gh aw compile --strict で生成（手修正しない）
 ├── docs/research/                    # Phase 0 調査・技術検証資料
@@ -39,8 +39,13 @@ GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts / Dura
 
 - **Agent-ready ヘッドレス UI（`@ui-sdk/solid` × `@ui-sdk/core`）**: フォーム・チェックボックス群・タブ・ツールバー・トグル・確認ダイアログ・ボタンを Vercel Labs UI SDK の Solid 2.0 コンポーネントで構成し、`agent-bridge.ts` の `createAgent()` + `registerTools()`（WebMCP）でエージェントが `snapshot()` / `act()` から直接操作可能。送信・停止・確定保存には `data-agent-confirm` を付与し、未承認操作を拒否します。
 - **型安全 RPC + キャッシュ連携**: Hono 上の `/rpc/*` に oRPC `RPCHandler` をマウント（Access JWT ミドルウェアはボディを読まず、応答は `c.newResponse(response.body, response)` で返却し `Body Already Used` を防止）。フロントエンドは **Solid 2.0 + TanStack Solid Router + TanStack Solid Query + `@orpc/tanstack-query`** でルートプリロード・URL Search Params バリデーション・キャッシュ無効化を一貫管理します。
+- **セッションの保存と再開（gh-aw `engine.durable` は使わない）**: Claude Code のセッション（`CLAUDE_CONFIG_DIR=/tmp/gh-aw/agent/claude-session/claude` の `session.json` と、そのセッション ID を名前に含む `projects/`・`tasks/`・`todos/` 配下）は、会話ごとの SQLite Durable Object に gzip アーカイブとして 1 MiB の BLOB 行で保存します（上限 8 MiB、展開後 64 MiB）。
+  - 保存: Claude が終了すると、AWF サンドボックス外のホスト Relay が `/tmp/gh-aw` を gh-aw の secret redaction が書き換える前に読み取ります（lstat、シンボリックリンク拒否、`O_NOFOLLOW`、通常ファイルのみ、パス許可リスト、ホストの secret 値の照合）。それを OIDC 付きで `PUT /ws/runner/:issueNumber/session` し、Worker（本文を読まずに DO へ流すだけ）経由で DO が新世代として書き終えてから旧世代を消します。確認後に `runner.complete`（`sessionSaved` = 保存確認済み）を送ります。Claude が指示を一度も受け取らなかった Run は保存しません。上限超過や secret を含むなど毎回再発する理由で保存できないときはチェックポイントを破棄し、次の Run は新しいセッションに現在のデッキを渡して始めます。
+  - 再開: pre-agent ステップ（`session-restore-cli`）が Bridge より先に `GET` して展開します。チェックポイントがあるのに取得・展開できなければ Run を失敗させます（壊れたアーカイブなら破棄して、次の Run は新しいセッションで始まります）。
+  - 保持: 最後の保存から 90 日で DO の alarm が削除します。
+  - 同時実行: 会話ごとの agent ジョブ concurrency（`gh-aw-agent-session-<issue>`）だけで、repo 全体のキューはありません。
 - **リアルタイム双方向ストリーミング**: Durable Objects の **WebSocket Hibernation API** を維持し、ブラウザ (`/ws/browser/:issueNumber`) と GitHub Actions Runner (`/ws/runner/:issueNumber`) の双方向フレームを低コストで中継します。
-- **指示は workflow_dispatch の入力に載せない**: Worker が送る dispatch 入力は `issue_number`・`target_repos`・`worker_ws_url`・`aw_context` だけです（入力は公開 Run ログの「Print prompt」や Artifact に残るため）。ユーザーの指示は Durable Object の `pending_inputs` 先頭に積まれ、Runner の `runner.hello` を受けて OIDC 認証済み Relay 経由の `do.input` として 1 度だけ届きます（3 段階 ACK は追指示と同じ）。Relay は Bridge 接続前に届いた入力を順に保持し、Bridge はワークフローのタスク文（`prompt.txt`）にこの最初の指示を続けたものを Claude の最初のターンにします。指示が既定 180 秒以内に届かなければ Claude を起動せず非ゼロ終了します。そのため Worker を通さず手動で起動した Run には指示がなく失敗し、gh-aw の threat-detection ジョブも指示本文を見ません。なお Claude の会話記録には指示が含まれるため、durable session のチェックポイント（`projects/`、Artifact 保持 90 日）など会話記録を収める Artifact には引き続き残ります。
+- **指示は workflow_dispatch の入力に載せない**: Worker が送る dispatch 入力は `issue_number`・`target_repos`・`worker_ws_url`・`aw_context` だけです（入力は公開 Run ログの「Print prompt」や Artifact に残るため）。ユーザーの指示は Durable Object の `pending_inputs` 先頭に積まれ、Runner の `runner.hello` を受けて OIDC 認証済み Relay 経由の `do.input` として 1 度だけ届きます（3 段階 ACK は追指示と同じ）。Relay は Bridge 接続前に届いた入力を順に保持し、Bridge はワークフローのタスク文（`prompt.txt`）にこの最初の指示を続けたものを Claude の最初のターンにします。指示が既定 180 秒以内に届かなければ Claude を起動せず非ゼロ終了します。そのため Worker を通さず手動で起動した Run には指示がなく失敗し、gh-aw の threat-detection ジョブも指示本文を見ません。なお Claude の会話記録には指示が含まれますが、そのチェックポイントは公開 Artifact ではなく会話の Durable Object に保存します（下記「セッションの保存と再開」）。
 - **Moonshine 日本語ストリーミング音声入力（ブラウザ WASM）**: `@moonshine-ai/moonshine-wasm`（`language: "ja"`, `max_tokens_per_second: "13.0"`）を動的ロードし、確定した発話を入力ドラフトへ追記します（自動送信は行いません）。`COOP: same-origin` / `COEP: require-corp` および `/preview.html` 側の `COEP/CORP` を設定済みです。
 - **Workers AI 次回入力候補**: `cloudflare.config.ts` の `bindings.ai()` 経由で会話文脈から次回入力候補チップを提案します（`env.AI` 未接続環境では静的フォールバックに安全に降格し、クリックしてもドラフト入力のみで自動実行しません）。
 - **⚡ クイック修正（Fast-path）**: 軽い修正は GitHub Actions を起動せず、Worker が直接モデル（既定は Workers AI、任意で Gemini）を呼んで数秒で返します。詳細は下の「[⚡ クイック修正](#-クイック修正fast-path)」を参照してください。
@@ -63,7 +68,7 @@ GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts / Dura
 
 ### Deep path との同期
 
-クイック修正後の状態には `deckEditedSinceCheckpoint: true` が付きます。次の「継続実行」では、Claude が再開するセッション（最後のチェックポイント）がその修正を知らないため、Run に渡す指示（workflow の入力ではなく、DO からリレー経由で最初の入力として届く指示）の先頭に「セッション外で編集された」旨の 1 行と現在のデッキ JSX を付けます。チャットに残るのはユーザーの指示だけです。この指示は 1 件 32K 文字（`MAX_INPUT_CHARS`）までなので、収まらない場合はデッキを省き、古いデッキを前提にしないよう伝える注記だけを付けます。フラグは、その後の Run がチェックポイントを保存して成功したときに外れます。
+クイック修正後の状態には `deckEditedSinceCheckpoint: true` が付きます。次の「継続実行」では、Claude が再開するセッション（最後のチェックポイント）がその修正を知らないため、Run に渡す指示（workflow の入力ではなく、DO からリレー経由で最初の入力として届く指示）の先頭に「セッション外で編集された」旨の 1 行と現在のデッキ JSX を付けます。チャットに残るのはユーザーの指示だけです。この指示は 1 件 32K 文字（`MAX_INPUT_CHARS`）までなので、収まらない場合はデッキを省き、古いデッキを前提にしないよう伝える注記だけを付けます。フラグは、その後の Run がチェックポイントを保存したときに外れます。チェックポイントを保存しないまま終わった Run（保存失敗・中断・キャンセル）の後もフラグが立ち、チェックポイントが無い会話（未保存・破棄・期限切れ、および旧 Artifact 方式の会話）では「セッションを復元できなかった」旨の注記と現在のデッキを付けます。
 
 ### 設定
 
@@ -178,5 +183,5 @@ Cloudflare Dashboard の **Workers & Pages** で **Cloudflare Workers and Pages 
 
 ## 実機デプロイ前に確認が必要な事項
 
-- `gh-aw` の `engine.behaviors.durable` は `v1.4.1`（prerelease, 2026-11-28）で実測コンパイル検証済みです（`v1.2.2` 安定版は未対応）。
+- ワークフローは `gh-aw` `v1.4.1` の `gh aw compile --strict` でコンパイルしています（共有エンジン定義の `behaviors.harness-script`。`engine.durable` は使いません）。Worker と `agent.lock.yml` は同時にデプロイしてください（新しいワークフローは Worker の `/ws/runner/:issueNumber/session` を、新しい Worker は新しい Relay の保存を前提にします）。
 - 実 GitHub-hosted Runner 上での Docker AWF マウント（`/tmp/gh-aw/relay:/tmp/gh-aw/relay:rw`）の UID/GID 権限と、実 Anthropic / GitHub Copilot API への `SIGINT` 中断後の同一セッション再指示の挙動は、実 GitHub Actions 環境での統合テストで確認してください。

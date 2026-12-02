@@ -1,4 +1,9 @@
 import { fetchGitHubActionsOidcToken, startHostRelay } from "./relay";
+import {
+  DEFAULT_CLAUDE_CONFIG_DIR,
+  hostSecrets,
+  sessionUrlFromWorkerWsUrl,
+} from "./session-checkpoint";
 
 async function main(): Promise<void> {
   const workerWsUrl = process.env.WORKER_WS_URL;
@@ -16,12 +21,20 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  const getOidcToken = () => fetchGitHubActionsOidcToken(audience);
+  const secrets = hostSecrets(process.env);
   const handle = await startHostRelay({
     workerWsUrl,
     ipcSocketPath,
     runId,
     attempt: Number.isSafeInteger(attempt) && attempt > 0 ? attempt : 1,
-    getOidcToken: () => fetchGitHubActionsOidcToken(audience),
+    getOidcToken,
+    extraSecretsToRedact: secrets,
+    session: {
+      dir: process.env.CLAUDE_CONFIG_DIR ?? DEFAULT_CLAUDE_CONFIG_DIR,
+      endpoint: { url: sessionUrlFromWorkerWsUrl(workerWsUrl), getOidcToken },
+      secrets,
+    },
   });
 
   const shutdown = async () => {

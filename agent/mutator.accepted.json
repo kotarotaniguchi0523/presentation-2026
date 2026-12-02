@@ -3,6 +3,10 @@
     "reason": "equivalent: after a JSON parse failure json is undefined, which fails the schema check and returns on the next line anyway",
     "where": "src/ui/useConversationSocket.ts:87:13 { return; } -> {}"
   },
+  "177yljs7v5r": {
+    "reason": "equivalent: a request without the Worker's repository header must match no run, and any placeholder other than the real repository id fails isActiveRun the same way",
+    "where": "src/session/conversation-do.ts:91:63 \"\" -> \"Stryker was here!\""
+  },
   "1a2zpv2juxo": {
     "reason": "equivalent: init and the following reserveDispatch go to the same DO stub, whose calls are delivered in order, so init lands first either way",
     "where": "src/worker/orpc.ts:257:7 await stub.init({ repositoryId: context.env.GITHUB_CENTRAL_… -> stub.init({ repositoryId: context.env.GITHUB_CENTRAL_REPO_I…"
@@ -39,6 +43,10 @@
     "reason": "equivalent: the conversation effect resets currentJsx before anything reads it, so its declared initial value is never observed",
     "where": "src/ui/useConversationSocket.ts:43:20 \"\" -> \"Stryker was here!\""
   },
+  "1t9xz9folth": {
+    "reason": "equivalent: a stray entry in the walked list is neither session.json nor names the session, so the kept filter drops it before anything is read",
+    "where": "runner/session-checkpoint.ts:143:33 [] -> [\"Stryker was here!\"]"
+  },
   "1v3qt4md3xy": {
     "reason": "equivalent: a contrast ratio exactly equal to 4.5 or 3 is not produced by 8-bit sRGB inputs in practice; the boundary is not observable",
     "where": "src/slides/measure-slide.ts:205:11 ratio < minRatio -> ratio <= minRatio"
@@ -46,6 +54,10 @@
   "1vpkqgkli68": {
     "reason": "equivalent: push() already refuses issues past the per-slide cap; the loop break only stops walking elements early",
     "where": "src/slides/measure-slide.ts:172:9 issues.length >= MAX_ISSUES_PER_SLIDE -> false"
+  },
+  "1vxa12tq741": {
+    "reason": "equivalent: the temporary file is named by a fresh random UUID, so it never exists and exclusive creation behaves as plain creation",
+    "where": "runner/session-checkpoint.ts:71:11 \"wx\" -> \"\""
   },
   "1wspps16yf8": {
     "reason": "equivalent: sent pending inputs are never read again (getUnsentPendingInputs filters sent_to_runner = 0); the delete only bounds storage",
@@ -58,6 +70,10 @@
   "23c98gs43n1": {
     "reason": "equivalent: push() already refuses issues past the per-slide cap; the loop break only stops walking elements early",
     "where": "src/slides/measure-slide.ts:172:9 issues.length >= MAX_ISSUES_PER_SLIDE -> issues.length > MAX_ISSUES_PER_SLIDE"
+  },
+  "2530hm37vs3": {
+    "reason": "equivalent: cancelling the discarded response body only releases its connection; the retry waits its own delay either way and nothing observes when the cancel settles",
+    "where": "runner/session-checkpoint.ts:280:5 await res?.body?.cancel() -> res?.body?.cancel()"
   },
   "2akr1povuox": {
     "reason": "equivalent: the per-pass background cache only saves getComputedStyle calls; skipping it recomputes the same value",
@@ -91,9 +107,17 @@
     "reason": "equivalent: the sRGB transfer function is continuous at 0.0031308 (12.92c = 1.055c^(1/2.4) - 0.055 there), so both branches agree at the boundary",
     "where": "src/slides/measure-slide.ts:32:17 c <= 0.0031308 -> c < 0.0031308"
   },
+  "ah0hunbkvf": {
+    "reason": "equivalent: a failed drop reads as not dropped whether the rejection maps to false or undefined; both are falsy in the message choice",
+    "where": "runner/session-checkpoint.ts:423:13 false -> undefined"
+  },
   "dhbex61wgo": {
     "reason": "equivalent: when a snapshot is needed every event at or below snapshot_seq has been compacted away, so querying from afterSeq returns the same rows",
     "where": "src/session/storage.ts:541:26 needsSnapshot -> false"
+  },
+  "dvda3g6jem": {
+    "reason": "equivalent: a missing SHA-256 header must fail the hex check, and any non-hex placeholder fails it the same way",
+    "where": "src/session/conversation-do.ts:219:66 \"\" -> \"Stryker was here!\""
   },
   "gjotwqzdel": {
     "reason": "equivalent: split always yields at least one element, so the channels default never applies",

@@ -41,11 +41,11 @@ const ACK_LABEL: Record<string, string> = {
   model_accepted: "モデル受理",
 };
 
-/** Composer copy per mode: talking to the live run, waiting for its checkpoint, or continuing. */
+/** Composer copy per mode: talking to the live run, waiting for its workflow to end, or continuing. */
 const COMPOSER_TEXT = {
   finalizing: {
-    placeholder: "前回 Run のセッション保存が終わるまでお待ちください",
-    submit: "保存処理中…",
+    placeholder: "前回 Run のワークフローが終わるまでお待ちください",
+    submit: "終了処理中…",
   },
   live: { placeholder: "実行中セッションへ追加指示を送信（Ctrl+Enter）", submit: "追加指示を送信" },
   continue: {
@@ -128,8 +128,8 @@ export function ConversationWorkspacePage() {
   });
   const isFinalizing = createMemo(() => live.state()?.status === "finalizing");
   const isEditing = createMemo(() => live.state()?.status === "editing");
-  // The repo-wide durable workflow queue waits while a run idles for follow-ups; ending it saves
-  // the checkpoint and lets the next run start without sitting out the idle timeout.
+  // The conversation's next run waits while this one idles for follow-ups; ending it saves the
+  // session checkpoint and lets the next run start without sitting out the idle timeout.
   const canEndRun = createMemo(() => isRunning() && live.state()?.runnerConnection === "online");
   const [endRequestedRun, setEndRequestedRun] = createSignal<number | null>(null);
   const composerMode = createMemo(() =>
@@ -137,7 +137,7 @@ export function ConversationWorkspacePage() {
   );
 
   // A run without a connected runner may have ended on GitHub's side (crash, cancel, or the
-  // checkpoint upload after Claude exits), and a dispatch whose Worker died leaves a reservation
+  // workflow's closing jobs after Claude exits), and a dispatch whose Worker died leaves a reservation
   // that the DO undoes when next read. Poll reconcile until the DO settles either; the resulting
   // state arrives over the WebSocket. Finalizing ends within seconds, so it is polled faster.
   useQuery(() => {

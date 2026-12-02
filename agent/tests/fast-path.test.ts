@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { parseSlideDeck } from "../src/slides/deck-edit";
 import { formatSlideJsxContract } from "../src/slides/schema";
-import { RUN_INSTRUCTION_MAX_CHARS, withEditedDeck } from "../src/worker/fast-path/deck-sync";
+import { RUN_INSTRUCTION_MAX_CHARS, withCurrentDeck } from "../src/worker/fast-path/deck-sync";
 import { buildDeckEditPrompt, buildSlideEditPrompt } from "../src/worker/fast-path/prompt";
 import {
   DEFAULT_GEMINI_MODEL,
@@ -572,35 +572,41 @@ describe("runQuickEdit", () => {
   });
 });
 
-describe("withEditedDeck", () => {
-  it("hands the next run the current deck ahead of the instruction", () => {
-    expect(withEditedDeck("続けて", "<Deck />")).toBe(
-      "[Deck edited outside this session] Quick edits changed the slide deck after your last checkpoint. This is the current deck; revise it, not the one you last wrote:\n\n```jsx\n<Deck />\n```\n\n続けて",
+describe("withCurrentDeck", () => {
+  it("hands the next run the current deck ahead of the instruction, saying why", () => {
+    expect(withCurrentDeck("続けて", "<Deck />", "edited")).toBe(
+      "[Deck changed outside this session] The slide deck changed after your last checkpoint. This is the current deck; revise it, not the one you last wrote:\n\n```jsx\n<Deck />\n```\n\n続けて",
+    );
+    expect(withCurrentDeck("続けて", "<Deck />", "unrestored")).toBe(
+      "[Session not restored] Your earlier session in this conversation could not be restored, so you do not remember it. This is the deck as it stands; revise it:\n\n```jsx\n<Deck />\n```\n\n続けて",
     );
   });
 
   it("says the deck changed when it is too large to include", () => {
     const deck = `<Deck>${"x".repeat(500)}</Deck>`;
-    const fits = withEditedDeck("p", deck);
-    expect(withEditedDeck("p", deck, fits.length)).toBe(fits);
-    expect(withEditedDeck("p", deck, fits.length - 1)).toBe(
-      "[Deck edited outside this session] Quick edits changed the slide deck after your last checkpoint. It is too large to include here (513 characters), so the deck you last wrote is out of date: before revising it, tell the user so and write the complete deck afresh from their instructions.\n\np",
+    const fits = withCurrentDeck("p", deck, "edited");
+    expect(withCurrentDeck("p", deck, "edited", fits.length)).toBe(fits);
+    expect(withCurrentDeck("p", deck, "edited", fits.length - 1)).toBe(
+      "[Deck changed outside this session] The slide deck changed after your last checkpoint. It is too large to include here (513 characters), so the deck you last wrote is out of date: before revising it, tell the user so and write the complete deck afresh from their instructions.\n\np",
+    );
+    expect(withCurrentDeck("p", deck, "unrestored", 600)).toBe(
+      "[Session not restored] Your earlier session in this conversation could not be restored, so you do not remember it. It is too large to include here (513 characters), so you cannot see it: tell the user so and write the complete deck afresh from their instructions.\n\np",
     );
     expect(RUN_INSTRUCTION_MAX_CHARS).toBe(32 * 1024);
     const big = "x".repeat(RUN_INSTRUCTION_MAX_CHARS);
-    expect(withEditedDeck("p", big)).toContain(`(${big.length} characters)`);
-    expect(withEditedDeck("p", "x".repeat(32_000))).toContain("```jsx\n");
+    expect(withCurrentDeck("p", big, "edited")).toContain(`(${big.length} characters)`);
+    expect(withCurrentDeck("p", "x".repeat(32_000), "edited")).toContain("```jsx\n");
   });
 
   it("always fits the instruction into the run's first input", () => {
     const deck = `<Deck>${"x".repeat(1000)}</Deck>`;
-    const noted = withEditedDeck("p", deck, 600);
-    expect(noted.startsWith("[Deck edited outside this session]")).toBe(true);
+    const noted = withCurrentDeck("p", deck, "edited", 600);
+    expect(noted.startsWith("[Deck changed outside this session]")).toBe(true);
     expect(noted).not.toContain("xxx");
-    expect(withEditedDeck("p", deck, noted.length)).toBe(noted);
+    expect(withCurrentDeck("p", deck, "edited", noted.length)).toBe(noted);
     // An instruction that leaves no room even for the note goes alone
-    expect(withEditedDeck("p", deck, noted.length - 1)).toBe("p");
+    expect(withCurrentDeck("p", deck, "edited", noted.length - 1)).toBe("p");
     const longest = "y".repeat(RUN_INSTRUCTION_MAX_CHARS);
-    expect(withEditedDeck(longest, "<Deck />")).toBe(longest);
+    expect(withCurrentDeck(longest, "<Deck />", "edited")).toBe(longest);
   });
 });

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { compareSlideDecks } from "../src/slides/compare";
 import { buildStaticSlideHtml } from "../src/slides/export-html";
 import { suggestNextPrompts } from "../src/worker/suggestions";
+import { putCheckpoint } from "./helpers/fake-do";
 import { createWorkerHarness, exportViewerAssets, TEST_EXPORT_VIEWER } from "./helpers/worker";
 
 describe("Phase B TDD: oRPC + Hono integration, Workers AI suggestions, and prompt comparison", () => {
@@ -247,8 +248,16 @@ describe("finalize and export", () => {
       revision: 1,
       payload: { type: "jsx.delta", text: JSX },
     });
+    expect((await putCheckpoint(coord, coord.getState()!.activeRun!)).status).toBe(200);
     const finish = () =>
-      send({ type: "runner.complete", runId: 7001, attempt: 1, exitCode: 0, sessionSaved: true });
+      send({
+        type: "runner.complete",
+        runId: 7001,
+        attempt: 1,
+        exitCode: 0,
+        sessionSaved: true,
+        finalJsx: JSX,
+      });
     if (settle) {
       finish();
       await h.client.conversations.reconcile({ issueNumber: 12 });

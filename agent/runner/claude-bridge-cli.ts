@@ -1,12 +1,12 @@
 import { runClaudeBridge } from "./claude-bridge";
+import { DEFAULT_CLAUDE_CONFIG_DIR } from "./session-checkpoint";
 
 const DEFAULT_ALLOWED_TOOLS = "Read,Glob,Grep,mcp__github__*,mcp__safeoutputs__*";
 const DEFAULT_DISALLOWED_TOOLS = "Write,Edit,NotebookEdit,Bash";
 
 async function main(): Promise<void> {
   const ipcSocketPath = process.env.GH_AW_RELAY_SOCKET ?? "/tmp/gh-aw/relay/ipc.sock";
-  const sessionDir = process.env.CLAUDE_CONFIG_DIR ?? "/tmp/gh-aw/agent/durable-sessions/claude";
-  const resumed = process.env.GH_AW_DURABLE_RESUMED === "true";
+  const sessionDir = process.env.CLAUDE_CONFIG_DIR ?? DEFAULT_CLAUDE_CONFIG_DIR;
   // gh-aw's prompt.txt: the task framing only. The instruction arrives through the relay.
   const taskPrompt = process.env.GH_AW_INITIAL_PROMPT ?? "";
   const claudeCommand = process.env.GH_AW_CLAUDE_COMMAND ?? "claude";
@@ -37,7 +37,6 @@ async function main(): Promise<void> {
     taskPrompt,
     ipcSocketPath,
     sessionDir,
-    resumed,
     idleExitMs,
     cwd: process.env.GITHUB_WORKSPACE ?? process.cwd(),
   });

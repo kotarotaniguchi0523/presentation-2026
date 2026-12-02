@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { JwksCache, verifyCloudflareAccessJwt, verifyGitHubOidcJwt } from "../src/worker/auth";
 import { buildAwContextPayload, createGitHubClient } from "../src/worker/github";
+import { SESSION_BYTES_HEADER, SESSION_SHA256_HEADER } from "../src/protocol";
+import { putCheckpoint, runnerHeaders, sha256Hex } from "./helpers/fake-do";
 import {
   TEST_NOW,
   createRsaSigner,
@@ -199,7 +201,6 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
         // No instruction: it is queued in the DO for the runner, never a public workflow input
         issueNumber: 12,
         targetRepos: ["owner/repo-alpha", "Owner/Repo-Beta"],
-        continuationRunId: undefined,
         workerWsUrl: "wss://agent.example.workers.dev/ws/runner/12",
       },
     ]);
@@ -242,46 +243,104 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     expect(h.calls.dispatches.at(-1)).toEqual({
       issueNumber: 12,
       targetRepos: [],
-      continuationRunId: undefined,
       workerWsUrl: "wss://agent.example.workers.dev/ws/runner/12",
     });
   });
 
-  it("passes the last checkpoint run when continuing after a successful run", async () => {
+  it("continues from the DO's checkpoint, and hands a run without one the deck instead", async () => {
+    let conclusion = "success";
     const h = await createWorkerHarness({
       github: {
         async getWorkflowRun(runId) {
-          return { runId, attempt: 1, status: "completed", conclusion: "success", htmlUrl: "" };
+          return { runId, attempt: 1, status: "completed", conclusion, htmlUrl: "" };
         },
       },
     });
     await h.client.conversations.create({ title: "T", prompt: "first", messageId: "m-1" });
-    // The runner reported a saved session before exiting
     const coord = h.conversation(12);
+    const registered = vi.spyOn(coord, "registerDispatchedRun");
+    const lastInstruction = () => registered.mock.calls.at(-1)![0].instructionText;
     const runner = {
       send() {},
       close() {},
       serializeAttachment() {},
       deserializeAttachment: () => attachment,
     };
-    const attachment = { role: "runner" as const, connectedAt: "", runId: 7001, attempt: 1 };
-    coord.attachSocket(runner, attachment);
-    coord.handleWebSocketMessage(
-      runner,
-      JSON.stringify({
+    let attachment = { role: "runner" as const, connectedAt: "", runId: 7001, attempt: 1 };
+    /** The active run writes `deck`, saves its session if `save`, and completes. */
+    const finishRun = async (deck: string, save: boolean) => {
+      const run = coord.getState()!.activeRun!;
+      attachment = { ...attachment, runId: run.runId };
+      coord.attachSocket(runner, attachment);
+      const send = (msg: unknown) => coord.handleWebSocketMessage(runner, JSON.stringify(msg));
+      send({
+        type: "runner.event",
+        eventId: `deck-${run.runId}`,
+        runId: run.runId,
+        attempt: 1,
+        revision: run.runId,
+        payload: { type: "jsx.reset" },
+      });
+      send({
+        type: "runner.event",
+        eventId: `deck-${run.runId}-1`,
+        runId: run.runId,
+        attempt: 1,
+        revision: run.runId,
+        payload: { type: "jsx.delta", text: deck },
+      });
+      if (save) expect((await putCheckpoint(coord, run)).status).toBe(200);
+      send({
         type: "runner.complete",
-        runId: 7001,
+        runId: run.runId,
         attempt: 1,
         exitCode: 0,
-        sessionSaved: true,
+        sessionSaved: save,
+      });
+      await h.client.conversations.reconcile({ issueNumber: 12 });
+    };
+
+    // A run that saved its session: the next one resumes it and is told nothing extra
+    await finishRun("<Deck>one</Deck>", true);
+    await h.client.conversations.continue({ issueNumber: 12, prompt: "refine", messageId: "m-2" });
+    expect(lastInstruction()).toBeUndefined();
+    expect(h.calls.dispatches.at(-1)).toEqual({
+      issueNumber: 12,
+      targetRepos: [],
+      workerWsUrl: "wss://agent.example.workers.dev/ws/runner/12",
+    });
+
+    // That run's session is refused (the relay drops the checkpoint): the next run starts afresh
+    // and is handed the deck the dropped session had written
+    const dropped = await coord.handleSessionRequest(
+      new Request("https://do.internal/session", {
+        method: "DELETE",
+        headers: runnerHeaders(coord.getState()!.activeRun!),
       }),
     );
+    expect(dropped.status).toBe(204);
+    await finishRun("<Deck>two</Deck>", false);
+    expect(coord.getState()).toMatchObject({ status: "idle", lastCheckpoint: null });
+    await h.client.conversations.continue({ issueNumber: 12, prompt: "more", messageId: "m-3" });
+    expect(lastInstruction()).toBe(
+      "[Session not restored] Your earlier session in this conversation could not be restored, so you do not remember it. This is the deck as it stands; revise it:\n\n```jsx\n<Deck>two</Deck>\n```\n\nmore",
+    );
+  });
 
-    await h.client.conversations.continue({ issueNumber: 12, prompt: "refine", messageId: "m-2" });
-    expect(h.calls.dispatches.at(-1)).toMatchObject({
-      continuationRunId: 7001,
-      targetRepos: [],
+  it("hands a run nothing extra when there is neither a checkpoint nor a deck", async () => {
+    const h = await createWorkerHarness({
+      github: {
+        async getWorkflowRun(runId) {
+          return { runId, attempt: 1, status: "completed", conclusion: "failure", htmlUrl: "" };
+        },
+      },
     });
+    await h.client.conversations.create({ title: "T", prompt: "first", messageId: "m-1" });
+    const coord = h.conversation(12);
+    await h.client.conversations.reconcile({ issueNumber: 12 });
+    const registered = vi.spyOn(coord, "registerDispatchedRun");
+    await h.client.conversations.continue({ issueNumber: 12, prompt: "again", messageId: "m-2" });
+    expect(registered.mock.calls.at(-1)![0].instructionText).toBeUndefined();
   });
 
   it("releases the reservation when the workflow dispatch call fails", async () => {
@@ -690,6 +749,96 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     expect(badIssue.status).toBe(400);
   });
 
+  it("streams a runner's session checkpoint to and from its conversation's DO, on its verified claims only", async () => {
+    const h = await createWorkerHarness();
+    await h.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" });
+    const coord = h.conversation(12);
+    const seen = vi.spyOn(coord, "handleSessionRequest");
+    const url = "https://agent.example.workers.dev/ws/runner/12/session";
+    const token = await h.oidc.sign({ ...OIDC_BASE, run_id: "7001" });
+    const data = new Uint8Array([9, 8, 7, 6]);
+    const sha256 = sha256Hex(data);
+
+    const put = await h.fetch(
+      new Request(url, {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          [SESSION_SHA256_HEADER]: sha256,
+          [SESSION_BYTES_HEADER]: "4",
+          // Made up by the client: never reaches the DO
+          "X-Runner-Run-Id": "1",
+          "X-Socket-Role": "browser",
+        },
+        body: data,
+      }),
+    );
+    expect(put.status).toBe(200);
+    const forwarded = seen.mock.calls[0]![0];
+    expect(forwarded.method).toBe("PUT");
+    expect(new URL(forwarded.url).pathname).toBe("/session");
+    expect(Object.fromEntries(forwarded.headers)).toEqual({
+      "x-runner-repository-id": "999888",
+      "x-runner-run-id": "7001",
+      "x-runner-attempt": "1",
+      "x-session-sha256": sha256,
+      "x-session-bytes": "4",
+    });
+    expect(coord.getState()!.lastCheckpoint).toMatchObject({
+      run: { repositoryId: "999888", runId: 7001, attempt: 1 },
+      bytes: 4,
+      sha256,
+    });
+
+    const get = await h.fetch(new Request(url, { headers: { Authorization: `Bearer ${token}` } }));
+    expect(get.status).toBe(200);
+    expect(new Uint8Array(await get.arrayBuffer())).toEqual(data);
+    expect(get.headers.get(SESSION_SHA256_HEADER)).toBe(sha256);
+    const forwardedGet = seen.mock.calls[1]![0];
+    expect(forwardedGet.method).toBe("GET");
+    expect(forwardedGet.body).toBeNull();
+    expect(forwardedGet.headers.has(SESSION_SHA256_HEADER)).toBe(false);
+
+    const drop = await h.fetch(
+      new Request(url, { method: "DELETE", headers: { Authorization: `Bearer ${token}` } }),
+    );
+    expect(drop.status).toBe(204);
+    expect(coord.getState()!.lastCheckpoint).toBeNull();
+  });
+
+  it("refuses a checkpoint request without a valid token, for another run or a bad issue", async () => {
+    const h = await createWorkerHarness();
+    await h.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" });
+    const seen = vi.spyOn(h.conversation(12), "handleSessionRequest");
+    const base = "https://agent.example.workers.dev/ws/runner";
+    const send = async (path: string, headers: Record<string, string>) => {
+      const res = await h.fetch(new Request(`${base}${path}`, { headers }));
+      return { status: res.status, body: await res.json() };
+    };
+
+    expect(await send("/12/session", {})).toEqual({
+      status: 401,
+      body: { error: "missing_oidc_token" },
+    });
+    expect(await send("/12/session", { Authorization: "Bearer not.a.jwt" })).toMatchObject({
+      status: 401,
+      body: { error: "malformed_jwt" },
+    });
+    expect(seen).not.toHaveBeenCalled();
+
+    const other = await h.oidc.sign({ ...OIDC_BASE, run_id: "999999" });
+    expect(await send("/12/session", { Authorization: `Bearer ${other}` })).toEqual({
+      status: 403,
+      body: { error: "runner_not_authorized_for_conversation" },
+    });
+    const token = await h.oidc.sign({ ...OIDC_BASE, run_id: "7001" });
+    expect(await send("/012/session", { Authorization: `Bearer ${token}` })).toEqual({
+      status: 400,
+      body: { error: "invalid_issue_number" },
+    });
+    expect(seen).toHaveBeenCalledTimes(1);
+  });
+
   it("forwards browser sockets with the resume position and nothing the client made up", async () => {
     const h = await createWorkerHarness();
     const res = await h.fetch(
@@ -970,18 +1119,11 @@ describe("Worker HTTP edges", () => {
 });
 
 describe("buildAwContextPayload", () => {
-  it("always sends an explicit aw_context and adds continuation_run_id only when continuing", () => {
+  it("only says who dispatched the run: no earlier run is named to continue from", () => {
     expect(JSON.parse(buildAwContextPayload({ issueNumber: 12 }))).toEqual({
       caller: "gh-aw-generative-agent",
       conversation_issue: 12,
     });
-    expect(JSON.parse(buildAwContextPayload({ issueNumber: 12, continuationRunId: 7001 }))).toEqual(
-      {
-        caller: "gh-aw-generative-agent",
-        conversation_issue: 12,
-        continuation_run_id: 7001,
-      },
-    );
   });
 });
 
@@ -1004,7 +1146,6 @@ describe("GitHub client: dispatchWorkflow", () => {
       client.dispatchWorkflow({
         issueNumber: 12,
         targetRepos: ["owner/a", "owner/b"],
-        continuationRunId: 7001,
         workerWsUrl: "wss://agent.example/ws/runner/12",
       }),
     ).resolves.toEqual({ repositoryId: "1", runId: 4242, attempt: 1 });
@@ -1016,7 +1157,7 @@ describe("GitHub client: dispatchWorkflow", () => {
           issue_number: "12",
           target_repos: "owner/a,owner/b",
           worker_ws_url: "wss://agent.example/ws/runner/12",
-          aw_context: buildAwContextPayload({ issueNumber: 12, continuationRunId: 7001 }),
+          aw_context: buildAwContextPayload({ issueNumber: 12 }),
         },
       },
     ]);

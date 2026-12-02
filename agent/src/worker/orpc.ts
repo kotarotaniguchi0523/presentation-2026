@@ -16,7 +16,7 @@ import type { ConversationSessionDO } from "../session/session-do";
 import { compareSlideDecks } from "../slides/compare";
 import type { AccessIdentity } from "./auth";
 import { buildHtmlExport } from "./export-viewer";
-import { withEditedDeck } from "./fast-path/deck-sync";
+import { withCurrentDeck } from "./fast-path/deck-sync";
 import {
   DEFAULT_GEMINI_MODEL,
   DEFAULT_WORKERS_AI_MODEL,
@@ -214,7 +214,6 @@ async function dispatchRun(
     instructionText?: string;
     messageId: string;
     targetRepos: string[];
-    continuationRunId?: number;
   },
 ): Promise<SessionState> {
   const reservation = await stub.reserveDispatch(params.messageId);
@@ -226,7 +225,6 @@ async function dispatchRun(
     runRef = await gh.dispatchWorkflow({
       issueNumber: params.issueNumber,
       targetRepos: params.targetRepos,
-      continuationRunId: params.continuationRunId,
       workerWsUrl: `${wsOrigin(ctx.requestUrl)}/ws/runner/${params.issueNumber}`,
     });
   } catch (err) {
@@ -391,17 +389,24 @@ export const appRouter = {
         stub,
         orThrowNotFound(await stub.getState()),
       );
-      // Quick edits since the last checkpoint are news to Claude's resumed session.
-      const instructionText = state.deckEditedSinceCheckpoint
-        ? withEditedDeck(input.prompt, orThrowNotFound(await stub.getSnapshot()).jsx)
-        : undefined;
+      // The run resumes the DO's checkpoint, if there is one: hand it the deck when its session
+      // has not seen it (quick edits since the checkpoint, or no session to resume at all).
+      const gap = !state.lastCheckpoint
+        ? "unrestored"
+        : state.deckEditedSinceCheckpoint
+          ? "edited"
+          : null;
+      let instructionText: string | undefined;
+      if (gap) {
+        const { jsx } = orThrowNotFound(await stub.getSnapshot());
+        if (jsx) instructionText = withCurrentDeck(input.prompt, jsx, gap);
+      }
       const nextState = await dispatchRun(context, stub, {
         issueNumber: input.issueNumber,
         prompt: input.prompt,
         instructionText,
         messageId: input.messageId,
         targetRepos: checkTargetRepos(context.env, input.targetRepos ?? state.targetRepos),
-        continuationRunId: state.lastCheckpointRun?.runId,
       });
       return { state: nextState };
     }),
@@ -511,7 +516,7 @@ export const appRouter = {
           })
         : null;
 
-      const refRun = state.activeRun ?? state.lastCheckpointRun;
+      const refRun = state.activeRun ?? state.lastDeckRun;
       let artifactSaved: "saved" | "failed" = htmlSave.supported ? "saved" : "failed";
       let artifactId = htmlSave.artifactId;
       let artifactUrl = htmlSave.htmlUrl;

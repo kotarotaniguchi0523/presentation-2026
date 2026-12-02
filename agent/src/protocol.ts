@@ -7,6 +7,21 @@ export const MAX_PENDING_INPUTS = 32;
 export const MAX_EVENT_BUFFER = 500;
 export const PREVIEW_CHANNEL = "suraido-preview" as const;
 
+/**
+ * Claude Code's session checkpoint, as the runner uploads it: a gzipped archive the Worker and the
+ * DO never open. Over this size it is not kept at all (the next run starts a fresh session and is
+ * handed the current deck instead), so a transcript that only grows cannot pin a conversation to
+ * an ever older checkpoint.
+ */
+export const MAX_SESSION_CHECKPOINT_BYTES = 8 * 1024 * 1024;
+/** The DO stores a checkpoint as BLOB rows of at most this many bytes. */
+export const SESSION_CHECKPOINT_CHUNK_BYTES = 1024 * 1024;
+/** A checkpoint nobody has replaced for this long is deleted (see the DO's alarm). */
+export const SESSION_CHECKPOINT_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+/** Headers a checkpoint upload/download carries between the runner, the Worker and the DO. */
+export const SESSION_SHA256_HEADER = "X-Session-Sha256";
+export const SESSION_BYTES_HEADER = "X-Session-Bytes";
+
 export const PositiveIntSchema = v.pipe(v.number(), v.integer(), v.minValue(1));
 const NonNegIntSchema = v.pipe(v.number(), v.integer(), v.minValue(0));
 const IntSchema = v.pipe(v.number(), v.integer());
@@ -56,6 +71,22 @@ const PersistenceStateSchema = v.object({
 });
 export type PersistenceState = v.InferOutput<typeof PersistenceStateSchema>;
 
+/** A SHA-256 digest as lowercase hex. */
+export const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+/** The Claude Code session a conversation's next run resumes, as stored in the DO. */
+const SessionCheckpointSchema = v.object({
+  /** The run whose runner uploaded it. */
+  run: RunRefSchema,
+  /** Which stored generation of chunks holds it (only this one is ever served). */
+  generation: PositiveIntSchema,
+  bytes: PositiveIntSchema,
+  sha256: v.pipe(v.string(), v.regex(SHA256_HEX)),
+  /** Epoch ms; the checkpoint is deleted SESSION_CHECKPOINT_RETENTION_MS after it. */
+  savedAt: NonNegIntSchema,
+});
+export type SessionCheckpoint = v.InferOutput<typeof SessionCheckpointSchema>;
+
 const SessionStateSchema = v.object({
   conversationId: v.pipe(v.string(), v.minLength(1), v.maxLength(200)),
   repositoryId: NonEmptyIdSchema,
@@ -64,15 +95,18 @@ const SessionStateSchema = v.object({
   title: v.pipe(v.string(), v.maxLength(256)),
   targetRepos: v.pipe(v.array(TargetRepoEntrySchema), v.maxLength(20)),
   activeRun: v.nullable(RunRefSchema),
-  lastCheckpointRun: v.nullable(RunRefSchema),
+  lastCheckpoint: v.nullable(SessionCheckpointSchema),
+  /** The last run that wrote a deck, whose Actions artifact (slides.jsx) holds it. */
+  lastDeckRun: v.nullable(RunRefSchema),
   status: ExecutionStatusSchema,
   runnerConnection: ConnectionStatusSchema,
   revision: NonNegIntSchema,
   lastSeq: NonNegIntSchema,
   persistence: PersistenceStateSchema,
   /**
-   * Quick edits changed the deck after the last checkpointed run, so the next run's Claude session
-   * has not seen it (absent on states stored before quick edits existed).
+   * The deck changed after the last checkpoint was saved (a quick edit, or a run that did not save
+   * its session), so the Claude session the next run resumes has not seen it (absent on states
+   * stored before quick edits existed).
    */
   deckEditedSinceCheckpoint: v.optional(v.boolean()),
   updatedAt: v.pipe(v.string(), v.minLength(1)),
@@ -136,7 +170,6 @@ const RunEventPayloadSchema = v.variant("type", [
   v.object({
     type: v.literal("persistence.update"),
     persistence: v.partial(PersistenceStateSchema),
-    checkpointRun: v.optional(RunRefSchema),
   }),
   v.object({
     type: v.literal("error"),
@@ -173,7 +206,7 @@ export const ClientCommandSchema = v.variant("type", [
     type: v.literal("interrupt"),
     commandId: NonEmptyIdSchema,
   }),
-  /** End the live run once its current reply is done, so its checkpoint is saved and the queue moves. */
+  /** End the live run once its current reply is done, so its checkpoint is saved and it frees the conversation. */
   v.object({
     type: v.literal("close"),
     commandId: NonEmptyIdSchema,

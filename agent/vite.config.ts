@@ -21,6 +21,7 @@ export default defineConfig(({ mode }) => ({
     entry: {
       "relay-cli": "runner/relay-cli.ts",
       "claude-bridge-cli": "runner/claude-bridge-cli.ts",
+      "session-restore-cli": "runner/session-restore-cli.ts",
     },
     outDir: "dist/runner",
     format: ["esm"],

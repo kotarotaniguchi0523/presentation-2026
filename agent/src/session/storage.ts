@@ -122,6 +122,17 @@ export class ConversationStore {
         unstopped_run_json TEXT NOT NULL
       )
     `);
+    // A Claude Code session checkpoint, as BLOB rows of one generation at a time: state's
+    // lastCheckpoint names the generation that is served, and any other is an upload in progress
+    // or one that never finished.
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS session_checkpoint_chunks (
+        generation INTEGER NOT NULL,
+        idx INTEGER NOT NULL,
+        data BLOB NOT NULL,
+        PRIMARY KEY (generation, idx)
+      )
+    `);
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS idempotency_keys (
         key TEXT PRIMARY KEY,
@@ -134,7 +145,17 @@ export class ConversationStore {
     const rows = this.sql.exec("SELECT state_json FROM session_meta WHERE id = 1").toArray();
     const row = rows[0];
     if (!row || typeof row.state_json !== "string") return null;
-    return JSON.parse(row.state_json) as SessionState;
+    // States stored while checkpoints were GitHub artifacts name a run instead: there is no
+    // checkpoint here for them, so their next run starts a fresh session. That run is still the
+    // last one whose Actions artifact holds the deck.
+    const { lastCheckpointRun, ...state } = JSON.parse(row.state_json) as SessionState & {
+      lastCheckpointRun?: RunRef | null;
+    };
+    return {
+      ...state,
+      lastCheckpoint: state.lastCheckpoint ?? null,
+      lastDeckRun: state.lastDeckRun ?? lastCheckpointRun ?? null,
+    };
   }
 
   initConversation(params: {
@@ -167,7 +188,8 @@ export class ConversationStore {
       title: params.title,
       targetRepos: params.targetRepos,
       activeRun: null,
-      lastCheckpointRun: null,
+      lastCheckpoint: null,
+      lastDeckRun: null,
       status: "idle",
       runnerConnection: "offline",
       revision: 0,
@@ -218,6 +240,37 @@ export class ConversationStore {
 
   clearDispatchReservation(): void {
     this.sql.exec("DELETE FROM dispatch_claim");
+  }
+
+  writeCheckpointChunk(generation: number, idx: number, data: Uint8Array): void {
+    // SQLite-backed DOs bind a BLOB from an ArrayBuffer.
+    const blob = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+    this.sql.exec(
+      "INSERT INTO session_checkpoint_chunks (generation, idx, data) VALUES (?, ?, ?)",
+      generation,
+      idx,
+      blob,
+    );
+  }
+
+  /** The generation's chunks in order. */
+  readCheckpointChunks(generation: number): Uint8Array[] {
+    return this.sql
+      .exec(
+        "SELECT data FROM session_checkpoint_chunks WHERE generation = ? ORDER BY idx ASC",
+        generation,
+      )
+      .toArray()
+      .map((row) => new Uint8Array(row.data as ArrayBuffer));
+  }
+
+  /** Drop every stored generation but `keep` (pass 0 to drop them all). */
+  deleteCheckpointChunksExcept(keep: number): void {
+    this.sql.exec("DELETE FROM session_checkpoint_chunks WHERE generation != ?", keep);
+  }
+
+  deleteCheckpointGeneration(generation: number): void {
+    this.sql.exec("DELETE FROM session_checkpoint_chunks WHERE generation = ?", generation);
   }
 
   hasIdempotencyKey(key: string): boolean {
@@ -464,10 +517,6 @@ export class ConversationStore {
         params.payload.type === "persistence.update"
           ? { ...state.persistence, ...params.payload.persistence }
           : state.persistence,
-      lastCheckpointRun:
-        params.payload.type === "persistence.update" && params.payload.checkpointRun
-          ? params.payload.checkpointRun
-          : state.lastCheckpointRun,
     };
     this.saveState(updatedState);
 

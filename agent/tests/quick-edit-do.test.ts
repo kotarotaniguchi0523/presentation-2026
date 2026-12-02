@@ -5,7 +5,7 @@ import {
   type DurableObjectStateLike,
   type WebSocketLike,
 } from "../src/session/conversation-do";
-import { createSqliteStorage } from "./helpers/fake-do";
+import { createFakeDoStorage, putCheckpoint } from "./helpers/fake-do";
 
 class Socket implements WebSocketLike {
   readonly sent: string[] = [];
@@ -32,10 +32,10 @@ const DECK = '<Deck title="T"><Slide><Heading>A</Heading></Slide></Deck>';
 const EDITED = '<Deck title="T"><Slide><Heading>B</Heading></Slide></Deck>';
 
 /** A conversation whose run 1001 wrote DECK, checkpointed and ended; a browser is watching. */
-function conversationWithDeck(conclusion = "success") {
+async function conversationWithDeck(conclusion = "success") {
   const sockets: Record<string, Socket[]> = { browser: [], runner: [] };
   const ctx: DurableObjectStateLike = {
-    storage: { sql: createSqliteStorage() },
+    storage: createFakeDoStorage(),
     acceptWebSocket(ws, tags = []) {
       for (const tag of tags) sockets[tag]!.push(ws as Socket);
     },
@@ -60,6 +60,7 @@ function conversationWithDeck(conclusion = "success") {
   ] as const) {
     send({ type: "runner.event", eventId, runId: 1001, attempt: 1, revision: 1, payload });
   }
+  expect((await putCheckpoint(coord, coord.getState()!.activeRun!)).status).toBe(200);
   send({ type: "runner.complete", runId: 1001, attempt: 1, exitCode: 0, sessionSaved: true });
   coord.reconcileCompletedRun(1001, 1, conclusion);
   const browser = new Socket();
@@ -69,8 +70,8 @@ function conversationWithDeck(conclusion = "success") {
 }
 
 describe("quick edits in the conversation DO", () => {
-  it("claims the conversation as editing, so no run or other edit can start", () => {
-    const { coord } = conversationWithDeck();
+  it("claims the conversation as editing, so no run or other edit can start", async () => {
+    const { coord } = await conversationWithDeck();
     expect(coord.reserveDispatch("q-1", "editing")).toEqual({ ok: true });
     expect(coord.getState()).toMatchObject({ status: "editing", activeRun: null });
     expect(coord.reserveDispatch("q-2", "editing")).toEqual({
@@ -85,8 +86,8 @@ describe("quick edits in the conversation DO", () => {
     expect(coord.getState()!.status).toBe("dispatching");
   });
 
-  it("commits the instruction, the new deck and the summary in one step, as no GitHub run", () => {
-    const { coord, browser } = conversationWithDeck();
+  it("commits the instruction, the new deck and the summary in one step, as no GitHub run", async () => {
+    const { coord, browser } = await conversationWithDeck();
     const before = coord.getState()!;
     expect(before).toMatchObject({ status: "idle", revision: 1, deckEditedSinceCheckpoint: false });
     coord.reserveDispatch("q-1", "editing");
@@ -104,7 +105,7 @@ describe("quick edits in the conversation DO", () => {
         status: "idle",
         revision: 2,
         activeRun: null,
-        lastCheckpointRun: { runId: 1001 },
+        lastCheckpoint: { run: { runId: 1001 } },
         deckEditedSinceCheckpoint: true,
         persistence: { artifactSaved: "unknown", sessionSaved: "saved" },
       },
@@ -155,8 +156,8 @@ describe("quick edits in the conversation DO", () => {
     ).toEqual({ ok: false, error: "dispatch_withdrawn" });
   });
 
-  it("sends a large deck in 32K-character pieces and returns to a failed status it found", () => {
-    const { coord, browser } = conversationWithDeck("failure");
+  it("sends a large deck in 32K-character pieces and returns to a failed status it found", async () => {
+    const { coord, browser } = await conversationWithDeck("failure");
     expect(coord.getState()!.status).toBe("failed");
     const big = `<Deck>${"<Slide><Paragraph>x</Paragraph></Slide>".repeat(2000)}</Deck>`;
     coord.reserveDispatch("q-1", "editing");
@@ -177,8 +178,8 @@ describe("quick edits in the conversation DO", () => {
     expect(status).toMatchObject({ event: { event: { status: "failed" } } });
   });
 
-  it("sends no empty piece when the deck is an exact multiple of 32K characters", () => {
-    const { coord, browser } = conversationWithDeck();
+  it("sends no empty piece when the deck is an exact multiple of 32K characters", async () => {
+    const { coord, browser } = await conversationWithDeck();
     const slide = "<Slide><Paragraph>x</Paragraph></Slide>";
     const body = "y".repeat(64 * 1024 - "<Deck></Deck>".length - slide.length + 1);
     const jsx = `<Deck>${slide.replace("x", body)}</Deck>`;
@@ -194,8 +195,8 @@ describe("quick edits in the conversation DO", () => {
     expect(deltas.map((d) => d.length)).toEqual([32 * 1024, 32 * 1024]);
   });
 
-  it("refuses an edit whose claim was cancelled, expired or never made", () => {
-    const { coord } = conversationWithDeck();
+  it("refuses an edit whose claim was cancelled, expired or never made", async () => {
+    const { coord } = await conversationWithDeck();
     const commit = (messageId: string) =>
       coord.commitQuickEdit({ messageId, prompt: "p", jsx: EDITED, summary: "s" });
     expect(commit("q-0")).toEqual({ ok: false, error: "dispatch_withdrawn" });
@@ -226,7 +227,7 @@ describe("quick edits in the conversation DO", () => {
 
   it("refuses before the conversation exists", () => {
     const coord = new ConversationCoordinator({
-      storage: { sql: createSqliteStorage() },
+      storage: createFakeDoStorage(),
       acceptWebSocket() {},
       getWebSockets: () => [],
     });
@@ -236,8 +237,8 @@ describe("quick edits in the conversation DO", () => {
     });
   });
 
-  it("tells a run more than the chat shows when the Worker asks it to", () => {
-    const { coord, browser } = conversationWithDeck();
+  it("tells a run more than the chat shows when the Worker asks it to", async () => {
+    const { coord, browser } = await conversationWithDeck();
     coord.reserveDispatch("m-2");
     coord.registerDispatchedRun({
       runRef: { repositoryId: "r1", runId: 2001, attempt: 1 },
@@ -260,37 +261,46 @@ describe("quick edits in the conversation DO", () => {
     expect(inputs).toEqual([{ type: "do.input", messageId: "m-2", text: "[deck]\n仕上げて" }]);
   });
 
-  it("forgets the edit once a run that was handed the deck checkpoints, but not before", () => {
-    const { coord } = conversationWithDeck();
+  it("forgets the edit once a run that was handed the deck checkpoints, but not before", async () => {
+    const { coord } = await conversationWithDeck();
     coord.reserveDispatch("q-1", "editing");
     coord.commitQuickEdit({ messageId: "q-1", prompt: "p", jsx: EDITED, summary: "s" });
 
-    const runOnce = (runId: number, conclusion: string, sessionSaved: boolean) => {
+    const runOnce = async (runId: number, conclusion: string, saved: boolean) => {
       coord.reserveDispatch(`m-${runId}`);
+      const run = { repositoryId: "r1", runId, attempt: 1 };
       coord.registerDispatchedRun({
-        runRef: { repositoryId: "r1", runId, attempt: 1 },
+        runRef: run,
         initialPromptMessageId: `m-${runId}`,
         initialPromptText: "more",
       });
+      if (saved) expect((await putCheckpoint(coord, run)).status).toBe(200);
       const runner = new Socket();
       coord.attachSocket(runner, { role: "runner", connectedAt: "", runId, attempt: 1 });
       coord.handleWebSocketMessage(
         runner,
-        JSON.stringify({ type: "runner.complete", runId, attempt: 1, exitCode: 0, sessionSaved }),
+        JSON.stringify({
+          type: "runner.complete",
+          runId,
+          attempt: 1,
+          exitCode: 0,
+          sessionSaved: saved,
+        }),
       );
       return coord.reconcileCompletedRun(runId, 1, conclusion);
     };
-    expect(runOnce(2001, "failure", false)).toMatchObject({
+    expect(await runOnce(2001, "failure", false)).toMatchObject({
       state: { status: "failed", deckEditedSinceCheckpoint: true },
     });
-    expect(runOnce(2002, "success", false)).toMatchObject({
+    expect(await runOnce(2002, "success", false)).toMatchObject({
       state: { status: "idle", deckEditedSinceCheckpoint: true },
     });
-    expect(runOnce(2003, "success", true)).toMatchObject({
+    // Saved, even by a run whose workflow then fails: its session has seen the deck
+    expect(await runOnce(2003, "failure", true)).toMatchObject({
       state: {
-        status: "idle",
+        status: "failed",
         deckEditedSinceCheckpoint: false,
-        lastCheckpointRun: { runId: 2003 },
+        lastCheckpoint: { run: { runId: 2003 } },
       },
     });
   });

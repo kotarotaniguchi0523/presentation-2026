@@ -44,7 +44,6 @@ export interface GitHubClient {
   dispatchWorkflow(params: {
     issueNumber: number;
     targetRepos: string[];
-    continuationRunId?: number;
     workerWsUrl: string;
   }): Promise<RunRef>;
   getWorkflowRun(runId: number): Promise<WorkflowRunInfo>;
@@ -71,20 +70,11 @@ export interface GitHubClientConfig {
 
 const CONVERSATION_LABEL = "generative-agent";
 
-export function buildAwContextPayload(params: {
-  issueNumber: number;
-  continuationRunId?: number;
-}): string {
-  // Verified against gh-aw v1.4.1 (`actions/setup/js/durable_artifact.cjs:76-112`):
-  // - Always pass an explicit `aw_context` object so gh-aw NEVER auto-restores an unrelated run.
-  // - Include `continuation_run_id` ONLY when continuing an existing conversation's checkpoint.
-  if (params.continuationRunId !== undefined) {
-    return JSON.stringify({
-      caller: "gh-aw-generative-agent",
-      conversation_issue: params.issueNumber,
-      continuation_run_id: params.continuationRunId,
-    });
-  }
+/**
+ * The `aw_context` input gh-aw reserves for the caller. It only describes who dispatched the run:
+ * the Claude session is restored from the conversation's DO, not from an earlier run's artifact.
+ */
+export function buildAwContextPayload(params: { issueNumber: number }): string {
   return JSON.stringify({
     caller: "gh-aw-generative-agent",
     conversation_issue: params.issueNumber,
@@ -170,10 +160,7 @@ export function createGitHubClient(config: GitHubClientConfig): GitHubClient {
 
     async dispatchWorkflow(params): Promise<RunRef> {
       const dispatchedAt = Date.now();
-      const awContext = buildAwContextPayload({
-        issueNumber: params.issueNumber,
-        continuationRunId: params.continuationRunId,
-      });
+      const awContext = buildAwContextPayload({ issueNumber: params.issueNumber });
 
       const res = await ghFetch(
         `/repos/${config.owner}/${config.repo}/actions/workflows/${encodeURIComponent(config.workflowFile)}/dispatches`,

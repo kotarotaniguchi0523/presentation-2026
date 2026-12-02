@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { QUICK_EDIT_ERROR_STATUS, type WorkerEnv } from "../src/worker/orpc";
+import { putCheckpoint } from "./helpers/fake-do";
 import { createWorkerHarness } from "./helpers/worker";
 
 const DECK =
@@ -52,9 +53,13 @@ async function harnessWithDeck(env: Partial<WorkerEnv> = {}) {
     revision: 1,
     payload: { type: "jsx.delta", text: DECK },
   });
+  expect((await putCheckpoint(coord, coord.getState()!.activeRun!)).status).toBe(200);
   send({ type: "runner.complete", runId: 7001, attempt: 1, exitCode: 0, sessionSaved: true });
   await h.client.conversations.reconcile({ issueNumber: 12 });
-  expect(coord.getState()).toMatchObject({ status: "idle", lastCheckpointRun: { runId: 7001 } });
+  expect(coord.getState()).toMatchObject({
+    status: "idle",
+    lastCheckpoint: { run: { runId: 7001 } },
+  });
   return h;
 }
 
@@ -336,14 +341,14 @@ describe("conversations.quickEdit", () => {
       prompt: "仕上げて",
       messageId: "m-2",
     });
-    expect(h.calls.dispatches.at(-1)!.continuationRunId).toBe(7001);
     expect(lastRegistration()).toMatchObject({
       initialPromptText: "仕上げて",
-      instructionText: `[Deck edited outside this session] Quick edits changed the slide deck after your last checkpoint. This is the current deck; revise it, not the one you last wrote:\n\n\`\`\`jsx\n${DECK.replace("遅い", "速い")}\n\`\`\`\n\n仕上げて`,
+      instructionText: `[Deck changed outside this session] The slide deck changed after your last checkpoint. This is the current deck; revise it, not the one you last wrote:\n\n\`\`\`jsx\n${DECK.replace("遅い", "速い")}\n\`\`\`\n\n仕上げて`,
     });
 
-    // That run checkpoints (sessionSaved), so the next one is told nothing extra
+    // That run saves a checkpoint, so the next one is told nothing extra
     const runId = 7002;
+    expect((await putCheckpoint(coord, coord.getState()!.activeRun!)).status).toBe(200);
     const attachment = { role: "runner" as const, connectedAt: "", runId, attempt: 1 };
     const runner = {
       send() {},
@@ -364,7 +369,7 @@ describe("conversations.quickEdit", () => {
     );
     expect((await h.client.conversations.reconcile({ issueNumber: 12 })).state).toMatchObject({
       deckEditedSinceCheckpoint: false,
-      lastCheckpointRun: { runId },
+      lastCheckpoint: { run: { runId } },
     });
     // The chat shows what the user wrote, not the deck
     const chat = (await h.client.conversations.get({ issueNumber: 12 })).chatMessages;

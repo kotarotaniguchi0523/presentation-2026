@@ -15,13 +15,24 @@ import {
 import { redactSensitiveText } from "../runner/redact";
 import { startHostRelay } from "../runner/relay";
 import * as v from "valibot";
-import { DoToBrowserMessageSchema, type DoToBrowserMessage } from "../src/protocol";
+import {
+  DoToBrowserMessageSchema,
+  SESSION_BYTES_HEADER,
+  SESSION_SHA256_HEADER,
+  type DoToBrowserMessage,
+} from "../src/protocol";
 import {
   ConversationCoordinator,
   type DurableObjectStateLike,
   type WebSocketLike,
 } from "../src/session/conversation-do";
-import { createSqliteStorage } from "./helpers/fake-do";
+import {
+  restoreSessionArchive,
+  restoreSessionCheckpoint,
+  sessionUrlFromWorkerWsUrl,
+  type CheckpointEndpoint,
+} from "../runner/session-checkpoint";
+import { createSqliteStorage, runnerHeaders } from "./helpers/fake-do";
 
 /** What gh-aw's prompt.txt holds: the task framing, never the user's instruction. */
 const TASK_PROMPT = "# Generative Slide Agent Task (test)\n\n## User Instruction\n\nFollows below.";
@@ -106,7 +117,7 @@ function createRealSqliteDoServer() {
 
   const tagged = new Map<string, Set<WsAdapter>>();
   const ctx: DurableObjectStateLike = {
-    storage: { sql },
+    storage: { sql, setAlarm() {} },
     acceptWebSocket(ws, tags = []) {
       for (const tag of tags) {
         let set = tagged.get(tag);
@@ -124,7 +135,32 @@ function createRealSqliteDoServer() {
   };
 
   const coord = new ConversationCoordinator(ctx);
-  const server = http.createServer();
+  // Stands in for the Worker's checkpoint route: the run comes from the URL instead of OIDC.
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const headers = new Headers();
+    for (const name of [SESSION_SHA256_HEADER, SESSION_BYTES_HEADER]) {
+      const value = req.headers[name.toLowerCase()];
+      if (typeof value === "string") headers.set(name, value);
+    }
+    const run = {
+      repositoryId: coord.getState()?.repositoryId ?? "",
+      runId: Number(url.searchParams.get("runId")),
+      attempt: Number(url.searchParams.get("attempt")),
+    };
+    for (const [name, value] of Object.entries(runnerHeaders(run))) headers.set(name, value);
+    const response = await coord.handleSessionRequest(
+      new Request("https://do.internal/session", {
+        method: req.method,
+        headers,
+        body: req.method === "PUT" ? Buffer.concat(chunks) : null,
+      }),
+    );
+    res.writeHead(response.status, Object.fromEntries(response.headers));
+    res.end(Buffer.from(await response.arrayBuffer()));
+  });
   const wss = new WebSocketServer({ server });
 
   wss.on("connection", (ws, req) => {
@@ -158,6 +194,8 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
   it("streams real incremental deltas, accepts mid-run follow-up with 3-stage ACK, redacts secrets, and resumes exact session in Run 2", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gh-aw-poc-"));
     const sessionDir = path.join(tmpDir, "claude-session");
+    // Run 2 is another runner: its session directory starts empty and is restored from the DO
+    const sessionDir2 = path.join(tmpDir, "claude-session-2");
     const ipcSock1 = path.join(tmpDir, "relay-1.sock");
     const ipcSock2 = path.join(tmpDir, "relay-2.sock");
     const mockClaudeScript = path.resolve(import.meta.dirname, "../runner/mock-claude.ts");
@@ -230,12 +268,22 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
         }
       });
 
+      const runnerUrl1 = `ws://127.0.0.1:${port}/ws/runner/1?runId=501&attempt=1`;
       const relay1 = await startHostRelay({
-        workerWsUrl: `ws://127.0.0.1:${port}/ws/runner/1?runId=501&attempt=1`,
+        workerWsUrl: runnerUrl1,
         ipcSocketPath: ipcSock1,
         runId: 501,
         attempt: 1,
         getOidcToken: async () => "test-oidc-token",
+        session: {
+          dir: sessionDir,
+          endpoint: {
+            url: sessionUrlFromWorkerWsUrl(runnerUrl1),
+            getOidcToken: async () => "test-oidc-token",
+          },
+          // Only exact host secrets refuse a save; the token-shaped text the user typed does not
+          secrets: [dummyAnthropicKey],
+        },
       });
 
       const exitCode1 = await runClaudeBridge({
@@ -244,7 +292,6 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
         taskPrompt: TASK_PROMPT,
         ipcSocketPath: ipcSock1,
         sessionDir,
-        resumed: false,
         idleExitMs: 350,
       });
 
@@ -279,10 +326,15 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
       expect(fs.existsSync(sessionJsonPath)).toBe(true);
       const savedSession = JSON.parse(fs.readFileSync(sessionJsonPath, "utf8")) as { id: string };
 
-      // GitHub reports the workflow done once the checkpoint upload finished
-      expect(coord.getSnapshot()!.state.status).toBe("finalizing");
+      // The relay saved the checkpoint before reporting the run complete; GitHub then reports
+      // the workflow done
+      expect(coord.getSnapshot()!.state).toMatchObject({
+        status: "finalizing",
+        lastCheckpoint: { run: { runId: 501 } },
+        persistence: { sessionSaved: "saved" },
+      });
       coord.reconcileCompletedRun(501, 1, "success");
-      expect(coord.getSnapshot()!.state.lastCheckpointRun?.runId).toBe(501);
+      expect(coord.getSnapshot()!.state.lastCheckpoint?.run.runId).toBe(501);
 
       // --- RUN 2: Resume exact native session in a new run ---
       coord.reserveDispatch("init-2");
@@ -304,8 +356,16 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
         }
       });
 
+      const runnerUrl2 = `ws://127.0.0.1:${port}/ws/runner/1?runId=502&attempt=1`;
+      // The workflow's restore step, before the bridge starts
+      await expect(
+        restoreSessionCheckpoint(sessionDir2, {
+          url: sessionUrlFromWorkerWsUrl(runnerUrl2),
+          getOidcToken: async () => "test-oidc-token-2",
+        }),
+      ).resolves.toBe("restored");
       const relay2 = await startHostRelay({
-        workerWsUrl: `ws://127.0.0.1:${port}/ws/runner/1?runId=502&attempt=1`,
+        workerWsUrl: runnerUrl2,
         ipcSocketPath: ipcSock2,
         runId: 502,
         attempt: 1,
@@ -317,8 +377,7 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
         claudeBaseArgs: ["--experimental-strip-types", mockClaudeScript],
         taskPrompt: TASK_PROMPT,
         ipcSocketPath: ipcSock2,
-        sessionDir,
-        resumed: true,
+        sessionDir: sessionDir2,
         idleExitMs: 250,
       });
 
@@ -328,11 +387,14 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
 
       expect(exitCode2).toBe(0);
       // Verify same exact session UUID was preserved and prior history was restored!
-      const savedAfterRun2 = JSON.parse(fs.readFileSync(sessionJsonPath, "utf8")) as { id: string };
+      const savedAfterRun2 = JSON.parse(
+        fs.readFileSync(path.join(sessionDir2, "session.json"), "utf8"),
+      ) as { id: string };
       expect(savedAfterRun2.id).toBe(savedSession.id);
       expect(run2Texts.join("")).toContain("前回の会話");
       // The resumed run's first instruction also came through the relay
-      expect(readUserTurns(sessionDir).slice(2)).toEqual([
+      expect(readUserTurns(sessionDir2)).toEqual([
+        ...readUserTurns(sessionDir),
         `${TASK_PROMPT}\n\nContinue from previous session`,
       ]);
     } finally {
@@ -417,7 +479,6 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
         taskPrompt: TASK_PROMPT,
         ipcSocketPath: ipcSock,
         sessionDir,
-        resumed: false,
         idleExitMs: 500,
       });
 
@@ -489,12 +550,21 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
         }
       });
 
+      const runnerUrl = `ws://127.0.0.1:${port}/ws/runner/3?runId=701&attempt=1`;
       const relay = await startHostRelay({
-        workerWsUrl: `ws://127.0.0.1:${port}/ws/runner/3?runId=701&attempt=1`,
+        workerWsUrl: runnerUrl,
         ipcSocketPath: ipcSock,
         runId: 701,
         attempt: 1,
         getOidcToken: async () => "test-oidc-token",
+        session: {
+          dir: sessionDir,
+          endpoint: {
+            url: sessionUrlFromWorkerWsUrl(runnerUrl),
+            getOidcToken: async () => "test-oidc-token",
+          },
+          secrets: [],
+        },
       });
 
       const startedAt = Date.now();
@@ -505,7 +575,6 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
         taskPrompt: TASK_PROMPT,
         ipcSocketPath: ipcSock,
         sessionDir,
-        resumed: false,
         idleExitMs: 60_000,
       });
       const elapsedMs = Date.now() - startedAt;
@@ -584,7 +653,6 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
         taskPrompt: TASK_PROMPT,
         ipcSocketPath: ipcSock,
         sessionDir,
-        resumed: false,
         idleExitMs: 300,
         instructionTimeoutMs: 5000,
       });
@@ -640,7 +708,6 @@ describe("Claude Bridge: the run's instruction arrives through the relay", () =>
             taskPrompt: TASK_PROMPT,
             ipcSocketPath,
             sessionDir,
-            resumed: false,
             idleExitMs: 0,
             instructionTimeoutMs: opts?.instructionTimeoutMs ?? 10_000,
           }),
@@ -677,7 +744,7 @@ describe("Claude Bridge: the run's instruction arrives through the relay", () =>
         { type: "input.ack", messageId: "m-1", stage: "runner_accepted" },
         { type: "input.ack", messageId: "m-1", stage: "model_accepted" },
       ]);
-      expect(relay.received.at(-1)).toMatchObject({ type: "complete", sessionSaved: true });
+      expect(relay.received.at(-1)).toMatchObject({ type: "complete", exitCode: 0 });
       // The final JSX is also staged for the Actions artifact fallback
       expect(
         fs.readFileSync(path.join(sessionDir, "..", "slide-output", "slides.jsx"), "utf8"),
@@ -749,7 +816,6 @@ describe("Claude Bridge: the run's instruction arrives through the relay", () =>
           taskPrompt: TASK_PROMPT,
           ipcSocketPath: path.join(tmpDir, "nonexistent.sock"),
           sessionDir,
-          resumed: false,
         }),
       ).rejects.toThrow(/^No relay socket at .*nonexistent\.sock: a run receives its instruction/);
       expect(fs.existsSync(path.join(sessionDir, "projects"))).toBe(false);
@@ -767,5 +833,202 @@ describe("Claude Bridge: the run's instruction arrives through the relay", () =>
   it("puts the task prompt ahead of the first instruction", () => {
     expect(composeFirstTurn("Task\n\n", "Do it")).toBe("Task\n\nDo it");
     expect(composeFirstTurn("", "Do it")).toBe("Do it");
+  });
+});
+
+/** A browser socket that only records what the DO sends it. */
+class WsAdapterProbe implements WebSocketLike {
+  sent: string[] = [];
+  private attachment: unknown = null;
+  send(message: string) {
+    this.sent.push(message);
+  }
+  close() {}
+  serializeAttachment(value: unknown) {
+    this.attachment = value;
+  }
+  deserializeAttachment() {
+    return this.attachment;
+  }
+}
+
+describe("Host relay: saving the session checkpoint when Claude exits", () => {
+  const SESSION_ID = "6f1c1e9e-3d0a-4b8e-9a77-0c1d2e3f4a5b";
+
+  /** A dispatched run 801 with its relay up and a hand-driven bridge connected to it. */
+  async function relayWithBridge(endpoint: CheckpointEndpoint, saveTimeoutMs?: number) {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gh-aw-relay-save-"));
+    const sessionDir = path.join(tmpDir, "claude");
+    fs.mkdirSync(path.join(sessionDir, "projects", "-w"), { recursive: true });
+    fs.writeFileSync(
+      path.join(sessionDir, "session.json"),
+      JSON.stringify({ version: 1, engine: "claude", id: SESSION_ID }),
+    );
+    fs.writeFileSync(path.join(sessionDir, "projects", "-w", `${SESSION_ID}.jsonl`), "{}\n");
+    const { coord, server, wss } = createRealSqliteDoServer();
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    coord.init({
+      repositoryId: "repo-save",
+      issueNumber: 8,
+      issueUrl: null,
+      title: "T",
+      targetRepos: [],
+    });
+    coord.reserveDispatch("m-1");
+    coord.registerDispatchedRun({
+      runRef: { repositoryId: "repo-save", runId: 801, attempt: 1 },
+      initialPromptMessageId: "m-1",
+      initialPromptText: "x",
+    });
+    const ipcSocketPath = path.join(tmpDir, "relay.sock");
+    const relay = await startHostRelay({
+      workerWsUrl: `ws://127.0.0.1:${port}/ws/runner/8?runId=801&attempt=1`,
+      ipcSocketPath,
+      runId: 801,
+      attempt: 1,
+      getOidcToken: async () => "t",
+      session: { dir: sessionDir, endpoint, secrets: [] },
+      saveTimeoutMs,
+    });
+    const bridge = net.createConnection(ipcSocketPath);
+    await new Promise<void>((resolve) => bridge.once("connect", resolve));
+    const fromRelay: RelayToBridgeMessage[] = [];
+    createInterface({ input: bridge }).on("line", (l) => fromRelay.push(JSON.parse(l)));
+    const send = (msg: BridgeToRelayMessage) => bridge.write(`${JSON.stringify(msg)}\n`);
+    send({ type: "hello", sessionId: SESSION_ID, resumed: true });
+    await until(() => coord.getState()!.status === "running");
+    /** Claude takes the run's instruction: from then on its session is worth saving. */
+    const claudeTookInstruction = () =>
+      send({ type: "input.ack", messageId: "m-1", stage: "model_accepted" });
+    const cleanup = async () => {
+      bridge.destroy();
+      wss.close();
+      server.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    };
+    // The relay's socket server closes only once the bridge has gone, as a real bridge does on exit
+    const bridgeExits = () => bridge.destroy();
+    return {
+      coord,
+      relay,
+      send,
+      fromRelay,
+      sessionDir,
+      cleanup,
+      bridgeExits,
+      claudeTookInstruction,
+    };
+  }
+
+  it("saves nothing when Claude never took an instruction: its session is the one restored", async () => {
+    let uploads = 0;
+    const h = await relayWithBridge({
+      url: "http://checkpoint.invalid/session",
+      getOidcToken: async () => "t",
+      fetchFn: async () => {
+        uploads++;
+        return Response.json({ ok: true });
+      },
+    });
+    try {
+      h.send({ type: "complete", exitCode: 1, sessionId: SESSION_ID, finalJsx: "" });
+      await until(() => h.fromRelay.some((m) => m.type === "complete.ack"));
+      await until(() => h.coord.getState()!.status === "finalizing");
+      expect(uploads).toBe(0);
+      expect(h.coord.getState()!.persistence.sessionSaved).toBe("failed");
+      h.bridgeExits();
+      await h.relay.close();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("still completes the run when the checkpoint is not saved, and says why", async () => {
+    const h = await relayWithBridge({
+      url: "http://checkpoint.invalid/session",
+      getOidcToken: async () => "t",
+      fetchFn: async () => new Response(null, { status: 503 }),
+      attempts: 1,
+    });
+    try {
+      const browser = new WsAdapterProbe();
+      h.coord.attachSocket(browser, { role: "browser", connectedAt: "" });
+      h.claudeTookInstruction();
+      h.send({ type: "complete", exitCode: 0, sessionId: SESSION_ID, finalJsx: "" });
+      await until(() => h.fromRelay.some((m) => m.type === "complete.ack"));
+      await until(() => h.coord.getState()!.status === "finalizing");
+      expect(h.coord.getState()).toMatchObject({
+        lastCheckpoint: null,
+        persistence: { sessionSaved: "failed" },
+      });
+      const bundle = browser.sent.join("\n");
+      expect(bundle).toContain('"code":"session_checkpoint_not_saved"');
+      expect(bundle).toContain("The Worker refused the session checkpoint (503)");
+      h.bridgeExits();
+      await h.relay.close();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("reads the session at once, so files rewritten afterwards do not change what is saved", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const uploaded: Uint8Array[] = [];
+    const h = await relayWithBridge({
+      url: "http://checkpoint.invalid/session",
+      getOidcToken: async () => "t",
+      fetchFn: (async (_url: string, init: RequestInit) => {
+        uploaded.push(new Uint8Array(init.body as Uint8Array));
+        await held;
+        return Response.json({ ok: true });
+      }) as typeof fetch,
+    });
+    try {
+      h.claudeTookInstruction();
+      h.send({ type: "complete", exitCode: 0, sessionId: SESSION_ID, finalJsx: "" });
+      await until(() => uploaded.length === 1);
+      // gh-aw's redaction rewriting the transcript once the agent step is over
+      fs.writeFileSync(path.join(h.sessionDir, "projects", "-w", `${SESSION_ID}.jsonl`), "***\n");
+      // close() waits for the save in progress before going away
+      let closed = false;
+      const closing = h.relay.close().then(() => (closed = true));
+      await new Promise((r) => setTimeout(r, 50));
+      expect(closed).toBe(false);
+      release();
+      await until(() => h.fromRelay.some((m) => m.type === "complete.ack"));
+      h.bridgeExits();
+      await closing;
+      const restored = path.join(h.sessionDir, "..", "restored");
+      restoreSessionArchive(uploaded[0]!, restored);
+      expect(
+        fs.readFileSync(path.join(restored, "projects", "-w", `${SESSION_ID}.jsonl`), "utf8"),
+      ).toBe("{}\n");
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("stops waiting for a save that never ends once its time is up", async () => {
+    const h = await relayWithBridge(
+      {
+        url: "http://checkpoint.invalid/session",
+        getOidcToken: async () => "t",
+        fetchFn: () => new Promise<Response>(() => {}),
+      },
+      30,
+    );
+    try {
+      h.claudeTookInstruction();
+      h.send({ type: "complete", exitCode: 0, sessionId: SESSION_ID, finalJsx: "" });
+      await new Promise((r) => setTimeout(r, 10));
+      h.bridgeExits();
+      await h.relay.close();
+      expect(h.fromRelay.some((m) => m.type === "complete.ack")).toBe(false);
+    } finally {
+      await h.cleanup();
+    }
   });
 });

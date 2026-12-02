@@ -1,9 +1,15 @@
 import * as v from "valibot";
 import {
   ClientCommandSchema,
+  MAX_SESSION_CHECKPOINT_BYTES,
   MAX_WS_MESSAGE_BYTES,
   QUICK_EDIT_ATTEMPT,
   RunnerToDoMessageSchema,
+  SESSION_BYTES_HEADER,
+  SESSION_CHECKPOINT_CHUNK_BYTES,
+  SESSION_CHECKPOINT_RETENTION_MS,
+  SESSION_SHA256_HEADER,
+  SHA256_HEX,
   byteLengthUtf8,
   isRunStreaming,
   type ChatRecord,
@@ -12,6 +18,7 @@ import {
   type PersistenceState,
   type RunEventPayload,
   type RunRef,
+  type SessionCheckpoint,
   type SessionState,
 } from "../protocol";
 import { ConversationStore, type SqlStorageLike } from "./storage";
@@ -35,6 +42,8 @@ export interface WebSocketLike {
 export interface DurableObjectStateLike {
   storage: {
     sql: SqlStorageLike;
+    /** Wake the DO (its `alarm()`) at this epoch ms, replacing any alarm already set. */
+    setAlarm(scheduledTime: number): unknown;
   };
   acceptWebSocket(ws: WebSocketLike, tags?: string[]): void;
   getWebSockets(tag?: string): WebSocketLike[];
@@ -62,6 +71,27 @@ export interface ConversationSnapshot {
 }
 
 type Result<T> = ({ ok: true } & T) | { ok: false; error: string };
+
+/**
+ * Headers the Worker sets on a checkpoint request it forwards, from the runner's verified OIDC
+ * claims (it forwards nothing else the client sent).
+ */
+export const RUNNER_REPOSITORY_ID_HEADER = "X-Runner-Repository-Id";
+export const RUNNER_RUN_ID_HEADER = "X-Runner-Run-Id";
+export const RUNNER_ATTEMPT_HEADER = "X-Runner-Attempt";
+
+function errorResponse(status: number, error: string): Response {
+  return Response.json({ error }, { status });
+}
+
+/** The run a forwarded request speaks for; anything missing simply matches no active run. */
+function runFromHeaders(headers: Headers): RunRef {
+  return {
+    repositoryId: headers.get(RUNNER_REPOSITORY_ID_HEADER) ?? "",
+    runId: Number(headers.get(RUNNER_RUN_ID_HEADER)),
+    attempt: Number(headers.get(RUNNER_ATTEMPT_HEADER)),
+  };
+}
 
 function isSameRun(a: RunRef | null, runId: number, attempt: number): boolean {
   return a !== null && a.runId === runId && a.attempt === attempt;
@@ -119,6 +149,161 @@ export class ConversationCoordinator {
       acceptsRunner(state, run.runId, run.attempt) &&
       state.activeRun?.repositoryId === run.repositoryId
     );
+  }
+
+  /**
+   * The runner's Claude Code session checkpoint, for the active run only (the Worker has verified
+   * its OIDC token): GET restores the latest one (204: there is none), PUT replaces it, DELETE
+   * drops it. The bytes are a gzipped archive that nothing here opens.
+   */
+  async handleSessionRequest(request: Request): Promise<Response> {
+    const run = runFromHeaders(request.headers);
+    if (!this.isActiveRun(run)) return errorResponse(403, "runner_not_authorized_for_conversation");
+    switch (request.method) {
+      case "GET":
+        return this.readSessionCheckpoint();
+      case "PUT":
+        return this.writeSessionCheckpoint(run, request);
+      case "DELETE":
+        return this.dropSessionCheckpoint();
+      default:
+        return errorResponse(405, "method_not_allowed");
+    }
+  }
+
+  /** Delete the checkpoint once nobody has replaced it for the retention period. */
+  expireSessionCheckpoint(): void {
+    const state = this.store.getState();
+    const checkpoint = state?.lastCheckpoint;
+    if (!state || !checkpoint) return;
+    const due = checkpoint.savedAt + SESSION_CHECKPOINT_RETENTION_MS;
+    // A run in progress may be about to restore it (it was told there is one), or to replace it:
+    // look again once it is surely over (a run's agent job times out within the hour).
+    if (this.isOccupied(state)) {
+      this.ctx.storage.setAlarm(this.nowSec() * 1000 + 60 * 60 * 1000);
+      return;
+    }
+    if (this.nowSec() * 1000 < due) {
+      this.ctx.storage.setAlarm(due);
+      return;
+    }
+    this.store.deleteCheckpointChunksExcept(0);
+    this.saveAndBroadcast({ ...state, lastCheckpoint: null });
+  }
+
+  private readSessionCheckpoint(): Response {
+    const checkpoint = this.store.getState()!.lastCheckpoint;
+    if (!checkpoint) return new Response(null, { status: 204 });
+    // Read in one go, so a checkpoint replaced meanwhile can never be served half old, half new.
+    const chunks = this.store.readCheckpointChunks(checkpoint.generation);
+    return new Response(new Blob(chunks as BlobPart[]), {
+      headers: {
+        "Content-Type": "application/gzip",
+        [SESSION_SHA256_HEADER]: checkpoint.sha256,
+        [SESSION_BYTES_HEADER]: String(checkpoint.bytes),
+      },
+    });
+  }
+
+  private dropSessionCheckpoint(): Response {
+    if (this.checkpointUploadInProgress) return errorResponse(409, "checkpoint_upload_in_progress");
+    this.store.deleteCheckpointChunksExcept(0);
+    this.saveAndBroadcast({ ...this.store.getState()!, lastCheckpoint: null });
+    return new Response(null, { status: 204 });
+  }
+
+  private checkpointUploadInProgress = false;
+
+  /**
+   * Store the body as a new generation of chunks and switch to it only once all of it is in, the
+   * size matches and the run is still the active one; until then the previous generation stays
+   * the one served, and whatever went wrong leaves nothing of the new one behind.
+   */
+  private async writeSessionCheckpoint(run: RunRef, request: Request): Promise<Response> {
+    const sha256 = request.headers.get(SESSION_SHA256_HEADER) ?? "";
+    const bytes = Number(request.headers.get(SESSION_BYTES_HEADER));
+    if (!SHA256_HEX.test(sha256) || !Number.isSafeInteger(bytes) || bytes < 1 || !request.body) {
+      return errorResponse(400, "invalid_checkpoint_upload");
+    }
+    if (bytes > MAX_SESSION_CHECKPOINT_BYTES) {
+      return errorResponse(413, "session_checkpoint_too_large");
+    }
+    if (this.checkpointUploadInProgress) return errorResponse(409, "checkpoint_upload_in_progress");
+    this.checkpointUploadInProgress = true;
+
+    const served = this.store.getState()!.lastCheckpoint?.generation ?? 0;
+    const generation = served + 1;
+    let committed = false;
+    try {
+      // Leftovers of an upload that never finished (the DO was evicted mid-way).
+      this.store.deleteCheckpointChunksExcept(served);
+      const received = await this.storeCheckpointChunks(generation, request.body, bytes);
+      if (received !== bytes) return errorResponse(400, "checkpoint_size_mismatch");
+      // The run may have been cancelled or completed while the body streamed in.
+      if (!this.isActiveRun(run)) {
+        return errorResponse(403, "runner_not_authorized_for_conversation");
+      }
+      const checkpoint: SessionCheckpoint = {
+        run,
+        generation,
+        bytes,
+        sha256,
+        savedAt: this.nowSec() * 1000,
+      };
+      // This run was handed the deck as it is now (see the Worker's continue), so its session
+      // has seen any quick edit made before it.
+      this.saveAndBroadcast({
+        ...this.store.getState()!,
+        lastCheckpoint: checkpoint,
+        deckEditedSinceCheckpoint: false,
+      });
+      committed = true;
+      this.store.deleteCheckpointChunksExcept(generation);
+      this.ctx.storage.setAlarm(checkpoint.savedAt + SESSION_CHECKPOINT_RETENTION_MS);
+      return Response.json({ ok: true, generation });
+    } catch {
+      return errorResponse(400, "checkpoint_upload_failed");
+    } finally {
+      if (!committed) this.store.deleteCheckpointGeneration(generation);
+      this.checkpointUploadInProgress = false;
+    }
+  }
+
+  /**
+   * Write `body` as `generation`'s chunks. Returns how many bytes arrived, stopping as soon as
+   * there are more than `expected`.
+   */
+  private async storeCheckpointChunks(
+    generation: number,
+    body: ReadableStream<Uint8Array>,
+    expected: number,
+  ): Promise<number> {
+    const reader = body.getReader();
+    const pending = new Uint8Array(SESSION_CHECKPOINT_CHUNK_BYTES);
+    let filled = 0;
+    let idx = 0;
+    let received = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += value.byteLength;
+      if (received > expected) {
+        await reader.cancel();
+        return received;
+      }
+      for (let offset = 0; offset < value.byteLength;) {
+        const take = Math.min(pending.byteLength - filled, value.byteLength - offset);
+        pending.set(value.subarray(offset, offset + take), filled);
+        filled += take;
+        offset += take;
+        if (filled === pending.byteLength) {
+          this.store.writeCheckpointChunk(generation, idx++, pending);
+          filled = 0;
+        }
+      }
+    }
+    if (filled > 0) this.store.writeCheckpointChunk(generation, idx, pending.subarray(0, filled));
+    return received;
   }
 
   /**
@@ -428,19 +613,25 @@ export class ConversationCoordinator {
     this.broadcastToBrowsers({ type: "event", event });
 
     const refreshed = this.store.getState()!;
-    // The checkpoint is uploaded after Claude exits, so only a successful workflow has one.
-    const checkpointed = mappedStatus === "idle" && refreshed.persistence.sessionSaved === "saved";
     const updated = this.saveAndBroadcast({
       ...refreshed,
       status: mappedStatus,
       activeRun: null,
       runnerConnection: "offline",
-      lastCheckpointRun: checkpointed ? state.activeRun : refreshed.lastCheckpointRun,
-      // That run was handed the quick-edited deck (see the Worker's continue), so its checkpoint
-      // has seen it.
-      deckEditedSinceCheckpoint: checkpointed ? false : refreshed.deckEditedSinceCheckpoint,
+      deckEditedSinceCheckpoint: this.deckMovedPastCheckpoint(refreshed, state.activeRun!),
     });
     return { ok: true, state: updated };
+  }
+
+  /**
+   * Whether, once `run` has ended, the deck may be ahead of what the checkpoint's session saw: the
+   * checkpoint is another run's (this one's save failed or never happened), so the next run must
+   * be handed the deck. Without a checkpoint it is handed the deck anyway.
+   */
+  private deckMovedPastCheckpoint(state: SessionState, run: RunRef): boolean | undefined {
+    const checkpoint = state.lastCheckpoint;
+    if (checkpoint && !isSameRun(checkpoint.run, run.runId, run.attempt)) return true;
+    return state.deckEditedSinceCheckpoint;
   }
 
   /**
@@ -515,11 +706,15 @@ export class ConversationCoordinator {
     }
     // A dispatch still in flight loses its claim, so it cannot attach (see registerDispatchedRun).
     this.store.clearDispatchReservation();
+    const refreshed = this.store.getState()!;
     const updated = this.saveAndBroadcast({
-      ...this.store.getState()!,
+      ...refreshed,
       status: "cancelled",
       activeRun: null,
       runnerConnection: "offline",
+      deckEditedSinceCheckpoint: active
+        ? this.deckMovedPastCheckpoint(refreshed, active)
+        : refreshed.deckEditedSinceCheckpoint,
     });
     return { state: updated, cancelled: true, cancelledRun: active ?? heldRun };
   }
@@ -779,8 +974,9 @@ export class ConversationCoordinator {
             persistence: { sessionSaved: msg.sessionSaved ? "saved" : "failed" },
           },
         });
-        // The workflow still has to upload the durable checkpoint after Claude exits, so the run
-        // stays active as "finalizing" until GitHub reports it completed (see reconcileCompletedRun).
+        // The relay saved the checkpoint before sending this (sessionSaved says whether it
+        // landed), but the workflow still runs its closing jobs, so the run stays active as
+        // "finalizing" until GitHub reports it completed (see reconcileCompletedRun).
         const finalizing = this.store.appendRunEvent({
           eventId: `finalizing:${msg.runId}:${msg.attempt}`,
           runId: msg.runId,
@@ -789,13 +985,18 @@ export class ConversationCoordinator {
           payload: {
             type: "run.status",
             status: "finalizing",
-            detail: `Claude Code exited with code ${msg.exitCode}; saving the session checkpoint`,
+            detail: `Claude Code exited with code ${msg.exitCode}; waiting for the workflow to finish`,
           },
         });
         for (const { event, duplicate } of [persisted, finalizing]) {
           if (!duplicate) this.broadcastToBrowsers({ type: "event", event });
         }
-        this.saveAndBroadcast({ ...this.store.getState()!, runnerConnection: "offline" });
+        this.saveAndBroadcast({
+          ...this.store.getState()!,
+          runnerConnection: "offline",
+          // The bridge stages a deck it wrote for the workflow's slides.jsx artifact.
+          lastDeckRun: msg.finalJsx?.trim() ? state.activeRun : state.lastDeckRun,
+        });
         break;
       }
     }

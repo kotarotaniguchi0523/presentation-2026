@@ -1,27 +1,26 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import * as v from "valibot";
 import type { ViewContext } from "../src/protocol";
 import { createUiJsxSplitter } from "../src/slides/fence-splitter";
 import { formatSlideDeckPrompt } from "../src/slides/schema";
-
-const SessionIdSchema = v.pipe(v.string(), v.uuid());
+import { isSessionId, readSessionId, writeSessionId } from "./session-checkpoint";
 
 /**
- * How long a relayed run keeps Claude waiting for follow-up input after a reply. The whole repo's
- * durable workflow queue waits behind it, so it is short; the browser can also end it at once.
+ * How long a relayed run keeps Claude waiting for follow-up input after a reply. The conversation
+ * cannot start its next run until this one ends, so it is short; the browser can also end it at
+ * once.
  */
 const DEFAULT_IDLE_EXIT_MS = 45_000;
 
-const SessionSelectorFileSchema = v.object({
-  version: v.literal(1),
-  engine: v.literal("claude"),
-  id: SessionIdSchema,
-});
+/**
+ * How long the bridge waits, after Claude exits, for the relay to save the session checkpoint and
+ * report the run complete. The agent step ends when the bridge does, and gh-aw then rewrites the
+ * session files, so the relay reads them first and only the upload happens within this time.
+ */
+const DEFAULT_COMPLETE_ACK_TIMEOUT_MS = 120_000;
 
 export type BridgeToRelayMessage =
   | { type: "hello"; sessionId?: string; resumed: boolean }
@@ -41,7 +40,6 @@ export type BridgeToRelayMessage =
       type: "complete";
       exitCode: number;
       sessionId?: string;
-      sessionSaved: boolean;
       finalJsx: string;
     };
 
@@ -67,38 +65,14 @@ export interface ClaudeBridgeOptions {
   taskPrompt: string;
   /** Unix Domain Socket of the host relay, the only way a run receives its instruction. */
   ipcSocketPath: string;
+  /** Claude Code's config dir; a session.json in it (restored before the run) is resumed. */
   sessionDir: string;
-  resumed: boolean;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   idleExitMs?: number;
   interruptTimeoutMs?: number;
   completeAckTimeoutMs?: number;
   instructionTimeoutMs?: number;
-}
-
-function readExistingSessionId(sessionDir: string): string | undefined {
-  const file = path.join(sessionDir, "session.json");
-  if (!fs.existsSync(file)) return undefined;
-  const parsed = v.safeParse(SessionSelectorFileSchema, JSON.parse(fs.readFileSync(file, "utf8")));
-  if (!parsed.success) {
-    throw new Error("Invalid durable Claude session.json");
-  }
-  return parsed.output.id;
-}
-
-function writeSessionId(sessionDir: string, sessionId: string): void {
-  if (!v.safeParse(SessionIdSchema, sessionId).success) {
-    throw new Error(`Refusing to save non-UUID Claude session ID: ${sessionId}`);
-  }
-  fs.mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
-  const file = path.join(sessionDir, "session.json");
-  const tmp = path.join(sessionDir, `session-${randomUUID()}.tmp`);
-  fs.writeFileSync(tmp, `${JSON.stringify({ version: 1, engine: "claude", id: sessionId })}\n`, {
-    mode: 0o600,
-    flag: "wx",
-  });
-  fs.renameSync(tmp, file);
 }
 
 export function formatPromptWithContext(text: string, viewContext?: ViewContext): string {
@@ -183,12 +157,9 @@ export function composeFirstTurn(taskPrompt: string, instruction: string): strin
  * instruction arrives from the relay; without one in time, the run fails.
  */
 export async function runClaudeBridge(options: ClaudeBridgeOptions): Promise<number> {
-  const existingSessionId = readExistingSessionId(options.sessionDir);
-  if (options.resumed && !existingSessionId) {
-    throw new Error(
-      "GH_AW_DURABLE_RESUMED=true but restored session.json is missing; refusing to start an unrelated conversation",
-    );
-  }
+  // Restored by the workflow's restore step, which fails the run if a checkpoint exists but cannot
+  // be restored: without one here, this is the conversation's first session (or a fresh one).
+  const existingSessionId = readSessionId(options.sessionDir);
 
   const ipc = await connectRelay(options.ipcSocketPath);
   // Read at once: the relay may already hold the instruction and send it on connect.
@@ -297,7 +268,7 @@ export async function runClaudeBridge(options: ClaudeBridgeOptions): Promise<num
     }
 
     // Capture exact session UUID on init or any event carrying session_id
-    if (typeof ev.session_id === "string" && v.is(SessionIdSchema, ev.session_id)) {
+    if (isSessionId(ev.session_id)) {
       if (!activeSessionId) {
         activeSessionId = ev.session_id;
         try {
@@ -594,7 +565,7 @@ export async function runClaudeBridge(options: ClaudeBridgeOptions): Promise<num
   };
 
   // The DO answers the hello with the run's instruction (and any follow-ups queued meanwhile).
-  sendToRelay({ type: "hello", sessionId: activeSessionId, resumed: options.resumed });
+  sendToRelay({ type: "hello", sessionId: activeSessionId, resumed: Boolean(existingSessionId) });
 
   let exitCode: number;
   try {
@@ -604,16 +575,12 @@ export async function runClaudeBridge(options: ClaudeBridgeOptions): Promise<num
     throw err;
   }
 
-  const sessionSaved = Boolean(
-    activeSessionId && fs.existsSync(path.join(options.sessionDir, "session.json")),
-  );
-
   if (!ipc.destroyed) {
     const ackWait = new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
         resolveCompleteAck = null;
         resolve();
-      }, options.completeAckTimeoutMs ?? 2000);
+      }, options.completeAckTimeoutMs ?? DEFAULT_COMPLETE_ACK_TIMEOUT_MS);
       resolveCompleteAck = () => {
         clearTimeout(timer);
         resolve();
@@ -624,7 +591,6 @@ export async function runClaudeBridge(options: ClaudeBridgeOptions): Promise<num
       type: "complete",
       exitCode,
       sessionId: activeSessionId,
-      sessionSaved,
       finalJsx: accumulatedJsx,
     });
 

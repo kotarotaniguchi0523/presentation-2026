@@ -1,5 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
-import { ConversationCoordinator } from "./conversation-do";
+import {
+  ConversationCoordinator,
+  RUNNER_ATTEMPT_HEADER,
+  RUNNER_RUN_ID_HEADER,
+} from "./conversation-do";
 
 type Args<K extends keyof ConversationCoordinator> = ConversationCoordinator[K] extends (
   ...args: infer A
@@ -11,7 +15,8 @@ type Args<K extends keyof ConversationCoordinator> = ConversationCoordinator[K] 
  * Cloudflare Durable Object entrypoint wrapping `ConversationCoordinator`.
  *
  * The Worker talks to it through native DO RPC (typed method calls on the stub); only the
- * WebSocket upgrade still goes through `fetch`, because that is the one thing RPC cannot carry.
+ * WebSocket upgrade and the session checkpoint go through `fetch`: RPC cannot carry an upgrade,
+ * and a checkpoint (megabytes) streams through instead of being held whole in one RPC argument.
  * Uses the WebSocket Hibernation API and SQLite storage (`this.ctx.storage.sql`).
  */
 export class ConversationSessionDO extends DurableObject {
@@ -59,8 +64,11 @@ export class ConversationSessionDO extends DurableObject {
     return this.coordinator.reconcileCompletedRun(...args);
   }
 
-  override fetch(request: Request): Response {
+  override fetch(request: Request): Response | Promise<Response> {
     // Only the Worker's /ws/* routes call this, after checking the upgrade and authenticating.
+    if (new URL(request.url).pathname === "/session") {
+      return this.coordinator.handleSessionRequest(request);
+    }
     const role = request.headers.get("X-Socket-Role");
     if (role !== "browser" && role !== "runner") {
       return new Response("Missing internal socket role", { status: 400 });
@@ -78,12 +86,16 @@ export class ConversationSessionDO extends DurableObject {
         role,
         connectedAt: new Date().toISOString(),
         exp: intHeader("X-Runner-Exp"),
-        runId: intHeader("X-Runner-Run-Id"),
-        attempt: intHeader("X-Runner-Attempt"),
+        runId: intHeader(RUNNER_RUN_ID_HEADER),
+        attempt: intHeader(RUNNER_ATTEMPT_HEADER),
       },
       Number.isFinite(afterSeq) && afterSeq >= 0 ? afterSeq : 0,
     );
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  override alarm(): void {
+    this.coordinator.expireSessionCheckpoint();
   }
 
   override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {

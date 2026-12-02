@@ -3,6 +3,8 @@ import { defineConfig } from "@mizchi/mutator";
 export default defineConfig({
   include: [
     "runner/redact.ts",
+    // Session checkpoint capture, archive and transfer (host side of the runner)
+    "runner/session-checkpoint.ts",
     "src/slides/fence-splitter.ts",
     "src/slides/export-html.ts",
     "src/worker/export-viewer.ts",
