@@ -30,7 +30,7 @@ const SessionSelectorFileSchema = v.object({
 export const DEFAULT_CLAUDE_CONFIG_DIR = "/tmp/gh-aw/agent/claude-session/claude";
 
 /** The file in the session directory naming the session to resume (written by the bridge). */
-export const SESSION_SELECTOR_FILE = "session.json";
+const SESSION_SELECTOR_FILE = "session.json";
 
 /**
  * Directories of Claude Code's config dir that hold a session's state. Only entries whose path
@@ -78,7 +78,7 @@ export function writeSessionId(sessionDir: string, sessionId: string): void {
 }
 
 /** Why a session is not kept. Each refusal recurs on every later save, so the checkpoint is dropped. */
-export type CheckpointRefusal =
+type CheckpointRefusal =
   | "session_checkpoint_incomplete"
   | "session_checkpoint_unsafe"
   | "session_checkpoint_contains_credential"
@@ -281,7 +281,7 @@ interface SessionFile {
  * The files an archive made by `captureSessionCheckpoint` holds, refusing one that is damaged,
  * strays outside the session's roots, or holds no transcript of the session it names.
  */
-export function readSessionArchive(archive: Uint8Array): SessionFile[] {
+function readSessionArchive(archive: Uint8Array): SessionFile[] {
   const raw = gunzipSync(archive, { maxOutputLength: MAX_SESSION_RAW_BYTES + 1024 * 1024 });
   if (!raw.subarray(0, ARCHIVE_MAGIC.byteLength).equals(ARCHIVE_MAGIC)) {
     throw new Error("Not a Claude session checkpoint");
@@ -309,7 +309,7 @@ export function readSessionArchive(archive: Uint8Array): SessionFile[] {
 }
 
 /** Write a session's files into `sessionDir`, which must not hold any of them yet. */
-export function writeSessionFiles(files: SessionFile[], sessionDir: string): void {
+function writeSessionFiles(files: SessionFile[], sessionDir: string): void {
   // Only the session directory and what is under it are private: its parents are shared with
   // the sandbox's other users of /tmp/gh-aw (the bridge writes slide-output next to it).
   fs.mkdirSync(path.dirname(sessionDir), { recursive: true });
