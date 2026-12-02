@@ -1,13 +1,12 @@
-/**
- * Keeping the deep path in step with quick edits: Claude resumes its own session, whose last deck
- * predates any quick edit, so the next run is handed the deck as it is now.
- */
+import { MAX_INPUT_CHARS } from "../../protocol";
 
 /**
- * GitHub accepts at most 65,535 characters of `workflow_dispatch` inputs in all; this leaves room
- * for the others (issue number, repositories, socket URL, aw_context).
+ * Keeping the deep path in step with quick edits: Claude resumes its own session, whose last deck
+ * predates any quick edit, so the next run's instruction carries the deck as it is now.
  */
-export const DISPATCH_PROMPT_MAX_CHARS = 60_000;
+
+/** The run's instruction reaches it through the relay as its first input, which holds this much. */
+export const RUN_INSTRUCTION_MAX_CHARS = MAX_INPUT_CHARS;
 
 const NOTE =
   "[Deck edited outside this session] Quick edits changed the slide deck after your last checkpoint.";
@@ -16,7 +15,7 @@ const NOTE =
 export function withEditedDeck(
   prompt: string,
   jsx: string,
-  maxChars = DISPATCH_PROMPT_MAX_CHARS,
+  maxChars = RUN_INSTRUCTION_MAX_CHARS,
 ): string {
   const full = `${NOTE} This is the current deck; revise it, not the one you last wrote:\n\n\`\`\`jsx\n${jsx}\n\`\`\`\n\n${prompt}`;
   if (full.length <= maxChars) return full;

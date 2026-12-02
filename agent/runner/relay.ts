@@ -123,6 +123,15 @@ export async function startHostRelay(options: RelayOptions): Promise<RelayHandle
     }
   };
 
+  // The relay connects long before the agent step starts the bridge, and the DO forwards input
+  // as soon as a runner socket exists: input (the run's instruction included) waits here, in
+  // order, until the bridge connects, instead of being dropped.
+  const inputsAwaitingBridge: RelayToBridgeMessage[] = [];
+  const sendInputToBridge = (msg: RelayToBridgeMessage): void => {
+    if (bridgeSocket) sendToBridge(msg);
+    else inputsAwaitingBridge.push(msg);
+  };
+
   const sendWsRaw = (msg: RunnerToDoMessage): boolean => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     try {
@@ -272,7 +281,7 @@ export async function startHostRelay(options: RelayOptions): Promise<RelayHandle
         break;
       }
       case "do.input": {
-        sendToBridge({
+        sendInputToBridge({
           type: "input",
           messageId: msg.messageId,
           text: msg.text,
@@ -363,6 +372,7 @@ export async function startHostRelay(options: RelayOptions): Promise<RelayHandle
 
   const server = net.createServer((socket) => {
     bridgeSocket = socket;
+    for (const msg of inputsAwaitingBridge.splice(0)) sendToBridge(msg);
     const rl = createInterface({ input: socket, crlfDelay: Infinity });
     rl.on("line", (line) => {
       if (!line.trim()) return;

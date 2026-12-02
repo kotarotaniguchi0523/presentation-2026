@@ -51,12 +51,22 @@ export type RelayToBridgeMessage =
   | { type: "complete.ack" }
   | { type: "shutdown" };
 
+/**
+ * How long the bridge waits for the run's instruction from the relay before failing the run. The
+ * DO sends it as soon as the bridge says hello, so only a broken relay path takes this long.
+ */
+const DEFAULT_INSTRUCTION_TIMEOUT_MS = 180_000;
+
 export interface ClaudeBridgeOptions {
   claudeCommand: string;
   claudeBaseArgs?: string[];
-  initialPrompt: string;
-  /** Optional Unix Domain Socket path for host Relay. If absent/missing, runs standalone cleanly. */
-  ipcSocketPath?: string;
+  /**
+   * The workflow's task prompt (gh-aw's prompt.txt). It frames the run but holds no user
+   * instruction: Claude's first turn is this plus the first instruction from the relay.
+   */
+  taskPrompt: string;
+  /** Unix Domain Socket of the host relay, the only way a run receives its instruction. */
+  ipcSocketPath: string;
   sessionDir: string;
   resumed: boolean;
   cwd?: string;
@@ -64,6 +74,7 @@ export interface ClaudeBridgeOptions {
   idleExitMs?: number;
   interruptTimeoutMs?: number;
   completeAckTimeoutMs?: number;
+  instructionTimeoutMs?: number;
 }
 
 function readExistingSessionId(sessionDir: string): string | undefined {
@@ -146,9 +157,11 @@ function signalProcessGroup(child: ChildProcessWithoutNullStreams, signal: NodeJ
   child.kill(signal);
 }
 
-async function connectOptionalIpc(socketPath: string | undefined): Promise<net.Socket | null> {
-  if (!socketPath || !fs.existsSync(socketPath)) {
-    return null;
+async function connectRelay(socketPath: string): Promise<net.Socket> {
+  if (!fs.existsSync(socketPath)) {
+    throw new Error(
+      `No relay socket at ${socketPath}: a run receives its instruction only through the relay, so there is nothing to do. Start runs from the Worker.`,
+    );
   }
   return new Promise<net.Socket>((resolve, reject) => {
     const socket = net.createConnection(socketPath);
@@ -157,10 +170,17 @@ async function connectOptionalIpc(socketPath: string | undefined): Promise<net.S
   });
 }
 
+/** Claude's first turn: the workflow's task prompt followed by the run's first instruction. */
+export function composeFirstTurn(taskPrompt: string, instruction: string): string {
+  const frame = taskPrompt.trimEnd();
+  return frame ? `${frame}\n\n${instruction}` : instruction;
+}
+
 /**
  * Runs inside the AWF sandbox (without OIDC credentials).
- * Spawns Claude Code in bidirectional stream-json mode and bridges NDJSON messages
- * to the trusted host Relay over a scoped Unix Domain Socket (or runs standalone if no relay is active).
+ * Spawns Claude Code in bidirectional stream-json mode and bridges NDJSON messages to the trusted
+ * host Relay over a scoped Unix Domain Socket. Claude starts only once the run's first
+ * instruction arrives from the relay; without one in time, the run fails.
  */
 export async function runClaudeBridge(options: ClaudeBridgeOptions): Promise<number> {
   const existingSessionId = readExistingSessionId(options.sessionDir);
@@ -170,11 +190,16 @@ export async function runClaudeBridge(options: ClaudeBridgeOptions): Promise<num
     );
   }
 
+  const ipc = await connectRelay(options.ipcSocketPath);
+  // Read at once: the relay may already hold the instruction and send it on connect.
+  const ipcRl = createInterface({ input: ipc, crlfDelay: Infinity });
+
+  let child: ChildProcessWithoutNullStreams | null = null;
   let activeSessionId = existingSessionId;
   let revision = 0;
   let accumulatedJsx = "";
   let sawPartialForTurn = false;
-  let turnInProgress = true;
+  let turnInProgress = false;
   let stdinEnded = false;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let interruptTimer: ReturnType<typeof setTimeout> | null = null;
@@ -182,11 +207,8 @@ export async function runClaudeBridge(options: ClaudeBridgeOptions): Promise<num
   let pendingInterruptCommandId: string | null = null;
   let resolveCompleteAck: (() => void) | null = null;
 
-  const ipc = await connectOptionalIpc(options.ipcSocketPath);
-  const standalone = ipc === null;
-
   const sendToRelay = (msg: BridgeToRelayMessage): void => {
-    if (ipc && !ipc.destroyed && ipc.writable) {
+    if (!ipc.destroyed && ipc.writable) {
       ipc.write(`${JSON.stringify(msg)}\n`);
     }
   };
@@ -230,53 +252,16 @@ export async function runClaudeBridge(options: ClaudeBridgeOptions): Promise<num
     });
   };
 
-  const args: string[] = [
-    ...(options.claudeBaseArgs ?? []),
-    "--print",
-    "--input-format",
-    "stream-json",
-    "--output-format",
-    "stream-json",
-    "--include-partial-messages",
-    "--replay-user-messages",
-    "--verbose",
-    "--append-system-prompt",
-    formatSlideDeckPrompt(),
-  ];
-
-  if (activeSessionId) {
-    args.push("--resume", activeSessionId);
-  }
-
-  // Strip GitHub OIDC credentials defensively from child env even if run outside AWF
-  const childEnv: NodeJS.ProcessEnv = {
-    ...(options.env ?? process.env),
-    CLAUDE_CONFIG_DIR: options.sessionDir,
-  };
-  delete childEnv.ACTIONS_ID_TOKEN_REQUEST_URL;
-  delete childEnv.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
-  delete childEnv.GITHUB_TOKEN;
-
-  // Run in its own process group so SIGINT reaches child tool subprocesses too
-  const child: ChildProcessWithoutNullStreams = spawn(options.claudeCommand, args, {
-    cwd: options.cwd ?? process.cwd(),
-    env: childEnv,
-    stdio: ["pipe", "pipe", "pipe"],
-    detached: process.platform !== "win32",
-  });
-
-  sendToRelay({ type: "hello", sessionId: activeSessionId, resumed: options.resumed });
-
   // Claude finishes what it was given and exits once stdin ends; nothing may be written after.
   const endStdin = () => {
-    if (stdinEnded) return;
+    if (stdinEnded || !child) return;
     stdinEnded = true;
     child.stdin.end();
   };
 
   const scheduleIdleExit = () => {
     if (idleTimer) clearTimeout(idleTimer);
-    const ms = options.idleExitMs ?? (standalone ? 0 : DEFAULT_IDLE_EXIT_MS);
+    const ms = options.idleExitMs ?? DEFAULT_IDLE_EXIT_MS;
     if (ms <= 0) {
       endStdin();
       return;
@@ -302,79 +287,7 @@ export async function runClaudeBridge(options: ClaudeBridgeOptions): Promise<num
     }
   };
 
-  // Send initial prompt as stream-json user message
-  child.stdin.write(`${buildStreamJsonUserLine(options.initialPrompt)}\n`);
-
-  // Handle inbound commands from host Relay over Unix socket (when relay is connected)
-  const ipcRl = ipc ? createInterface({ input: ipc, crlfDelay: Infinity }) : null;
-  ipcRl?.on("line", (line) => {
-    if (!line.trim()) return;
-    let msg: RelayToBridgeMessage;
-    try {
-      msg = JSON.parse(line) as RelayToBridgeMessage;
-    } catch {
-      return;
-    }
-
-    if (msg.type === "complete.ack") {
-      resolveCompleteAck?.();
-      resolveCompleteAck = null;
-      return;
-    }
-
-    if (msg.type === "input") {
-      if (stdinEnded) {
-        sendToRelay({
-          type: "error",
-          code: "run_closing",
-          message: "This run is ending and did not take the instruction; send it again to continue",
-        });
-        return;
-      }
-      cancelIdleExit();
-      turnInProgress = true;
-      sendToRelay({ type: "input.ack", messageId: msg.messageId, stage: "runner_accepted" });
-      const formatted = formatPromptWithContext(msg.text, msg.viewContext);
-      pendingModelAckQueue.push({ messageId: msg.messageId, expectedText: formatted });
-      child.stdin.write(`${buildStreamJsonUserLine(formatted)}\n`);
-    } else if (msg.type === "interrupt") {
-      pendingInterruptCommandId = msg.commandId;
-      clearInterruptTimer();
-      if (child.exitCode !== null || child.killed) {
-        sendToRelay({
-          type: "interrupt.ack",
-          commandId: msg.commandId,
-          stopped: true,
-          resumable: false,
-          detail: "Claude process already exited",
-        });
-        pendingInterruptCommandId = null;
-      } else {
-        signalProcessGroup(child, "SIGINT");
-        const timeoutMs = options.interruptTimeoutMs ?? 5000;
-        interruptTimer = setTimeout(() => {
-          if (pendingInterruptCommandId === msg.commandId) {
-            sendToRelay({
-              type: "interrupt.ack",
-              commandId: msg.commandId,
-              stopped: false,
-              resumable: Boolean(activeSessionId),
-              detail:
-                "Interrupt timed out waiting for Claude confirmation; use workflow cancel if stuck",
-            });
-            pendingInterruptCommandId = null;
-          }
-        }, timeoutMs);
-      }
-    } else if (msg.type === "shutdown") {
-      cancelIdleExit();
-      endStdin();
-    }
-  });
-
-  // Parse Claude Code stdout stream-json line by line
-  const stdoutRl = createInterface({ input: child.stdout, crlfDelay: Infinity });
-  stdoutRl.on("line", (line) => {
+  const handleClaudeLine = (line: string): void => {
     if (!line.trim()) return;
     let ev: Record<string, unknown>;
     try {
@@ -469,43 +382,233 @@ export async function runClaudeBridge(options: ClaudeBridgeOptions): Promise<num
 
       scheduleIdleExit();
     }
-  });
+  };
 
-  // Never forward raw stderr to browsers; keep stderr local to runner diagnostics
-  child.stderr.on("data", () => {
-    // intentionally not forwarded to browser stream (Spec §5.3)
-  });
+  /** Start Claude Code; resolves with its exit code. */
+  const startClaude = (): { claude: ChildProcessWithoutNullStreams; exited: Promise<number> } => {
+    const args: string[] = [
+      ...(options.claudeBaseArgs ?? []),
+      "--print",
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+      "--include-partial-messages",
+      "--replay-user-messages",
+      "--verbose",
+      "--append-system-prompt",
+      formatSlideDeckPrompt(),
+    ];
+    if (activeSessionId) {
+      args.push("--resume", activeSessionId);
+    }
 
-  const exitCode = await new Promise<number>((resolve) => {
-    child.once("error", (err) => {
-      sendToRelay({ type: "error", code: "claude_spawn_error", message: err.message });
-      resolve(1);
+    // Strip GitHub OIDC credentials defensively from child env even if run outside AWF
+    const childEnv: NodeJS.ProcessEnv = {
+      ...(options.env ?? process.env),
+      CLAUDE_CONFIG_DIR: options.sessionDir,
+    };
+    delete childEnv.ACTIONS_ID_TOKEN_REQUEST_URL;
+    delete childEnv.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+    delete childEnv.GITHUB_TOKEN;
+
+    // Run in its own process group so SIGINT reaches child tool subprocesses too
+    const claude: ChildProcessWithoutNullStreams = spawn(options.claudeCommand, args, {
+      cwd: options.cwd ?? process.cwd(),
+      env: childEnv,
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: process.platform !== "win32",
     });
-    child.once("close", (code, signal) => {
-      cancelIdleExit();
-      clearInterruptTimer();
-      splitter.end();
-      if (pendingInterruptCommandId) {
+
+    // Parse Claude Code stdout stream-json line by line
+    createInterface({ input: claude.stdout, crlfDelay: Infinity }).on("line", handleClaudeLine);
+    // Never forward raw stderr to browsers; keep stderr local to runner diagnostics
+    claude.stderr.on("data", () => {
+      // intentionally not forwarded to browser stream (Spec §5.3)
+    });
+
+    const exited = new Promise<number>((resolve) => {
+      claude.once("error", (err) => {
+        sendToRelay({ type: "error", code: "claude_spawn_error", message: err.message });
+        resolve(1);
+      });
+      claude.once("close", (code, signal) => {
+        cancelIdleExit();
+        clearInterruptTimer();
+        splitter.end();
+        if (pendingInterruptCommandId) {
+          sendToRelay({
+            type: "interrupt.ack",
+            commandId: pendingInterruptCommandId,
+            stopped: true,
+            resumable: Boolean(activeSessionId),
+            detail: signal
+              ? `Claude process stopped by ${signal}`
+              : `Claude process exited with code ${code ?? 0}`,
+          });
+          pendingInterruptCommandId = null;
+        }
+        resolve(code ?? (signal ? 130 : 0));
+      });
+    });
+    return { claude, exited };
+  };
+
+  const writeUserTurn = (
+    claude: ChildProcessWithoutNullStreams,
+    messageId: string,
+    content: string,
+  ): void => {
+    cancelIdleExit();
+    turnInProgress = true;
+    sendToRelay({ type: "input.ack", messageId, stage: "runner_accepted" });
+    pendingModelAckQueue.push({ messageId, expectedText: content });
+    claude.stdin.write(`${buildStreamJsonUserLine(content)}\n`);
+  };
+
+  // Settles once: with Claude's exit once it has started, or with why it never did.
+  let resolveRun!: (exited: Promise<number>) => void;
+  let rejectRun!: (err: Error) => void;
+  const run = new Promise<number>((resolve, reject) => {
+    resolveRun = resolve;
+    rejectRun = reject;
+  });
+  let failedBeforeStart = false;
+  const instructionTimeoutMs = options.instructionTimeoutMs ?? DEFAULT_INSTRUCTION_TIMEOUT_MS;
+  const failBeforeStart = (code: string, message: string): void => {
+    if (child || failedBeforeStart) return;
+    failedBeforeStart = true;
+    clearTimeout(instructionTimer);
+    sendToRelay({ type: "error", code, message });
+    rejectRun(new Error(message));
+  };
+  const instructionTimer = setTimeout(() => {
+    failBeforeStart(
+      "instruction_timeout",
+      `No instruction arrived through the relay within ${instructionTimeoutMs} ms, so Claude was not started. A run gets its instruction from the Worker after it starts; a run started by hand has none.`,
+    );
+  }, instructionTimeoutMs);
+  ipc.once("close", () => {
+    failBeforeStart(
+      "relay_disconnected",
+      "The relay disconnected before the run's instruction arrived, so Claude was not started.",
+    );
+  });
+
+  // Handle inbound commands from host Relay over the Unix socket
+  ipcRl.on("line", (line) => {
+    if (!line.trim()) return;
+    let msg: RelayToBridgeMessage;
+    try {
+      msg = JSON.parse(line) as RelayToBridgeMessage;
+    } catch {
+      return;
+    }
+
+    if (msg.type === "complete.ack") {
+      resolveCompleteAck?.();
+      resolveCompleteAck = null;
+      return;
+    }
+
+    if (msg.type === "input") {
+      if (failedBeforeStart) return;
+      const formatted = formatPromptWithContext(msg.text, msg.viewContext);
+      if (!child) {
+        // The run's instruction: only now does Claude start, with it as its first turn.
+        clearTimeout(instructionTimer);
+        const started = startClaude();
+        child = started.claude;
+        resolveRun(started.exited);
+        writeUserTurn(child, msg.messageId, composeFirstTurn(options.taskPrompt, formatted));
+        return;
+      }
+      if (stdinEnded) {
+        sendToRelay({
+          type: "error",
+          code: "run_closing",
+          message: "This run is ending and did not take the instruction; send it again to continue",
+        });
+        return;
+      }
+      writeUserTurn(child, msg.messageId, formatted);
+    } else if (msg.type === "interrupt") {
+      if (!child) {
         sendToRelay({
           type: "interrupt.ack",
-          commandId: pendingInterruptCommandId,
+          commandId: msg.commandId,
+          stopped: false,
+          resumable: false,
+          detail: "Claude has not started: the run's instruction has not arrived yet",
+        });
+        return;
+      }
+      const claude = child;
+      pendingInterruptCommandId = msg.commandId;
+      clearInterruptTimer();
+      if (claude.exitCode !== null || claude.killed) {
+        sendToRelay({
+          type: "interrupt.ack",
+          commandId: msg.commandId,
           stopped: true,
-          resumable: Boolean(activeSessionId),
-          detail: signal
-            ? `Claude process stopped by ${signal}`
-            : `Claude process exited with code ${code ?? 0}`,
+          resumable: false,
+          detail: "Claude process already exited",
         });
         pendingInterruptCommandId = null;
+      } else {
+        signalProcessGroup(claude, "SIGINT");
+        const timeoutMs = options.interruptTimeoutMs ?? 5000;
+        interruptTimer = setTimeout(() => {
+          if (pendingInterruptCommandId === msg.commandId) {
+            sendToRelay({
+              type: "interrupt.ack",
+              commandId: msg.commandId,
+              stopped: false,
+              resumable: Boolean(activeSessionId),
+              detail:
+                "Interrupt timed out waiting for Claude confirmation; use workflow cancel if stuck",
+            });
+            pendingInterruptCommandId = null;
+          }
+        }, timeoutMs);
       }
-      resolve(code ?? (signal ? 130 : 0));
-    });
+    } else if (msg.type === "shutdown") {
+      if (!child) {
+        failBeforeStart(
+          "run_closed",
+          "The run was ended before its instruction arrived, so Claude was not started.",
+        );
+        return;
+      }
+      cancelIdleExit();
+      endStdin();
+    }
   });
+
+  const closeIpc = async (): Promise<void> => {
+    ipcRl.close();
+    await new Promise<void>((resolve) => {
+      if (ipc.destroyed) resolve();
+      else ipc.end(() => resolve());
+    });
+  };
+
+  // The DO answers the hello with the run's instruction (and any follow-ups queued meanwhile).
+  sendToRelay({ type: "hello", sessionId: activeSessionId, resumed: options.resumed });
+
+  let exitCode: number;
+  try {
+    exitCode = await run;
+  } catch (err) {
+    await closeIpc();
+    throw err;
+  }
 
   const sessionSaved = Boolean(
     activeSessionId && fs.existsSync(path.join(options.sessionDir, "session.json")),
   );
 
-  if (ipc && !ipc.destroyed) {
+  if (!ipc.destroyed) {
     const ackWait = new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
         resolveCompleteAck = null;
@@ -526,12 +629,8 @@ export async function runClaudeBridge(options: ClaudeBridgeOptions): Promise<num
     });
 
     await ackWait;
-    ipcRl?.close();
-    await new Promise<void>((resolve) => {
-      if (ipc.destroyed) resolve();
-      else ipc.end(() => resolve());
-    });
   }
+  await closeIpc();
 
   // Persist final JSX to an artifact-staging path for optional Actions Artifact fallback
   if (accumulatedJsx.trim()) {

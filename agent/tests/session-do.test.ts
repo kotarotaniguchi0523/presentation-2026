@@ -143,11 +143,26 @@ describe("Phase 1: SQLite-backed Durable Object coordinator", () => {
       }),
     );
 
-    // Runner receives ONLY the buffered follow-up input (NOT msg-init!)
-    const runnerMsgs = runnerWs.parsedMessages<{ type: string; messageId?: string }>();
-    const doInputs = runnerMsgs.filter((m) => m.type === "do.input");
-    expect(doInputs.length).toBe(1);
-    expect(doInputs[0]?.messageId).toBe("msg-followup-1");
+    // The instruction is not in the workflow inputs: the runner reads it after its hello, first,
+    // then the follow-up buffered while CI was booting. A repeated hello sends neither again.
+    const doInputs = () =>
+      runnerWs
+        .parsedMessages<{ type: string; messageId?: string; text?: string }>()
+        .filter((m) => m.type === "do.input");
+    expect(doInputs()).toEqual([
+      { type: "do.input", messageId: "msg-init", text: "Create initial deck" },
+      {
+        type: "do.input",
+        messageId: "msg-followup-1",
+        text: "Make slide 2 shorter",
+        viewContext: { slideIndex: 1, slideCount: 3 },
+      },
+    ]);
+    coord.handleWebSocketMessage(
+      runnerWs,
+      JSON.stringify({ type: "runner.hello", runId: 1001, attempt: 1, resumed: false }),
+    );
+    expect(doInputs()).toHaveLength(2);
 
     // Runner emits Stage 2 (runner_accepted) and Stage 3 (model_accepted) ACKs
     coord.handleWebSocketMessage(
@@ -1296,6 +1311,7 @@ describe("Browser commands", () => {
       stage: "do_accepted",
     });
     expect(runner.parsedMessages().filter((m) => m.type === "do.input")).toEqual([
+      { type: "do.input", messageId: "m-run", text: "x" }, // the run's instruction, on hello
       {
         type: "do.input",
         messageId: "in-1",
@@ -1307,7 +1323,7 @@ describe("Browser commands", () => {
     send({ type: "input", messageId: "in-1", text: "make it shorter" });
     expect(
       runner.parsedMessages<{ type: string }>().filter((m) => m.type === "do.input"),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
     expect(browser.parsedMessages()).toHaveLength(seen); // a re-send is silent, not an error
     // Each message id gets its own ack event
     send({ type: "input", messageId: "in-2", text: "and bolder" });
@@ -1333,17 +1349,72 @@ describe("Browser commands", () => {
       message: "Pending input buffer limit reached",
     });
 
-    // Once the runner drains the queue, the refused message can be sent again
+    // Once the runner drains the queue (the run's instruction, which took no follow-up's place,
+    // then the follow-ups), the refused message can be sent again
     const runner = connectRunner(coord);
     expect(
-      runner.parsedMessages<{ type: string }>().filter((m) => m.type === "do.input"),
-    ).toHaveLength(MAX_PENDING_INPUTS);
+      runner
+        .parsedMessages<{ type: string; messageId: string }>()
+        .filter((m) => m.type === "do.input")
+        .map((m) => m.messageId),
+    ).toEqual(["m-run", ...Array.from({ length: MAX_PENDING_INPUTS }, (_, i) => `q-${i}`)]);
     send({ type: "input", messageId: "q-over", text: "x" });
     expect(last()?.event?.event).toEqual({
       type: "input.ack",
       messageId: "q-over",
       stage: "do_accepted",
     });
+  });
+
+  it("puts a new run's instruction ahead of input an earlier run never read, and drops that run's own instruction", () => {
+    const { coord, send } = setup(); // run 501's runner never connects
+    send({ type: "input", messageId: "left-1", text: "for the first run" });
+    expect(coord.markRunCancelled()?.cancelled).toBe(true);
+
+    expect(coord.reserveDispatch("m-next").ok).toBe(true);
+    coord.registerDispatchedRun({
+      runRef: { ...RUN, runId: 502 },
+      initialPromptMessageId: "m-next",
+      initialPromptText: "second run",
+    });
+    const runner = new MockSocket();
+    coord.attachSocket(runner, {
+      role: "runner",
+      connectedAt: "",
+      exp: 1_700_000_999,
+      runId: 502,
+      attempt: 1,
+    });
+    coord.handleWebSocketMessage(
+      runner,
+      JSON.stringify({ type: "runner.hello", runId: 502, attempt: 1, resumed: false }),
+    );
+    expect(runner.parsedMessages().filter((m) => m.type === "do.input")).toEqual([
+      { type: "do.input", messageId: "m-next", text: "second run" },
+      { type: "do.input", messageId: "left-1", text: "for the first run" },
+    ]);
+  });
+
+  it("never lets a run's instruction and an input share a message id", () => {
+    const { coord, send } = setup();
+    const runner = connectRunner(coord);
+    // The id is the run's instruction already: an input reusing it is a silent duplicate
+    send({ type: "input", messageId: "m-run", text: "same id" });
+    send({ type: "input", messageId: "in-1", text: "y" });
+    expect(
+      runner
+        .parsedMessages<{ type: string; messageId: string }>()
+        .filter((m) => m.type === "do.input")
+        .map((m) => m.messageId),
+    ).toEqual(["m-run", "in-1"]);
+    expect(coord.getSnapshot()!.chatMessages.map((m) => [m.id, m.text])).toEqual([
+      ["m-run", "x"],
+      ["in-1", "y"],
+    ]);
+    // And a dispatch cannot take an input's id for its instruction
+    coord.markRunCancelled();
+    expect(coord.reserveDispatch("in-1")).toEqual({ ok: false, error: "duplicate_dispatch" });
+    expect(coord.reserveDispatch("m-new")).toEqual({ ok: true });
   });
 
   it("sends an interrupt to the runner once per command, or explains that it is offline", () => {

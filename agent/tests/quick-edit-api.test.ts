@@ -306,7 +306,7 @@ describe("conversations.quickEdit", () => {
     expect((await h.client.conversations.get({ issueNumber: 12 })).jsx).toBe(DECK);
   });
 
-  it("hands the next run the quick-edited deck until a run checkpoints it", async () => {
+  it("tells the next run the quick-edited deck until a run checkpoints it", async () => {
     const { ai } = fakeAi(() => sse(FIXED_SLIDE));
     const h = await harnessWithDeck({ AI: ai });
     await h.client.conversations.quickEdit({
@@ -315,31 +315,32 @@ describe("conversations.quickEdit", () => {
       messageId: "q-1",
       viewContext: VIEW_SLIDE_2,
     });
+    const coord = h.conversation(12);
+    // What each run is told goes to the DO with its dispatch (and reaches the runner from there)
+    const registered = vi.spyOn(coord, "registerDispatchedRun");
+    const lastRegistration = () => registered.mock.calls.at(-1)![0];
+
     await h.client.conversations.continue({
       issueNumber: 12,
       prompt: "仕上げて",
       messageId: "m-2",
     });
-    const dispatched = h.calls.dispatches.at(-1)!;
-    expect(dispatched.continuationRunId).toBe(7001);
-    expect(dispatched.prompt).toBe(
-      `[Deck edited outside this session] Quick edits changed the slide deck after your last checkpoint. This is the current deck; revise it, not the one you last wrote:\n\n\`\`\`jsx\n${DECK.replace("遅い", "速い")}\n\`\`\`\n\n仕上げて`,
-    );
+    expect(h.calls.dispatches.at(-1)!.continuationRunId).toBe(7001);
+    expect(lastRegistration()).toMatchObject({
+      initialPromptText: "仕上げて",
+      instructionText: `[Deck edited outside this session] Quick edits changed the slide deck after your last checkpoint. This is the current deck; revise it, not the one you last wrote:\n\n\`\`\`jsx\n${DECK.replace("遅い", "速い")}\n\`\`\`\n\n仕上げて`,
+    });
+
     // That run checkpoints (sessionSaved), so the next one is told nothing extra
-    const coord = h.conversation(12);
-    const runId = h.calls.dispatches.length + 7000;
+    const runId = 7002;
+    const attachment = { role: "runner" as const, connectedAt: "", runId, attempt: 1 };
     const runner = {
       send() {},
       close() {},
       serializeAttachment() {},
-      deserializeAttachment: () => ({
-        role: "runner" as const,
-        connectedAt: "",
-        runId,
-        attempt: 1,
-      }),
+      deserializeAttachment: () => attachment,
     };
-    coord.attachSocket(runner, { role: "runner", connectedAt: "", runId, attempt: 1 });
+    coord.attachSocket(runner, attachment);
     coord.handleWebSocketMessage(
       runner,
       JSON.stringify({
@@ -362,6 +363,7 @@ describe("conversations.quickEdit", () => {
       prompt: "もう一度",
       messageId: "m-3",
     });
-    expect(h.calls.dispatches.at(-1)!.prompt).toBe("もう一度");
+    expect(lastRegistration()).toMatchObject({ initialPromptText: "もう一度" });
+    expect(lastRegistration().instructionText).toBeUndefined();
   });
 });

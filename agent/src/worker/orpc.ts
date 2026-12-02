@@ -207,8 +207,8 @@ async function dispatchRun(
     issueNumber: number;
     /** The user's instruction, as recorded in the chat. */
     prompt: string;
-    /** What the workflow is given, when it says more than the instruction (see continue). */
-    dispatchPrompt?: string;
+    /** What the run is told, when it says more than the instruction (see continue). */
+    instructionText?: string;
     messageId: string;
     targetRepos: string[];
     continuationRunId?: number;
@@ -222,7 +222,6 @@ async function dispatchRun(
   try {
     runRef = await gh.dispatchWorkflow({
       issueNumber: params.issueNumber,
-      prompt: params.dispatchPrompt ?? params.prompt,
       targetRepos: params.targetRepos,
       continuationRunId: params.continuationRunId,
       workerWsUrl: `${wsOrigin(ctx.requestUrl)}/ws/runner/${params.issueNumber}`,
@@ -246,6 +245,7 @@ async function dispatchRun(
       runRef,
       initialPromptMessageId: params.messageId,
       initialPromptText: params.prompt,
+      instructionText: params.instructionText,
     });
   } catch (err) {
     // The DO may have attached the run and only the answer got lost: check before stopping it.
@@ -388,13 +388,13 @@ export const appRouter = {
         orThrowNotFound(await stub.getState()),
       );
       // Quick edits since the last checkpoint are news to Claude's resumed session.
-      const dispatchPrompt = state.deckEditedSinceCheckpoint
+      const instructionText = state.deckEditedSinceCheckpoint
         ? withEditedDeck(input.prompt, orThrowNotFound(await stub.getSnapshot()).jsx)
         : undefined;
       const nextState = await dispatchRun(context, stub, {
         issueNumber: input.issueNumber,
         prompt: input.prompt,
-        dispatchPrompt,
+        instructionText,
         messageId: input.messageId,
         targetRepos: checkTargetRepos(context.env, input.targetRepos ?? state.targetRepos),
         continuationRunId: state.lastCheckpointRun?.runId,

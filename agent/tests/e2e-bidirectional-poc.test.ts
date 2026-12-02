@@ -1,10 +1,17 @@
 import fs from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { describe, expect, it } from "vite-plus/test";
 import WebSocket, { type RawData, WebSocketServer } from "ws";
-import { runClaudeBridge } from "../runner/claude-bridge";
+import {
+  composeFirstTurn,
+  runClaudeBridge,
+  type BridgeToRelayMessage,
+  type RelayToBridgeMessage,
+} from "../runner/claude-bridge";
 import { redactSensitiveText } from "../runner/redact";
 import { startHostRelay } from "../runner/relay";
 import * as v from "valibot";
@@ -16,8 +23,65 @@ import {
 } from "../src/session/conversation-do";
 import { createSqliteStorage } from "./helpers/fake-do";
 
+/** What gh-aw's prompt.txt holds: the task framing, never the user's instruction. */
+const TASK_PROMPT = "# Generative Slide Agent Task (test)\n\n## User Instruction\n\nFollows below.";
+
 function rawDataToUtf8(raw: RawData): string {
   return new TextDecoder().decode(Array.isArray(raw) ? Buffer.concat(raw) : raw);
+}
+
+async function until(condition: () => boolean): Promise<void> {
+  while (!condition()) await new Promise((r) => setTimeout(r, 10));
+}
+
+/** The user turns the mock Claude recorded in its session transcript, in order. */
+function readUserTurns(sessionDir: string): string[] {
+  const { id } = JSON.parse(fs.readFileSync(path.join(sessionDir, "session.json"), "utf8")) as {
+    id: string;
+  };
+  return fs
+    .readFileSync(path.join(sessionDir, "projects", `${id}.jsonl`), "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => JSON.parse(l) as { role: string; content: string })
+    .filter((t) => t.role === "user")
+    .map((t) => t.content);
+}
+
+interface FakeRelay {
+  received: BridgeToRelayMessage[];
+  send(msg: RelayToBridgeMessage): void;
+  waitFor(match: (msg: BridgeToRelayMessage) => boolean): Promise<void>;
+  dropBridge(): void;
+  close(): Promise<void>;
+}
+
+/** A bare relay socket the test drives by hand, recording what the bridge sends it. */
+async function startFakeRelay(socketPath: string): Promise<FakeRelay> {
+  const received: BridgeToRelayMessage[] = [];
+  let peer: net.Socket | null = null;
+  const server = net.createServer((socket) => {
+    peer = socket;
+    createInterface({ input: socket }).on("line", (line) => {
+      received.push(JSON.parse(line) as BridgeToRelayMessage);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+  return {
+    received,
+    send(msg) {
+      peer?.write(`${JSON.stringify(msg)}\n`);
+    },
+    waitFor: (match) => until(() => received.some(match)),
+    dropBridge() {
+      peer?.destroy();
+    },
+    close: () =>
+      new Promise<void>((resolve) => {
+        peer?.destroy();
+        server.close(() => resolve());
+      }),
+  };
 }
 
 class WsAdapter implements WebSocketLike {
@@ -177,7 +241,7 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
       const exitCode1 = await runClaudeBridge({
         claudeCommand: process.execPath,
         claudeBaseArgs: ["--experimental-strip-types", mockClaudeScript],
-        initialPrompt: `Create architecture deck ${dummyGhToken}`,
+        taskPrompt: TASK_PROMPT,
         ipcSocketPath: ipcSock1,
         sessionDir,
         resumed: false,
@@ -193,6 +257,16 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
       expect(sentFollowUp).toBe(true);
       expect(sawModelAck).toBe(true);
       expect(sawRevision2).toBe(true);
+
+      // The instruction came through the relay, not the workflow: Claude's first turn is the task
+      // prompt plus it, it was sent once, and it went through all three ACK stages
+      expect(readUserTurns(sessionDir)).toEqual([
+        `${TASK_PROMPT}\n\nCreate architecture deck (secret ${dummyGhToken})`,
+        "[Viewer context: slide 1 of 2]\n\nAdd a summary callout on slide 2",
+      ]);
+      expect(coord.getSnapshot()!.chatMessages.find((m) => m.id === "init-1")?.ackStage).toBe(
+        "model_accepted",
+      );
 
       // Verify secret redaction & no internal thinking leakage (Spec §5.3 & §16)
       const allSerialized = JSON.stringify(browserEvents);
@@ -241,7 +315,7 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
       const exitCode2 = await runClaudeBridge({
         claudeCommand: process.execPath,
         claudeBaseArgs: ["--experimental-strip-types", mockClaudeScript],
-        initialPrompt: "Continue from previous session",
+        taskPrompt: TASK_PROMPT,
         ipcSocketPath: ipcSock2,
         sessionDir,
         resumed: true,
@@ -257,6 +331,10 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
       const savedAfterRun2 = JSON.parse(fs.readFileSync(sessionJsonPath, "utf8")) as { id: string };
       expect(savedAfterRun2.id).toBe(savedSession.id);
       expect(run2Texts.join("")).toContain("前回の会話");
+      // The resumed run's first instruction also came through the relay
+      expect(readUserTurns(sessionDir).slice(2)).toEqual([
+        `${TASK_PROMPT}\n\nContinue from previous session`,
+      ]);
     } finally {
       wss.close();
       server.close();
@@ -336,7 +414,7 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
       const exitCode = await runClaudeBridge({
         claudeCommand: process.execPath,
         claudeBaseArgs: ["--experimental-strip-types", mockClaudeScript],
-        initialPrompt: "Generate a long deck that will be interrupted",
+        taskPrompt: TASK_PROMPT,
         ipcSocketPath: ipcSock,
         sessionDir,
         resumed: false,
@@ -424,7 +502,7 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
       const exitCode = await runClaudeBridge({
         claudeCommand: process.execPath,
         claudeBaseArgs: ["--experimental-strip-types", mockClaudeScript],
-        initialPrompt: "Generate a deck, then stop when asked",
+        taskPrompt: TASK_PROMPT,
         ipcSocketPath: ipcSock,
         sessionDir,
         resumed: false,
@@ -455,25 +533,226 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
     }
   });
 
-  it("runs standalone cleanly when no relay IPC socket exists and redacts JWT tokens", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gh-aw-standalone-"));
+  it("holds input sent before the bridge starts, then delivers the run's instruction first and once", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gh-aw-early-"));
     const sessionDir = path.join(tmpDir, "claude-session");
+    const ipcSock = path.join(tmpDir, "relay-early.sock");
     const mockClaudeScript = path.resolve(import.meta.dirname, "../runner/mock-claude.ts");
 
+    const { coord, server, wss } = createRealSqliteDoServer();
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+
     try {
+      coord.init({
+        repositoryId: "repo-early",
+        issueNumber: 4,
+        issueUrl: null,
+        title: "Early input",
+        targetRepos: [],
+      });
+      coord.reserveDispatch("init-early");
+      coord.registerDispatchedRun({
+        runRef: { repositoryId: "repo-early", runId: 801, attempt: 1 },
+        initialPromptMessageId: "init-early",
+        initialPromptText: "Build the first deck",
+      });
+
+      const browserWs = new WebSocket(`ws://127.0.0.1:${port}/ws/browser/4`);
+      await new Promise<void>((resolve) => browserWs.once("open", resolve));
+
+      // The relay connects in pre-agent-steps, long before the agent step starts the bridge
+      const relay = await startHostRelay({
+        workerWsUrl: `ws://127.0.0.1:${port}/ws/runner/4?runId=801&attempt=1`,
+        ipcSocketPath: ipcSock,
+        runId: 801,
+        attempt: 1,
+        getOidcToken: async () => "test-oidc-token",
+      });
+      await until(() => coord.getSnapshot()!.state.runnerConnection === "online");
+
+      // The DO forwards this (and the queued instruction) at once, to a relay with no bridge yet
+      browserWs.send(
+        JSON.stringify({ type: "input", messageId: "early-1", text: "Then add a closing slide" }),
+      );
+      await until(() => coord.getSnapshot()!.chatMessages.some((m) => m.id === "early-1"));
+
       const exitCode = await runClaudeBridge({
         claudeCommand: process.execPath,
         claudeBaseArgs: ["--experimental-strip-types", mockClaudeScript],
-        initialPrompt: "Standalone slide run",
-        ipcSocketPath: path.join(tmpDir, "nonexistent.sock"),
+        taskPrompt: TASK_PROMPT,
+        ipcSocketPath: ipcSock,
         sessionDir,
         resumed: false,
-        idleExitMs: 0,
+        idleExitMs: 300,
+        instructionTimeoutMs: 5000,
       });
 
+      await new Promise((r) => setTimeout(r, 150));
+      await relay.close();
+      browserWs.close();
+
       expect(exitCode).toBe(0);
-      expect(fs.existsSync(path.join(sessionDir, "session.json"))).toBe(true);
-      expect(fs.existsSync(path.join(sessionDir, "..", "slide-output", "slides.jsx"))).toBe(true);
+      expect(readUserTurns(sessionDir)).toEqual([
+        `${TASK_PROMPT}\n\nBuild the first deck`,
+        "Then add a closing slide",
+      ]);
+      expect(
+        coord
+          .getSnapshot()!
+          .chatMessages.filter((m) => m.role === "user")
+          .map((m) => [m.id, m.ackStage]),
+      ).toEqual([
+        ["init-early", "model_accepted"],
+        ["early-1", "model_accepted"],
+      ]);
+    } finally {
+      wss.close();
+      server.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Claude Bridge: the run's instruction arrives through the relay", () => {
+  const mockClaudeScript = path.resolve(import.meta.dirname, "../runner/mock-claude.ts");
+
+  const withBridge = async (
+    run: (ctx: {
+      relay: FakeRelay;
+      sessionDir: string;
+      startBridge: (opts?: { instructionTimeoutMs?: number }) => Promise<number>;
+    }) => Promise<void>,
+  ) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gh-aw-bridge-"));
+    const sessionDir = path.join(tmpDir, "claude-session");
+    const ipcSocketPath = path.join(tmpDir, "relay.sock");
+    const relay = await startFakeRelay(ipcSocketPath);
+    try {
+      await run({
+        relay,
+        sessionDir,
+        startBridge: (opts) =>
+          runClaudeBridge({
+            claudeCommand: process.execPath,
+            claudeBaseArgs: ["--experimental-strip-types", mockClaudeScript],
+            taskPrompt: TASK_PROMPT,
+            ipcSocketPath,
+            sessionDir,
+            resumed: false,
+            idleExitMs: 0,
+            instructionTimeoutMs: opts?.instructionTimeoutMs ?? 10_000,
+          }),
+      });
+    } finally {
+      await relay.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  };
+
+  it("says hello and starts no turn until the instruction arrives, then makes it Claude's first turn", async () => {
+    await withBridge(async ({ relay, sessionDir, startBridge }) => {
+      const bridge = startBridge();
+      await relay.waitFor((m) => m.type === "hello");
+      await new Promise((r) => setTimeout(r, 300));
+      // Claude was not even started (the mock creates its config directory on start)
+      expect(relay.received).toEqual([{ type: "hello", resumed: false }]);
+      expect(fs.existsSync(path.join(sessionDir, "projects"))).toBe(false);
+
+      relay.send({
+        type: "input",
+        messageId: "m-1",
+        text: "Make a deck about relays",
+        viewContext: { slideIndex: 1, slideCount: 3 },
+      });
+      await relay.waitFor((m) => m.type === "complete");
+      relay.send({ type: "complete.ack" });
+
+      expect(await bridge).toBe(0);
+      expect(readUserTurns(sessionDir)).toEqual([
+        `${TASK_PROMPT}\n\n[Viewer context: slide 2 of 3]\n\nMake a deck about relays`,
+      ]);
+      expect(relay.received.filter((m) => m.type === "input.ack")).toEqual([
+        { type: "input.ack", messageId: "m-1", stage: "runner_accepted" },
+        { type: "input.ack", messageId: "m-1", stage: "model_accepted" },
+      ]);
+      expect(relay.received.at(-1)).toMatchObject({ type: "complete", sessionSaved: true });
+      // The final JSX is also staged for the Actions artifact fallback
+      expect(
+        fs.readFileSync(path.join(sessionDir, "..", "slide-output", "slides.jsx"), "utf8"),
+      ).toContain("<Deck");
+    });
+  });
+
+  it("fails the run, without starting Claude, when no instruction arrives in time", async () => {
+    await withBridge(async ({ relay, sessionDir, startBridge }) => {
+      await expect(startBridge({ instructionTimeoutMs: 200 })).rejects.toThrow(
+        "No instruction arrived through the relay within 200 ms, so Claude was not started.",
+      );
+      await relay.waitFor((m) => m.type === "error");
+      expect(relay.received).toEqual([
+        { type: "hello", resumed: false },
+        {
+          type: "error",
+          code: "instruction_timeout",
+          message: expect.stringContaining("a run started by hand has none"),
+        },
+      ]);
+      expect(fs.existsSync(path.join(sessionDir, "projects"))).toBe(false);
+    });
+  });
+
+  it("answers an interrupt before the instruction without starting Claude, and fails if the run is ended first", async () => {
+    await withBridge(async ({ relay, sessionDir, startBridge }) => {
+      const bridge = startBridge();
+      await relay.waitFor((m) => m.type === "hello");
+      relay.send({ type: "interrupt", commandId: "c-1" });
+      await relay.waitFor((m) => m.type === "interrupt.ack");
+      relay.send({ type: "shutdown" });
+
+      await expect(bridge).rejects.toThrow("The run was ended before its instruction arrived");
+      await relay.waitFor((m) => m.type === "error");
+      expect(relay.received.slice(1)).toEqual([
+        {
+          type: "interrupt.ack",
+          commandId: "c-1",
+          stopped: false,
+          resumable: false,
+          detail: "Claude has not started: the run's instruction has not arrived yet",
+        },
+        { type: "error", code: "run_closed", message: expect.stringContaining("not started") },
+      ]);
+      expect(fs.existsSync(path.join(sessionDir, "projects"))).toBe(false);
+    });
+  });
+
+  it("fails the run when the relay goes away before the instruction", async () => {
+    await withBridge(async ({ relay, startBridge }) => {
+      const bridge = startBridge();
+      await relay.waitFor((m) => m.type === "hello");
+      relay.dropBridge();
+      await expect(bridge).rejects.toThrow(
+        "The relay disconnected before the run's instruction arrived",
+      );
+    });
+  });
+
+  it("refuses to run without a relay socket: there is no other way to get an instruction", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gh-aw-norelay-"));
+    const sessionDir = path.join(tmpDir, "claude-session");
+    try {
+      await expect(
+        runClaudeBridge({
+          claudeCommand: process.execPath,
+          claudeBaseArgs: ["--experimental-strip-types", mockClaudeScript],
+          taskPrompt: TASK_PROMPT,
+          ipcSocketPath: path.join(tmpDir, "nonexistent.sock"),
+          sessionDir,
+          resumed: false,
+        }),
+      ).rejects.toThrow(/^No relay socket at .*nonexistent\.sock: a run receives its instruction/);
+      expect(fs.existsSync(path.join(sessionDir, "projects"))).toBe(false);
       const dummyJwt = [
         "eyJhbGciOiJSUzI1NiIsImtpZCI6IjEifQ",
         "eyJzdWIiOiJ0ZXN0In0",
@@ -483,5 +762,10 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("puts the task prompt ahead of the first instruction", () => {
+    expect(composeFirstTurn("Task\n\n", "Do it")).toBe("Task\n\nDo it");
+    expect(composeFirstTurn("", "Do it")).toBe("Do it");
   });
 });

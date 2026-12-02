@@ -27,6 +27,10 @@ export interface SqlStorageLike {
   exec(query: string, ...bindings: unknown[]): SqlStorageCursorLike;
 }
 
+/** The message ids that started a run: each run's instruction, queued as its first input. */
+const RUN_INSTRUCTION_IDS =
+  "SELECT substr(key, length('dispatch:') + 1) FROM idempotency_keys WHERE key LIKE 'dispatch:%'";
+
 export interface PendingInputRecord {
   messageId: string;
   text: string;
@@ -298,9 +302,13 @@ export class ConversationStore {
     if (this.hasIdempotencyKey(`input:${messageId}`)) {
       return { ok: false, reason: "duplicate" };
     }
-    // Checked before the key is recorded, so input refused here can be sent again later.
+    // Checked before the key is recorded, so input refused here can be sent again later. The
+    // run's own instruction waiting in the queue does not take a follow-up's place.
     const countRows = this.sql
-      .exec("SELECT COUNT(*) AS cnt FROM pending_inputs WHERE sent_to_runner = 0")
+      .exec(
+        `SELECT COUNT(*) AS cnt FROM pending_inputs
+         WHERE sent_to_runner = 0 AND message_id NOT IN (${RUN_INSTRUCTION_IDS})`,
+      )
       .toArray();
     const pendingCount = Number(countRows[0]?.cnt ?? 0);
     if (pendingCount >= MAX_PENDING_INPUTS) {
@@ -325,6 +333,27 @@ export class ConversationStore {
       now,
     );
     return { ok: true };
+  }
+
+  /**
+   * Queue a dispatched run's instruction ahead of every unsent input, so its runner reads it
+   * first, and mark its id as taken so a browser input cannot reuse it. An earlier run's
+   * instruction that its runner never read is dropped: that run is over. Follow-ups typed for
+   * it stay queued behind the new instruction.
+   */
+  enqueueRunInstruction(messageId: string, text: string): void {
+    this.recordIdempotencyKey(`input:${messageId}`);
+    this.sql.exec(
+      `DELETE FROM pending_inputs
+       WHERE sent_to_runner = 0 AND message_id IN (${RUN_INSTRUCTION_IDS})`,
+    );
+    this.sql.exec(
+      `INSERT INTO pending_inputs (seq, message_id, text, view_context_json, sent_to_runner, created_at)
+       VALUES ((SELECT IFNULL(MIN(seq), 0) - 1 FROM pending_inputs), ?, ?, NULL, 0, ?)`,
+      messageId,
+      text,
+      new Date().toISOString(),
+    );
   }
 
   getUnsentPendingInputs(): PendingInputRecord[] {

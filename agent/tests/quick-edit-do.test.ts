@@ -236,6 +236,30 @@ describe("quick edits in the conversation DO", () => {
     });
   });
 
+  it("tells a run more than the chat shows when the Worker asks it to", () => {
+    const { coord, browser } = conversationWithDeck();
+    coord.reserveDispatch("m-2");
+    coord.registerDispatchedRun({
+      runRef: { repositoryId: "r1", runId: 2001, attempt: 1 },
+      initialPromptMessageId: "m-2",
+      initialPromptText: "仕上げて",
+      instructionText: "[deck]\n仕上げて",
+    });
+    expect(browser.messages().find((m) => m.type === "chat.append")).toMatchObject({
+      message: { id: "m-2", text: "仕上げて" },
+    });
+    const runner = new Socket();
+    coord.attachSocket(runner, { role: "runner", connectedAt: "", runId: 2001, attempt: 1 });
+    coord.handleWebSocketMessage(
+      runner,
+      JSON.stringify({ type: "runner.hello", runId: 2001, attempt: 1, resumed: true }),
+    );
+    const inputs = runner.sent
+      .map((m) => JSON.parse(m) as { type: string; messageId?: string; text?: string })
+      .filter((m) => m.type === "do.input");
+    expect(inputs).toEqual([{ type: "do.input", messageId: "m-2", text: "[deck]\n仕上げて" }]);
+  });
+
   it("forgets the edit once a run that was handed the deck checkpoints, but not before", () => {
     const { coord } = conversationWithDeck();
     coord.reserveDispatch("q-1", "editing");

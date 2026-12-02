@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { parseSlideDeck } from "../src/slides/deck-edit";
 import { formatSlideJsxContract } from "../src/slides/schema";
-import { DISPATCH_PROMPT_MAX_CHARS, withEditedDeck } from "../src/worker/fast-path/deck-sync";
+import { RUN_INSTRUCTION_MAX_CHARS, withEditedDeck } from "../src/worker/fast-path/deck-sync";
 import { buildDeckEditPrompt, buildSlideEditPrompt } from "../src/worker/fast-path/prompt";
 import {
   DEFAULT_GEMINI_MODEL,
@@ -573,9 +573,9 @@ describe("withEditedDeck", () => {
     expect(withEditedDeck("p", "<Deck />", fits.length - 1)).toBe(
       "[Deck edited outside this session] Quick edits changed the slide deck after your last checkpoint. It is too large to include here (8 characters), so the deck you last wrote is out of date: before revising it, tell the user so and write the complete deck afresh from their instructions.\n\np",
     );
-    expect(DISPATCH_PROMPT_MAX_CHARS).toBe(60_000);
-    const big = "x".repeat(DISPATCH_PROMPT_MAX_CHARS);
+    expect(RUN_INSTRUCTION_MAX_CHARS).toBe(32 * 1024);
+    const big = "x".repeat(RUN_INSTRUCTION_MAX_CHARS);
     expect(withEditedDeck("p", big)).toContain(`(${big.length} characters)`);
-    expect(withEditedDeck("p", "x".repeat(59_000))).toContain("```jsx\n");
+    expect(withEditedDeck("p", "x".repeat(32_000))).toContain("```jsx\n");
   });
 });
