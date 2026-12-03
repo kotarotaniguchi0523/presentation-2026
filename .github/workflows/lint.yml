@@ -90,3 +90,7 @@ jobs:
 
       - name: Run agent test suite
         run: vp run test:agent
+
+      # デプロイ柵（Claude Code のフック）と agent-deploy の判定ロジック
+      - name: Run repo tool tests
+        run: vp run test:tools

@@ -146,44 +146,75 @@ vp run aw:compile                     # gh aw compile .github/workflows/agent.md
 - **ローカルコミット時（Vite+ Commit Hooks）**: `.vite-hooks/pre-commit` が `vp staged` を実行し、`vite.config.ts` の `staged: { "*": "vp check --fix" }` によりステージ済みファイルへ Oxfmt・Oxlint 自動修正と `tsrs` 型チェックを自動適用します（`vp install` 時の `prepare` で自動有効化）。
 - **Push / PR 時（GitHub Actions CI）**: `.github/workflows/lint.yml` が `voidzero-dev/setup-vp` 経由で `vp check`・`vp run knip`・Staging/Production `cf deploy --dry-run`・`vp test run` を自動実行します。
 
-## Cloudflare 公式 GitHub App による Staging / Production デプロイ設定
+## デプロイ（agent-deploy）
 
-デプロイは `wrangler.jsonc` やカスタム GitHub Actions デプロイワークフローを使わず、**Cloudflare 公式 GitHub App（Cloudflare Workers and Pages GitHub App / Workers Builds）** と `cloudflare.config.ts` + `cf` CLI で Staging と Production を分離運用します。
-
-### 1. 初回 Worker 作成（任意・ブートストラップ）
+本番への道は `tools/agent-deploy.mjs` の一本だけです。Claude Code では `agent-deploy` スキル（`.claude/skills/agent-deploy/`）がこれを使って、事前チェック → マージ → デプロイ → 疎通確認を順に進めます。
 
 ```bash
-vp exec cf auth login
-vp run deploy:staging                 # gh-aw-generative-agent-staging を作成・デプロイ
-vp run deploy:production              # gh-aw-generative-agent を作成・デプロイ
+node tools/agent-deploy.mjs check                     # 読むだけ（ビルドと dry-run はする）。--mode staging も可
+node tools/agent-deploy.mjs deploy --mode production --confirm gh-aw-generative-agent
 ```
 
-### 2. Cloudflare 公式 GitHub App 連携（Workers Builds）
+守る約束は一つ、**Worker はワークフローの参照先（production は `origin/main`、staging は `origin/staging`）と同じコミットから作る**ことです。Worker はワークフローをそのブランチから起動するので、ずれると新旧が噛み合いません。そのため `deploy` は、HEAD がそのブランチの先頭と一致するときしか動きません（マージしてからデプロイ）。
 
-Cloudflare Dashboard の **Workers & Pages** で **Cloudflare Workers and Pages GitHub App** をリポジトリへインストールし、同一リポジトリを以下の 2 つの Worker に接続します。
+`check` が確かめる項目:
 
-| 項目                       | Staging Worker                                       | Production Worker                             |
-| -------------------------- | ---------------------------------------------------- | --------------------------------------------- |
-| Worker 名                  | `gh-aw-generative-agent-staging`                     | `gh-aw-generative-agent`                      |
-| Root directory             | `agent`                                              | `agent`                                       |
-| 対象 Git ブランチ          | `staging`                                            | `main`                                        |
-| Build command（任意）      | `pnpm exec vp check && pnpm exec vp test run`        | `pnpm exec vp check && pnpm exec vp test run` |
-| Deploy command             | `pnpm exec cf deploy --mode staging`                 | `pnpm exec cf deploy --mode production`       |
-| Preview command（PR ごと） | `pnpm exec cf previews deploy --mode staging`        | 無効（Staging 側でのみ Preview 発行）         |
-| Durable Object 分離        | `gh-aw-generative-agent-staging` 固有 SQLite DO      | `gh-aw-generative-agent` 固有 SQLite DO       |
-| `GITHUB_WORKFLOW_REF`      | `staging`                                            | `main`                                        |
-| `OIDC_AUDIENCE`            | `https://gh-aw-generative-agent-staging.workers.dev` | `https://gh-aw-generative-agent.workers.dev`  |
+- 作業ツリーがきれい
+- lock が `agent.md` と一致する（`gh aw compile --strict` で作り直して差分を見る）
+- Worker の必須変数が埋まっていて、`origin` と GitHub のリポジトリ ID に一致する
+- `vp check`・knip・agent のテスト・そのモードのビルド・デプロイの dry-run
+- 実行中の Run がない
+- Actions の secret `ANTHROPIC_API_KEY` と、Worker の secret `GITHUB_TOKEN` がある
 
-> **補足**: `cf deploy --mode <staging|production>` は `cloudflare.config.ts` と `@cloudflare/vite-plugin`（v2 RC）を読み込み、プロジェクトローカルの `vp build --mode <staging|production>` を自動委譲して `.cloudflare/output/v1/` を生成・デプロイします。
+Cloudflare Access のポリシーなど、確かめられないものは最後に「人が確かめること」として毎回表示します。
 
-### 3. 環境別のシークレット・変数設定
+`deploy` は check を全部やり直し、✗ か「マージ待ち」が一つでもあれば何も上げません。通れば check でビルドしたもの（`--prebuilt`）を、コミットのタグ付きで上げ、`/api/health` を叩きます。
 
-各 Worker の **Settings > Variables and Secrets** に環境ごとの値を設定してください（`cloudflare.config.ts` の `bindings.secret()` / `bindings.text()` に対応）:
+### Worker の変数（重要）
 
-- Secret: `GITHUB_TOKEN`、任意で `GEMINI_API_KEY`（クイック修正の Gemini。`cloudflare.config.ts` には宣言しません）
-- Variables: `GITHUB_CENTRAL_REPO_ID`, `GITHUB_CENTRAL_OWNER`, `GITHUB_CENTRAL_REPO`, `ALLOWED_TARGET_REPOS`, `OIDC_AUDIENCE`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`、任意で `FAST_PATH_MODEL` / `FAST_PATH_GEMINI_MODEL`
+`cloudflare.config.ts` は変数を**デプロイしたマシンの環境変数**から読みます。空のまま `cf deploy` すると、ダッシュボードで入れた値も空で上書きされます（Cloudflare は設定ファイルを正とするため）。値は `agent/.env.production`（staging は `agent/.env.staging`。`.env.*` は git 管理外）か環境変数で渡してください。
+
+- 必須の変数: `GITHUB_CENTRAL_REPO_ID`, `GITHUB_CENTRAL_OWNER`, `GITHUB_CENTRAL_REPO`, `ALLOWED_TARGET_REPOS`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`
+- 任意の変数: `FAST_PATH_MODEL` / `FAST_PATH_GEMINI_MODEL`、および `GITHUB_WORKFLOW_REF` と `OIDC_AUDIENCE`（既定値あり）
+- Secret（ダッシュボードか `vp exec cf workers secrets update <名前> --worker <worker>` で、人が設定する）:
+  - `GITHUB_TOKEN`
+  - 任意で `GEMINI_API_KEY`。クイック修正の Gemini 用で、`cloudflare.config.ts` には宣言しません。
+
+| 項目               | Staging                                              | Production                                   |
+| ------------------ | ---------------------------------------------------- | -------------------------------------------- |
+| Worker 名          | `gh-aw-generative-agent-staging`                     | `gh-aw-generative-agent`                     |
+| ワークフローの参照 | `staging` ブランチ                                   | `main` ブランチ                              |
+| Durable Object     | Worker ごとに別の SQLite DO                          | Worker ごとに別の SQLite DO                  |
+| `OIDC_AUDIENCE`    | `https://gh-aw-generative-agent-staging.workers.dev` | `https://gh-aw-generative-agent.workers.dev` |
+
+GitHub の手動起動（workflow_dispatch）は、ワークフローが既定ブランチ（`main`）にあるときしか呼べません。staging を使う場合も、先に `main` にワークフローが入っている必要があります。
+
+### Workers Builds（任意）
+
+Cloudflare 公式 GitHub App（Workers Builds）を `main` / `staging` につなぐと、マージ時に Worker も自動でデプロイされます。その場合は、**ビルド設定の環境変数**に上の必須変数を入れてください。入れないと、空の値でデプロイされます（ランタイムの Variables 画面ではなく、ビルド側の設定です）。
+
+Build command は `pnpm exec vp check && pnpm exec vp test run`、Deploy command は `pnpm exec cf deploy --mode <production|staging>` です。自動デプロイを使う場合も、マージ後に `node tools/agent-deploy.mjs deploy` を流してください。チェック済みの変数で同じコミットを上げ直し、疎通を確かめるためです。
+
+### Claude Code の柵（フック）
+
+`.claude/settings.json` は、Bash とファイル編集の前に `tools/claude-guard.mjs` を走らせます。これはコマンド文字列で判定する事故防止の柵で、セキュリティ境界ではありません。
+
+- **止めるもの:**
+  - スクリプトを通さない `cf deploy` / `wrangler deploy` / `deploy:*` スクリプト
+  - secret の書き換え
+  - `main` / `staging` への push
+  - `--no-verify`
+  - lock ファイルの手書き
+  - コマンドラインに書かれたトークン
+- **人に聞くもの:**
+  - `agent-deploy.mjs deploy`
+  - PR のマージ
+  - ワークフローの手動起動・再実行
+  - ロールバック
+
+判定ロジックのテストは `vp run test:tools` で走らせます（CI でも実行します）。
 
 ## 実機デプロイ前に確認が必要な事項
 
-- ワークフローは `gh-aw` `v1.4.1` の `gh aw compile --strict` でコンパイルしています（共有エンジン定義の `behaviors.harness-script`。`engine.durable` は使いません）。Worker と `agent.lock.yml` は同時にデプロイしてください（新しいワークフローは Worker の `/ws/runner/:issueNumber/session` を、新しい Worker は新しい Relay の保存を前提にします）。
+- ワークフローは `gh-aw` `v1.4.1` の `gh aw compile --strict` でコンパイルしています（共有エンジン定義の `behaviors.harness-script`。`engine.durable` は使いません）。Worker と `agent.lock.yml` は同じコミットからデプロイしてください（新しいワークフローは Worker の `/ws/runner/:issueNumber/session` を、新しい Worker は新しい Relay の保存を前提にします）。手順は上の「デプロイ（agent-deploy）」のとおりです。
 - 実 GitHub-hosted Runner 上での Docker AWF マウント（`/tmp/gh-aw/relay:/tmp/gh-aw/relay:rw`）の UID/GID 権限と、実 Anthropic / GitHub Copilot API への `SIGINT` 中断後の同一セッション再指示の挙動は、実 GitHub Actions 環境での統合テストで確認してください。

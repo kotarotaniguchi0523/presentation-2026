@@ -250,6 +250,12 @@ vp run test:agent        Generative Slide Agent test suite
 | `slide-design`      | 白地 olivia のバランス、配色、表・コード・箱         |
 | `slide-design-dark` | 黒地に切り替えたときだけ読む差分                     |
 
+`.claude/skills/agent-deploy/` is the one Claude Code skill for `agent/`: preflight → merge → deploy → smoke
+check through `tools/agent-deploy.mjs`, the only sanctioned way to put code on a live Worker.
+`.claude/settings.json` runs `tools/claude-guard.mjs` before every Bash call and file edit. It blocks
+shortcuts such as a raw `cf deploy`, a push to `main`, `--no-verify`, or a hand-edited lock. It is an
+accident guard, not a security boundary: when it blocks something, do not route around it.
+
 The split is deliberate. **This file owns the mechanics** — what breaks if you get it wrong.
 **The skills own the craft** — how much belongs on a slide, what to emphasise, what to leave
 out. The numbers live in two places only: the theme (`--suraido-*`) and the tool's defaults.

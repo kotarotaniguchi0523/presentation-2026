@@ -21,6 +21,8 @@
     "deploy:agent:production": "vp run @presentation-2026/agent#deploy:production",
     "deploy:agent:production:dry": "vp run @presentation-2026/agent#deploy:production:dry",
     "deploy:agent:preview": "vp run @presentation-2026/agent#deploy:preview",
+    "deploy:agent:check": "node tools/agent-deploy.mjs check",
+    "test:tools": "node --test \"tools/*.test.mjs\"",
     "typecheck": "vp check --no-fmt --no-lint",
     "knip": "vp exec knip",
     "aw:compile": "gh aw compile .github/workflows/agent.md --strict"
