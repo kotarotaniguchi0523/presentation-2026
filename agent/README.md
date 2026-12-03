@@ -172,7 +172,7 @@ Cloudflare Access のポリシーなど、確かめられないものは最後�
 
 **初回デプロイ**: `GITHUB_TOKEN` は `bindings.secret()` で宣言しているため、secret の無い Worker への `cf deploy` は失敗します。そして初回はまだ設定先の Worker がありません。そこで初回だけ、リポジトリの外のファイル（例: `~/.config/gh-aw-agent/secrets.production.env` に `GITHUB_TOKEN=…`）を `deploy --secrets-file <path>` で一緒に上げます。スクリプトはファイルの有無と git に入らないことだけを確かめ、中身は読みません。上げたあとで `check` をもう一度流し、`GITHUB_TOKEN` が ✓ になることを確かめてください。2 回目からはファイルは要りません。`GEMINI_API_KEY` は宣言していないのでこのファイルでは上がらず、あとから設定します。この手順は実アカウントではまだ試していません。
 
-**Actions 変数 `OIDC_AUDIENCE`**: relay とセッション復元は、この値で OIDC トークンを取ります。Worker は自分の `OIDC_AUDIENCE` と違うトークンを拒みます。`check` がビルドの値と比べるので、同じ値を Settings → Secrets and variables → Actions → Variables に登録してください。リポジトリに一つしか置けないため、staging と production の両方には合わせられません。
+**Actions 変数 `OIDC_AUDIENCE`**: `infra/`（Alchemy v2）が `agent/targets.ts` と同じ値で入れます（`infra/README.md`）。relay とセッション復元は、この値で OIDC トークンを取ります。Worker は自分の `OIDC_AUDIENCE` と違うトークンを拒みます。`check` がビルドの値と比べるので、同じ値を Settings → Secrets and variables → Actions → Variables に登録してください。リポジトリに一つしか置けないため、staging と production の両方には合わせられません。
 
 ### Worker の変数（重要）
 
@@ -180,6 +180,7 @@ Cloudflare Access のポリシーなど、確かめられないものは最後�
 
 - 必須の変数: `GITHUB_CENTRAL_REPO_ID`, `GITHUB_CENTRAL_OWNER`, `GITHUB_CENTRAL_REPO`, `ALLOWED_TARGET_REPOS`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`
 - 任意の変数: `FAST_PATH_MODEL` / `FAST_PATH_GEMINI_MODEL`、および `GITHUB_WORKFLOW_REF` と `OIDC_AUDIENCE`（既定値あり）
+- GitHub Actions secret（人が設定する）: `ANTHROPIC_API_KEY`、`COPILOT_GITHUB_TOKEN`（脅威検出を `detection-engine: copilot` で動かしているため。無いと検出が失敗し、最終コメントなどの safe outputs が適用されない）
 - Secret（ダッシュボードか `vp exec cf workers secrets update <名前> --worker <worker>` で、人が設定する）:
   - `GITHUB_TOKEN`
   - 任意で `GEMINI_API_KEY`。クイック修正の Gemini 用で、`cloudflare.config.ts` には宣言しません。

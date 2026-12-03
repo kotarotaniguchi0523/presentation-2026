@@ -1,6 +1,7 @@
 packages:
   - slides
   - agent
+  - infra
 
 allowBuilds:
   esbuild: true
@@ -28,6 +29,14 @@ minimumReleaseAgeExclude:
   - "@orpc/standard-server-peer@1.16.7"
   - "@orpc/standard-server@1.16.7"
   - "@orpc/tanstack-query@1.16.7"
+  - "@alchemy.run/github@2.0.0-beta.88"
+  - "@alchemy.run/node-utils@2.0.0-beta.88"
+  - "@distilled.cloud/core@1.0.0-rc.23"
+  - "@distilled.cloud/github@1.0.0-rc.23"
+  - "@effect/platform-node-shared@4.2.0"
+  - "@effect/platform-node@4.2.0"
+  - alchemy@2.0.0-beta.88
+  - effect@4.2.0
 
 catalog:
   vite: npm:@voidzero-dev/vite-plus-core@8.3.8001

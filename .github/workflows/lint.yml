@@ -91,6 +91,10 @@ jobs:
       - name: Run agent test suite
         run: vp run test:agent
 
+      # GitHub のルールセットが Lint & Verify のジョブ名と噛み合っているか（infra/）
+      - name: Run infra tests
+        run: vp run test:infra
+
       # デプロイ柵（Claude Code のフック）と agent-deploy の判定ロジック
       - name: Run repo tool tests
         run: vp run test:tools

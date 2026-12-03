@@ -402,7 +402,7 @@ async function collect(opts) {
             ? ""
             : `Actions は ${value}、Worker は ${audience}`
           : variable.status === 404
-            ? `Settings → Secrets and variables → Actions → Variables に OIDC_AUDIENCE=${audience} を登録する`
+            ? `infra の alchemy deploy で入れるか、Actions → Variables に OIDC_AUDIENCE=${audience} を登録する`
             : "権限が無く確かめられない",
       );
     }

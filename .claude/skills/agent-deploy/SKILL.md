@@ -55,8 +55,10 @@ What only the user can do, hand to the user as a short list:
   - **Deploying with them empty overwrites the dashboard values with empty strings.** That is why the script refuses.
   - Optional: `AGENT_URL` (the Worker's `https://….workers.dev` or custom domain) in the same file. Without it the smoke check uses the URL `cf deploy` prints, or is skipped.
 - **Actions variable `OIDC_AUDIENCE`.** The relay and the session restore request their OIDC token with it, and the Worker rejects any other audience. `check` prints the value the build will use; the user registers exactly that under Settings → Secrets and variables → Actions → Variables. It is one variable for the repository, so staging (`…-staging.workers.dev`) and production cannot both match it — tell the user if they ask for staging.
+- **GitHub settings as code.** `infra/` declares the repository settings, the `main`/`staging` ruleset and the `OIDC_AUDIENCE` Actions variable with Alchemy v2 (`infra/README.md`). After the merge, the user runs `vp run @presentation-2026/infra#plan`, reads it, then `cd infra && vp exec alchemy deploy --stage live --adopt` (first time). The guard asks before `alchemy deploy` and blocks `alchemy destroy`; ask in chat before running deploy yourself. Secrets stay out of it.
 - **Secrets.** `GITHUB_TOKEN` on the Worker, `ANTHROPIC_API_KEY` in Actions, and the optional `GEMINI_API_KEY`.
   - The user sets these in the dashboard, or by running `vp exec cf workers secrets update …` themselves.
+  - `COPILOT_GITHUB_TOKEN` in Actions too: `shared/claude-interactive.md` runs threat detection with `detection-engine: copilot`, and without the token detection fails and the run's safe outputs (the final comment) are not applied.
   - Never ask for a secret in chat, and never put one on a command line.
 - **Manual items.** The script prints these at the end every time; it cannot check them. Pass them on as they are.
 - **No `staging` branch.** If the branch does not exist yet, ask the user before creating it.

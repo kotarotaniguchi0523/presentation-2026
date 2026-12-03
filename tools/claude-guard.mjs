@@ -8,8 +8,9 @@
 //   deny … 本番への近道（cf/wrangler の deploy、deploy:* スクリプト、secrets の書き換え）、
 //          main/staging への push、--no-verify、force push、lock ファイルの手書き、
 //          コマンドラインに置かれた秘密情報、秘密情報ファイル（.dev.vars、secrets*.env）を読むこと
-//   ask  … 正規の道（node tools/agent-deploy.mjs deploy）、PR のマージ、ワークフローの手動起動、
-//          ロールバック。人が確かめてから進む
+//   ask  … 正規の道（node tools/agent-deploy.mjs deploy、alchemy deploy）、PR のマージ、
+//          ワークフローの手動起動、ロールバック。人が確かめてから進む
+//   deny … alchemy destroy / nuke / unsafe（GitHub の設定を消す）
 //
 // 判定できないものは何も返さない（通常の許可フローに任せる）。
 
@@ -238,6 +239,29 @@ function judgeSegment(raw, context) {
     }
     if (words.includes("deploy") && !dryRun) {
       return { decision: "deny", reason: `Worker を直接デプロイしようとしています。${SKILL_HINT}` };
+    }
+    return null;
+  }
+
+  if (program === "alchemy") {
+    if (args.some((a) => a === "--help" || a === "-h")) return null;
+    const command = words[0];
+    if (["destroy", "nuke", "unsafe"].includes(command ?? "")) {
+      return {
+        decision: "deny",
+        reason:
+          "alchemy の destroy は GitHub のルールセットや変数を消します。人が自分で実行してください。",
+      };
+    }
+    if (
+      command === "deploy" ||
+      (command === "state" && /\b(delete|rm|remove|clear|import)\b/.test(words.join(" ")))
+    ) {
+      return {
+        decision: "ask",
+        reason:
+          "GitHub のリポジトリ設定・ルールセット・Actions 変数を書き換えます（infra/alchemy.run.ts）。先に plan を見ましたか？",
+      };
     }
     return null;
   }

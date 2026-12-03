@@ -14,6 +14,7 @@ This repository is a Vite+ monorepo with two workspace packages:
 slides/src/index.tsx    The slides and the deck() call. This is the whole deck (suraido.js)
 slides/src/slides.css   Styles specific to this deck
 slides/index.html
+infra/                  GitHub settings (repository, ruleset, Actions variables) as code — Alchemy v2
 agent/                  GitHub-native Generative Slide Agent (Cloudflare Workers via cf CLI + Solid 2.0 + @ui-sdk/solid + oRPC + ingenui × suraido.js)
 ```
 

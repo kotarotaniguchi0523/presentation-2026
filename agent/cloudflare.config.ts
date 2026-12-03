@@ -1,8 +1,10 @@
 import { bindings, defineConfig, exports } from "cf/config";
+import { defaultOidcAudience, WORKER_NAMES } from "./targets.ts";
 
 export default defineConfig(({ mode, isPreview }) => {
   const isStaging = mode === "staging" || isPreview;
-  const workerName = isStaging ? "gh-aw-generative-agent-staging" : "gh-aw-generative-agent";
+  const target = isStaging ? "staging" : "production";
+  const workerName = WORKER_NAMES[target];
 
   return {
     worker: {
@@ -33,9 +35,7 @@ export default defineConfig(({ mode, isPreview }) => {
           process.env.GITHUB_WORKFLOW_REF ?? (isStaging ? "staging" : "main"),
         ),
         ALLOWED_TARGET_REPOS: bindings.text(process.env.ALLOWED_TARGET_REPOS ?? ""),
-        OIDC_AUDIENCE: bindings.text(
-          process.env.OIDC_AUDIENCE ?? `https://${workerName}.workers.dev`,
-        ),
+        OIDC_AUDIENCE: bindings.text(process.env.OIDC_AUDIENCE ?? defaultOidcAudience(target)),
         CF_ACCESS_TEAM_DOMAIN: bindings.text(process.env.CF_ACCESS_TEAM_DOMAIN ?? ""),
         CF_ACCESS_AUD: bindings.text(process.env.CF_ACCESS_AUD ?? ""),
         // Quick edits (Worker-side fast path). Empty values fall back to the defaults in

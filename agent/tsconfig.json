@@ -13,6 +13,7 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
     "isolatedModules": true,
     "skipLibCheck": true,
     "noEmit": true,
@@ -28,6 +29,7 @@
     "vite.config.ts",
     "vitest.mutator.config.ts",
     "cloudflare.config.ts",
+    "targets.ts",
     "mutator.config.ts",
     ".cloudflare/types/**/*.d.ts"
   ]

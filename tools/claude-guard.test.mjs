@@ -145,3 +145,13 @@ test("秘密情報のファイルは読ませない。agent-deploy にパスを�
   );
   assert.equal(verdict("ls -la ~/s/secrets.production.env"), "pass");
 });
+
+test("alchemy: plan は通し、deploy は聞き、destroy は止める", () => {
+  assert.equal(verdict("cd infra && vp exec alchemy plan --stage live"), "pass");
+  assert.equal(verdict("vp run @presentation-2026/infra#plan"), "pass");
+  assert.equal(verdict("cd infra && vp exec alchemy deploy --stage live --adopt"), "ask");
+  assert.equal(verdict("infra/node_modules/.bin/alchemy deploy"), "ask");
+  assert.equal(verdict("vp exec alchemy destroy --stage live"), "deny");
+  assert.equal(verdict("npx alchemy nuke"), "deny");
+  assert.equal(verdict("vp exec alchemy deploy --help"), "pass");
+});
