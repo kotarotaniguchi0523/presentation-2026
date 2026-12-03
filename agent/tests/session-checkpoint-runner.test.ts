@@ -245,9 +245,9 @@ describe("capturing the session", () => {
       jwt({ iss: "https://token.actions.githubusercontent.com", sub: "repo:o/r:ref:main" }),
     ],
     ["a GitHub Actions token", jwt({ iss: "https://vstoken.actions.githubusercontent.com" })],
-    ["a private key", "-----BEGIN RSA PRIVATE KEY-----"],
-    ["a private key", "-----BEGIN OPENSSH PRIVATE KEY-----"],
-    ["a private key", "-----BEGIN PRIVATE KEY-----"],
+    ["a private key", "-----BEGIN RSA PRIVATE KEY-----"], // betterleaks:allow (fixture)
+    ["a private key", "-----BEGIN OPENSSH PRIVATE KEY-----"], // betterleaks:allow (fixture)
+    ["a private key", "-----BEGIN PRIVATE KEY-----"], // betterleaks:allow (fixture)
   ])("refuses a session holding %s", (kind, credential) => {
     const dir = sessionDir();
     write(dir, `tasks/${ID}/1.json`, JSON.stringify({ text: `see ${credential} here` }));

@@ -1,0 +1,5 @@
+# Fixtures for the session checkpoint's credential scan (agent/runner/session-checkpoint.ts): a fake
+# key header and a fake password, there to prove the scan refuses them. Listed by fingerprint so a
+# real secret on the same lines would still be caught.
+263c44f2bebcb1d1c521b3d6be632851c00d446f:agent/tests/session-checkpoint-runner.test.ts:private-key:248
+9f863a8a58cc297f48f4a9ef6156877787b541e9:agent/tests/session-checkpoint-runner.test.ts:generic-password:367
