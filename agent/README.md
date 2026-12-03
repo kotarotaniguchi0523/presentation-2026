@@ -168,7 +168,9 @@ node tools/agent-deploy.mjs deploy --mode production --confirm gh-aw-generative-
 
 Cloudflare Access のポリシーなど、確かめられないものは最後に「人が確かめること」として毎回表示します。
 
-`deploy` は check を全部やり直し、✗ か「マージ待ち」が一つでもあれば何も上げません。通れば check でビルドしたもの（`--prebuilt`）を、コミットのタグ付きで上げ、`/api/health` を叩きます。
+`deploy` は check を全部やり直し、✗ か「マージ待ち」が一つでもあれば何も上げません。通れば check でビルドしたもの（`--prebuilt`）を、コミットのタグ付きで上げ、`/api/health` を叩きます。check はビルド後に `worker.config.json` を読み、焼き込まれた変数が渡した値と同じことも確かめます。`/api/health` の URL は `agent/.env.<mode>` の `AGENT_URL`、無ければ `cf deploy` の出力から取ります（workers.dev の URL はアカウントのサブドメインを含むため、Worker 名からは作れません）。
+
+**初回デプロイ**では Worker がまだ無いので、`GITHUB_TOKEN` は ⚠（確かめられない）になります。デプロイしてから人が secret を設定し、もう一度 `check` で ✓ を確かめてください。それまで Worker は応答しますが、Run を起動できません。この順序は実アカウントではまだ試していません。
 
 ### Worker の変数（重要）
 

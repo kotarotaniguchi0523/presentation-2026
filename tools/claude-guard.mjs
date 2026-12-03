@@ -55,6 +55,8 @@ export function splitSegments(command) {
   let current = "";
   let quote = null;
   let started = false;
+  /** 次の改行のあとに本文が来るヒアドキュメント。シェルに食わせるものだけ中身もコマンドとして読む。 */
+  const heredocs = [];
   const pushToken = () => {
     if (started) tokens.push(current);
     current = "";
@@ -79,6 +81,32 @@ export function splitSegments(command) {
     } else if (ch === "\\" && i + 1 < command.length) {
       current += command[++i];
       started = true;
+    } else if (ch === "<" && command.startsWith("<<", i) && !command.startsWith("<<<", i)) {
+      const m = /^<<-?[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/.exec(command.slice(i));
+      if (!m) {
+        current += ch;
+        started = true;
+        continue;
+      }
+      pushToken();
+      const program = path.basename(unwrap(tokens)[0] ?? "");
+      heredocs.push({ delimiter: m[2], strip: m[0].startsWith("<<-"), shell: SHELLS.has(program) });
+      i += m[0].length - 1;
+    } else if (ch === "\n" && heredocs.length > 0) {
+      pushSegment();
+      for (const doc of heredocs.splice(0)) {
+        const lines = [];
+        let end = command.indexOf("\n", i + 1);
+        for (;;) {
+          const line = command.slice(i + 1, end === -1 ? undefined : end);
+          i = end === -1 ? command.length : end;
+          if ((doc.strip ? line.replace(/^\t+/, "") : line) === doc.delimiter) break;
+          lines.push(line);
+          if (end === -1) break;
+          end = command.indexOf("\n", i + 1);
+        }
+        if (doc.shell) segments.push(...splitSegments(lines.join("\n")));
+      }
     } else if (ch === "\n" || ch === ";" || ch === "&" || ch === "|") {
       pushSegment();
     } else if (ch === "(" || ch === ")" || ch === "`") {
@@ -93,6 +121,9 @@ export function splitSegments(command) {
   pushSegment();
   return segments;
 }
+
+/** ヒアドキュメントの本文をコマンドとして読むプログラム。 */
+const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
 
 /** `A=1 vp exec cf deploy` → `["cf", "deploy"]`。 */
 function unwrap(tokens) {

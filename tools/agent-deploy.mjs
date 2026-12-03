@@ -24,6 +24,7 @@ const AGENT = path.join(ROOT, "agent");
 const WORKFLOW_SOURCE = ".github/workflows/agent.md";
 const WORKFLOW_LOCK = ".github/workflows/agent.lock.yml";
 const WORKFLOW_FILE = "agent.lock.yml";
+const BUILT_CONFIG = path.join(AGENT, ".cloudflare/output/v1/workers/default/worker.config.json");
 
 export const MODES = {
   production: { worker: "gh-aw-generative-agent", ref: "main", build: "build" },
@@ -116,6 +117,33 @@ export function lockMetadata(lockText) {
   } catch {
     return null;
   }
+}
+
+/**
+ * ビルド結果（worker.config.json）に焼き込まれた変数が、渡した値と同じかを確かめる。
+ * 入力が正しくても、ビルドのキャッシュや別の環境で古い・空の値が残っていれば上がってしまうため。
+ * @param {{env?: Record<string, {type: string, value?: string}>}} config
+ * @param {Record<string, string | undefined>} env
+ * @returns {string[]}
+ */
+export function builtVarProblems(config, env) {
+  const problems = [];
+  for (const name of REQUIRED_VARS) {
+    const built = config.env?.[name];
+    if (built?.type !== "text") problems.push(`${name} がビルドに無い`);
+    else if ((built.value ?? "") !== (env[name] ?? "")) problems.push(`${name} がビルドと食い違う`);
+  }
+  return problems;
+}
+
+/**
+ * deploy の出力から公開 URL を拾う。workers.dev の URL はアカウントのサブドメインを含むので、
+ * Worker 名からは作れない。
+ * @param {string} output
+ * @returns {string | null}
+ */
+export function deployedUrl(output) {
+  return /https:\/\/[a-z0-9.-]+\.workers\.dev\b/i.exec(output)?.[0] ?? null;
 }
 
 /**
@@ -300,6 +328,20 @@ async function collect(opts) {
       out.ok ? "" : (out.stderr || out.stdout).trim().split("\n").slice(-3).join(" / "),
     );
     if (!out.ok) break;
+    if (name === `${opts.mode} ビルド`) {
+      let built = ["ビルド結果が読めない"];
+      try {
+        built = builtVarProblems(JSON.parse(fs.readFileSync(BUILT_CONFIG, "utf8")), env);
+      } catch {
+        // 上の既定のまま
+      }
+      add(
+        "ビルドに焼き込まれた変数",
+        built.length ? "fail" : "ok",
+        built.length ? built.join("、") : "",
+      );
+      if (built.length) break;
+    }
   }
 
   // 5. GitHub 側
@@ -364,8 +406,10 @@ async function collect(opts) {
   return { results, env, head };
 }
 
-async function smoke(worker) {
-  const url = `https://${worker}.workers.dev/api/health`;
+async function smoke(base) {
+  if (!base)
+    return "⚠ 公開 URL が分からず /api/health を確かめていない（agent/.env.<mode> に AGENT_URL を書くと確かめる）";
+  const url = new URL("/api/health", base).href;
   try {
     const res = await fetch(url, { redirect: "manual" });
     if (res.status === 200) return `✓ ${url} が 200 を返した`;
@@ -423,14 +467,21 @@ async function main() {
       "--message",
       `agent-deploy ${sha}`,
     ],
-    { cwd: AGENT, env, quiet: false },
+    { cwd: AGENT, env },
   );
+  process.stdout.write(deployed.stdout);
+  process.stderr.write(deployed.stderr);
   if (!deployed.ok) {
     console.error("\n✗ cf deploy が失敗しました。上の出力を見てください。");
     process.exit(1);
   }
   console.log(`\n✓ ${target.worker} を ${sha}（origin/${target.ref} と同じ）で更新しました。`);
-  console.log(await smoke(target.worker));
+  console.log(await smoke(env.AGENT_URL || deployedUrl(deployed.stdout + deployed.stderr)));
+  if (results.some((r) => r.name === "Worker secret GITHUB_TOKEN" && r.status === "warn")) {
+    console.log(
+      `GITHUB_TOKEN を確かめられていません。初回なら今できた Worker に人が設定し、もう一度 check してください。`,
+    );
+  }
   console.log("同じ会話で Run を 2 回続け、2 回目が前回の続きから始まるか確かめてください。");
 }
 

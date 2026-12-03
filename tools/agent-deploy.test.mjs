@@ -4,6 +4,8 @@ import { test } from "node:test";
 
 import {
   blocking,
+  builtVarProblems,
+  deployedUrl,
   lockMetadata,
   parseEnvFile,
   parseRemote,
@@ -81,4 +83,28 @@ test("blocking: check はマージ待ちを止めず、deploy は止める", () 
   assert.equal(blocking(results, { forDeploy: false }).length, 0);
   assert.equal(blocking(results, { forDeploy: true }).length, 1);
   assert.equal(blocking([{ status: "fail" }], { forDeploy: false }).length, 1);
+});
+
+test("builtVarProblems: ビルドに焼かれた値が渡した値と同じか", () => {
+  const config = {
+    env: {
+      ...Object.fromEntries(Object.entries(full).map(([k, v]) => [k, { type: "text", value: v }])),
+      GITHUB_TOKEN: { type: "secret" },
+    },
+  };
+  assert.deepEqual(builtVarProblems(config, full), []);
+  const stale = { ...config, env: { ...config.env, CF_ACCESS_AUD: { type: "text", value: "" } } };
+  assert.deepEqual(builtVarProblems(stale, full), ["CF_ACCESS_AUD がビルドと食い違う"]);
+  const { ALLOWED_TARGET_REPOS: _, ...missing } = config.env;
+  assert.deepEqual(builtVarProblems({ env: missing }, full), [
+    "ALLOWED_TARGET_REPOS がビルドに無い",
+  ]);
+});
+
+test("deployedUrl は出力から workers.dev の URL を拾う", () => {
+  assert.equal(
+    deployedUrl("Uploaded\n  https://gh-aw-generative-agent.me.workers.dev\nDone"),
+    "https://gh-aw-generative-agent.me.workers.dev",
+  );
+  assert.equal(deployedUrl("no url"), null);
 });

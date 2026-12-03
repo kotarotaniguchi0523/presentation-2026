@@ -39,6 +39,7 @@ It prints one line per item: ✓ ok, ✗ blocks, ⚠ could not verify, … waiti
 - the lock matches `agent.md` (it recompiles with `gh aw compile --strict`);
 - the Worker variables are filled and agree with `origin` and the GitHub repo id;
 - `vp check`, knip, the agent tests, the mode's build and the deploy dry-run all pass;
+- the values baked into the build output (`worker.config.json`) match the ones you passed;
 - no agent run is active;
 - the `ANTHROPIC_API_KEY` Actions secret exists;
 - the `GITHUB_TOKEN` Worker secret exists.
@@ -51,6 +52,7 @@ What only the user can do, hand to the user as a short list:
   - They go in `agent/.env.production` (`agent/.env.staging` for staging; git ignores `.env.*`), or in the environment.
   - They are not secrets. If the user gives you the values, you may write that file.
   - **Deploying with them empty overwrites the dashboard values with empty strings.** That is why the script refuses.
+  - Optional: `AGENT_URL` (the Worker's `https://….workers.dev` or custom domain) in the same file. Without it the smoke check uses the URL `cf deploy` prints, or is skipped.
 - **Secrets.** `GITHUB_TOKEN` on the Worker, `ANTHROPIC_API_KEY` in Actions, and the optional `GEMINI_API_KEY`.
   - The user sets these in the dashboard, or by running `vp exec cf workers secrets update …` themselves.
   - Never ask for a secret in chat, and never put one on a command line.
@@ -64,7 +66,7 @@ Do this once `check` has no ✗ and only "… waiting for the merge" remains.
 1. Push the branch.
 2. **Ask the user before opening a PR**; this is outward-facing. Then open it against `main` (or `staging`).
 3. Wait for CI (`Lint & Verify`) to go green.
-4. Merge only on the user's explicit go. The guard asks too.
+4. Merge only on the user's explicit go. **Ask in chat first** ("CI は緑です。main にマージしてよいですか？") and wait for a yes in their own words. The guard's approval prompt is a second gate, not the first.
 
 Once merged, the new workflow is live. Until the Worker follows, a new run can fail. Tell the user not to start runs between the merge and step 3.
 
@@ -85,7 +87,9 @@ node tools/agent-deploy.mjs deploy --mode production --confirm gh-aw-generative-
 3. It uploads the build that `check` just made (`--prebuilt`), tagged with the commit.
 4. It probes `/api/health`.
 
-The guard asks the user before `deploy` runs. Don't pre-approve it for them.
+You type `--confirm` yourself, so it proves nothing about the user's intent. **Before running `deploy`, ask in chat** — name the worker, the commit and the ⚠ lines — and run it only after an explicit yes. The guard then asks once more; don't pre-approve it for them.
+
+**First deploy.** The Worker does not exist yet, so `check` cannot see the `GITHUB_TOKEN` secret and shows ⚠ instead of ✗. That is expected: deploy, then hand the user the secret to set on the new Worker, then run `check` again — it must show ✓ for `GITHUB_TOKEN` before you report the deploy as working. Until then the Worker answers but cannot dispatch a run. (This order has not been tried against a real account yet; say so if it misbehaves.)
 
 The health probe proves the Worker is reachable, nothing more. If Access redirects it, say so; don't call it a success.
 

@@ -111,3 +111,13 @@ test("lock ファイルは手で書かせない", () => {
 test("deny は ask より優先する", () => {
   assert.equal(verdict("gh pr merge 1 && vp exec cf deploy"), "deny");
 });
+
+test("ヒアドキュメントの本文はコマンドとして読まない（シェルに渡すときだけ読む）", () => {
+  const commit =
+    "git commit -F - <<'EOF'\nvp exec cf deploy --mode production\ngit push origin main\nEOF\n";
+  assert.equal(verdict(commit, { currentBranch: "claude/feature" }), "pass");
+  assert.equal(verdict("cat <<-END > notes.md\n\tcf deploy\n\tEND\necho ok"), "pass");
+  assert.equal(verdict("bash <<EOF\nvp exec cf deploy\nEOF"), "deny");
+  assert.equal(verdict("cat <<EOF\nx\nEOF\nvp exec cf deploy"), "deny");
+  assert.equal(verdict("grep -c x <<< 'cf deploy'"), "pass");
+});
