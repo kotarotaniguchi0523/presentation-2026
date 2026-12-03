@@ -170,7 +170,9 @@ Cloudflare Access のポリシーなど、確かめられないものは最後�
 
 `deploy` は check を全部やり直し、✗ か「マージ待ち」が一つでもあれば何も上げません。通れば check でビルドしたもの（`--prebuilt`）を、コミットのタグ付きで上げ、`/api/health` を叩きます。check はビルド後に `worker.config.json` を読み、焼き込まれた変数が渡した値と同じことも確かめます。`/api/health` の URL は `agent/.env.<mode>` の `AGENT_URL`、無ければ `cf deploy` の出力から取ります（workers.dev の URL はアカウントのサブドメインを含むため、Worker 名からは作れません）。
 
-**初回デプロイ**では Worker がまだ無いので、`GITHUB_TOKEN` は ⚠（確かめられない）になります。デプロイしてから人が secret を設定し、もう一度 `check` で ✓ を確かめてください。それまで Worker は応答しますが、Run を起動できません。この順序は実アカウントではまだ試していません。
+**初回デプロイ**: `GITHUB_TOKEN` は `bindings.secret()` で宣言しているため、secret の無い Worker への `cf deploy` は失敗します。そして初回はまだ設定先の Worker がありません。そこで初回だけ、リポジトリの外のファイル（例: `~/.config/gh-aw-agent/secrets.production.env` に `GITHUB_TOKEN=…`）を `deploy --secrets-file <path>` で一緒に上げます。スクリプトはファイルの有無と git に入らないことだけを確かめ、中身は読みません。上げたあとで `check` をもう一度流し、`GITHUB_TOKEN` が ✓ になることを確かめてください。2 回目からはファイルは要りません。`GEMINI_API_KEY` は宣言していないのでこのファイルでは上がらず、あとから設定します。この手順は実アカウントではまだ試していません。
+
+**Actions 変数 `OIDC_AUDIENCE`**: relay とセッション復元は、この値で OIDC トークンを取ります。Worker は自分の `OIDC_AUDIENCE` と違うトークンを拒みます。`check` がビルドの値と比べるので、同じ値を Settings → Secrets and variables → Actions → Variables に登録してください。リポジトリに一つしか置けないため、staging と production の両方には合わせられません。
 
 ### Worker の変数（重要）
 

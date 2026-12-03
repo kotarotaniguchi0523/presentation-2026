@@ -7,7 +7,7 @@
 //
 //   deny … 本番への近道（cf/wrangler の deploy、deploy:* スクリプト、secrets の書き換え）、
 //          main/staging への push、--no-verify、force push、lock ファイルの手書き、
-//          コマンドラインに置かれた秘密情報
+//          コマンドラインに置かれた秘密情報、秘密情報ファイル（.dev.vars、secrets*.env）を読むこと
 //   ask  … 正規の道（node tools/agent-deploy.mjs deploy）、PR のマージ、ワークフローの手動起動、
 //          ロールバック。人が確かめてから進む
 //
@@ -89,12 +89,15 @@ export function splitSegments(command) {
         continue;
       }
       pushToken();
-      const program = path.basename(unwrap(tokens)[0] ?? "");
-      heredocs.push({ delimiter: m[2], strip: m[0].startsWith("<<-"), shell: SHELLS.has(program) });
+      heredocs.push({ delimiter: m[2], strip: m[0].startsWith("<<-"), from: segments.length });
       i += m[0].length - 1;
     } else if (ch === "\n" && heredocs.length > 0) {
       pushSegment();
+      // `bash <<EOF` も `cat <<EOF | sh` も、本文はシェルが実行する
+      const shell = (doc) =>
+        segments.slice(doc.from).some((seg) => SHELLS.has(path.basename(unwrap(seg)[0] ?? "")));
       for (const doc of heredocs.splice(0)) {
+        const runs = shell(doc);
         const lines = [];
         let end = command.indexOf("\n", i + 1);
         for (;;) {
@@ -105,7 +108,7 @@ export function splitSegments(command) {
           if (end === -1) break;
           end = command.indexOf("\n", i + 1);
         }
-        if (doc.shell) segments.push(...splitSegments(lines.join("\n")));
+        if (runs) segments.push(...splitSegments(lines.join("\n")));
       }
     } else if (ch === "\n" || ch === ";" || ch === "&" || ch === "|") {
       pushSegment();
@@ -151,6 +154,26 @@ function unwrap(tokens) {
 }
 
 const positionals = (tokens) => tokens.filter((t) => !t.startsWith("-"));
+
+/** 秘密情報を置くファイル（.dev.vars、secrets*.env|json）。中身を会話に出さない。 */
+export const isSecretFile = (p) =>
+  /^(\.dev\.vars.*|.*secrets?[^/]*\.(env|json))$/i.test(path.basename(p.replaceAll("\\", "/")));
+
+/** ファイルの中身を出力に出すコマンド。 */
+const READERS = new Set(
+  "cat less more head tail bat grep rg egrep fgrep sed awk strings xxd od hexdump base64 jq yq cut sort uniq nl tac diff cmp source . python python3 node bun deno cp mv scp rsync curl".split(
+    " ",
+  ),
+);
+
+function secretDeny() {
+  return {
+    decision: "deny",
+    reason:
+      "秘密情報のファイルです。中身を読んだり写したりしないでください（会話とログに残ります）。" +
+      "deploy には node tools/agent-deploy.mjs deploy --secrets-file <path> でパスだけ渡します。",
+  };
+}
 const isLockPath = (p) =>
   /(^|\/)\.github\/workflows\/[^/]+\.lock\.yml$/.test(p.replaceAll("\\", "/"));
 
@@ -161,6 +184,20 @@ function judgeSegment(raw, context) {
   const program = path.basename(tokens[0]);
   const args = tokens.slice(1);
   const words = positionals(args);
+
+  // 秘密情報のファイルを読む（agent-deploy にパスを渡すのは別）
+  const deployScript = program === "node" && args.some((a) => a.endsWith(DEPLOY_SCRIPT));
+  if (!deployScript) {
+    if (READERS.has(program) && args.some(isSecretFile)) return secretDeny();
+    if (
+      raw.some(
+        (t, i) =>
+          (t === "<" && isSecretFile(raw[i + 1] ?? "")) ||
+          (/^<./.test(t) && !t.startsWith("<<") && isSecretFile(t.slice(1))),
+      )
+    )
+      return secretDeny();
+  }
 
   // lock ファイルへの書き込み（リダイレクト・sed -i・cp/mv/tee）
   for (let i = 0; i < raw.length; i++) {
@@ -185,6 +222,8 @@ function judgeSegment(raw, context) {
 
   if (program === "cf" || program === "wrangler") {
     const sub = words.join(" ");
+    const help = args.some((a) => a === "--help" || a === "-h");
+    if (help) return null;
     const dryRun = args.includes("--dry-run");
     if (/\b(secrets?|secret)\b.*\b(update|put|delete|bulk-edit|bulk)\b/.test(sub)) {
       return {
@@ -317,8 +356,13 @@ function judgePush(args, context) {
 export function decide(input, context = {}) {
   const tool = input.tool_name ?? "";
   const toolInput = input.tool_input ?? {};
+  if (["Read", "Grep"].includes(tool)) {
+    const file = String(toolInput.file_path ?? toolInput.path ?? "");
+    return file && isSecretFile(file) ? secretDeny() : null;
+  }
   if (["Edit", "Write", "MultiEdit", "NotebookEdit"].includes(tool)) {
     const file = String(toolInput.file_path ?? toolInput.notebook_path ?? "");
+    if (isSecretFile(file)) return secretDeny();
     return isLockPath(file) ? lockDeny() : null;
   }
   if (tool !== "Bash") return null;

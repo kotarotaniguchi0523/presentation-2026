@@ -32,6 +32,8 @@ test("Worker の直接デプロイは止める", () => {
 test("dry-run・チェック・ただの文字列は通す", () => {
   for (const cmd of [
     "vp exec cf deploy --dry-run --prebuilt --mode production",
+    "vp exec cf deploy --help",
+    "vp exec cf workers secrets update --help",
     "vp run deploy:agent:production:dry",
     "vp run deploy:agent:check",
     "node tools/agent-deploy.mjs check --mode production",
@@ -120,4 +122,26 @@ test("ヒアドキュメントの本文はコマンドとして読まない（�
   assert.equal(verdict("bash <<EOF\nvp exec cf deploy\nEOF"), "deny");
   assert.equal(verdict("cat <<EOF\nx\nEOF\nvp exec cf deploy"), "deny");
   assert.equal(verdict("grep -c x <<< 'cf deploy'"), "pass");
+});
+
+test("cat <<EOF | sh の本文はコマンドとして読む", () => {
+  assert.equal(verdict("cat <<EOF | sh\nvp exec cf deploy\nEOF"), "deny");
+});
+
+test("秘密情報のファイルは読ませない。agent-deploy にパスを渡すのは通す", () => {
+  const read = (file_path) => decide({ tool_name: "Read", tool_input: { file_path } })?.decision;
+  assert.equal(read("/home/me/.config/agent/secrets.production.env"), "deny");
+  assert.equal(read("/repo/agent/.dev.vars"), "deny");
+  assert.equal(read("/repo/agent/src/worker/secrets.ts"), undefined);
+  assert.equal(read("/repo/agent/.env.production"), undefined);
+  assert.equal(verdict("cat ~/agent/secrets.production.env"), "deny");
+  assert.equal(verdict("node -e 'x' < agent/.dev.vars"), "deny");
+  assert.equal(verdict("grep TOKEN agent/.dev.vars.staging"), "deny");
+  assert.equal(
+    verdict(
+      "node tools/agent-deploy.mjs deploy --confirm gh-aw-generative-agent --secrets-file ~/s/secrets.production.env",
+    ),
+    "ask",
+  );
+  assert.equal(verdict("ls -la ~/s/secrets.production.env"), "pass");
 });

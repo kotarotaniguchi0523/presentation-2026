@@ -3,6 +3,7 @@
 //
 //   node tools/agent-deploy.mjs check  [--mode production|staging]
 //   node tools/agent-deploy.mjs deploy [--mode production|staging] --confirm <worker 名>
+//                                      [--secrets-file <path>]   初回など、secret を一緒に上げるとき
 //
 // check は読むだけ（ビルドと dry-run はする）。deploy は check を全部やり直し、一つでも ✗ があれば止まる。
 // 通れば check でビルドしたものをそのまま（--prebuilt）上げ、届いたかを確かめる。
@@ -165,6 +166,7 @@ function run(cmd, args, { cwd = ROOT, env = process.env, quiet = true } = {}) {
     cwd,
     env,
     encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
     shell: isWindows,
     stdio: quiet ? ["ignore", "pipe", "pipe"] : "inherit",
   });
@@ -193,10 +195,11 @@ function ghApi(endpoint) {
 
 function parseArgs(argv) {
   const [command = "check", ...rest] = argv;
-  const opts = { command, mode: "production", confirm: null };
+  const opts = { command, mode: "production", confirm: null, secretsFile: null };
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === "--mode") opts.mode = rest[++i];
     else if (rest[i] === "--confirm") opts.confirm = rest[++i];
+    else if (rest[i] === "--secrets-file") opts.secretsFile = path.resolve(rest[++i] ?? "");
     else throw new Error(`知らない引数: ${rest[i]}`);
   }
   if (!["check", "deploy"].includes(opts.command))
@@ -307,7 +310,20 @@ async function collect(opts) {
     }
   }
 
+  // 3b. secret のファイル（中身は読まない。存在と、git に入らないことだけ）
+  if (opts.secretsFile) {
+    const inRepo = !path.relative(ROOT, opts.secretsFile).startsWith("..");
+    const exists = fs.existsSync(opts.secretsFile);
+    const ignored = !inRepo || run("git", ["check-ignore", "-q", opts.secretsFile]).ok;
+    add(
+      "--secrets-file",
+      exists && ignored ? "ok" : "fail",
+      !exists ? "ファイルが無い" : !ignored ? "git に入りうる場所にある。リポジトリの外に置く" : "",
+    );
+  }
+
   // 4. 品質ゲートとビルド（ここでビルドしたものを deploy がそのまま上げる）
+  let builtConfig = null;
   const gates = [
     ["型・lint・format", "vp", ["check"]],
     ["未使用コード (knip)", "vp", ["run", "knip"]],
@@ -331,7 +347,8 @@ async function collect(opts) {
     if (name === `${opts.mode} ビルド`) {
       let built = ["ビルド結果が読めない"];
       try {
-        built = builtVarProblems(JSON.parse(fs.readFileSync(BUILT_CONFIG, "utf8")), env);
+        builtConfig = JSON.parse(fs.readFileSync(BUILT_CONFIG, "utf8"));
+        built = builtVarProblems(builtConfig, env);
       } catch {
         // 上の既定のまま
       }
@@ -366,6 +383,30 @@ async function collect(opts) {
         active ? `${active} 件。終わるか止めてから` : "",
       );
 
+    // relay と復元はこの Actions 変数で OIDC トークンを取り、Worker は自分の OIDC_AUDIENCE と比べる
+    const audience = builtConfig?.env?.OIDC_AUDIENCE?.value;
+    if (audience) {
+      const variable = ghApi(`${repoPath}/actions/variables/OIDC_AUDIENCE`);
+      const value = variable.body?.value;
+      add(
+        "Actions 変数 OIDC_AUDIENCE が Worker と一致",
+        variable.status === 200
+          ? value === audience
+            ? "ok"
+            : "fail"
+          : variable.status === 404
+            ? "fail"
+            : "warn",
+        variable.status === 200
+          ? value === audience
+            ? ""
+            : `Actions は ${value}、Worker は ${audience}`
+          : variable.status === 404
+            ? `Settings → Secrets and variables → Actions → Variables に OIDC_AUDIENCE=${audience} を登録する`
+            : "権限が無く確かめられない",
+      );
+    }
+
     const secret = ghApi(`${repoPath}/actions/secrets/ANTHROPIC_API_KEY`);
     add(
       "Actions secret ANTHROPIC_API_KEY",
@@ -388,7 +429,9 @@ async function collect(opts) {
     add(
       "Worker secret GITHUB_TOKEN",
       "warn",
-      "Cloudflare に繋がらず確かめられない（初回デプロイ前ならまだ Worker が無い）",
+      opts.secretsFile
+        ? "Cloudflare で確かめられない。--secrets-file のものが deploy で一緒に上がる"
+        : "Cloudflare で確かめられない。初回は Worker がまだ無いので、deploy に --secrets-file を付ける",
     );
   } else {
     const has = /\bGITHUB_TOKEN\b/.test(secrets.stdout);
@@ -466,6 +509,7 @@ async function main() {
       sha,
       "--message",
       `agent-deploy ${sha}`,
+      ...(opts.secretsFile ? ["--secrets-file", opts.secretsFile] : []),
     ],
     { cwd: AGENT, env },
   );
@@ -479,7 +523,7 @@ async function main() {
   console.log(await smoke(env.AGENT_URL || deployedUrl(deployed.stdout + deployed.stderr)));
   if (results.some((r) => r.name === "Worker secret GITHUB_TOKEN" && r.status === "warn")) {
     console.log(
-      `GITHUB_TOKEN を確かめられていません。初回なら今できた Worker に人が設定し、もう一度 check してください。`,
+      "GITHUB_TOKEN を確かめられていません。もう一度 check して ✓ になるか見てください。",
     );
   }
   console.log("同じ会話で Run を 2 回続け、2 回目が前回の続きから始まるか確かめてください。");

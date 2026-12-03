@@ -25,7 +25,7 @@ The one rule: **the Worker is built from the exact commit the workflow ref point
 - manual workflow runs;
 - the real deploy.
 
-It is an accident guard on command strings, not a security boundary. Never route around it: no `bash -c`, variables or other spellings. A block means the step belongs to the user, or to this skill's script.
+It also blocks reading secret files (`secrets*.env`, `.dev.vars`). It is an accident guard on command strings, not a security boundary. Never route around it: no `bash -c`, variables or other spellings. A block means the step belongs to the user, or to this skill's script.
 
 ## 1. Preflight on the working branch
 
@@ -41,6 +41,7 @@ It prints one line per item: ✓ ok, ✗ blocks, ⚠ could not verify, … waiti
 - `vp check`, knip, the agent tests, the mode's build and the deploy dry-run all pass;
 - the values baked into the build output (`worker.config.json`) match the ones you passed;
 - no agent run is active;
+- the `OIDC_AUDIENCE` Actions variable equals the Worker's;
 - the `ANTHROPIC_API_KEY` Actions secret exists;
 - the `GITHUB_TOKEN` Worker secret exists.
 
@@ -53,6 +54,7 @@ What only the user can do, hand to the user as a short list:
   - They are not secrets. If the user gives you the values, you may write that file.
   - **Deploying with them empty overwrites the dashboard values with empty strings.** That is why the script refuses.
   - Optional: `AGENT_URL` (the Worker's `https://….workers.dev` or custom domain) in the same file. Without it the smoke check uses the URL `cf deploy` prints, or is skipped.
+- **Actions variable `OIDC_AUDIENCE`.** The relay and the session restore request their OIDC token with it, and the Worker rejects any other audience. `check` prints the value the build will use; the user registers exactly that under Settings → Secrets and variables → Actions → Variables. It is one variable for the repository, so staging (`…-staging.workers.dev`) and production cannot both match it — tell the user if they ask for staging.
 - **Secrets.** `GITHUB_TOKEN` on the Worker, `ANTHROPIC_API_KEY` in Actions, and the optional `GEMINI_API_KEY`.
   - The user sets these in the dashboard, or by running `vp exec cf workers secrets update …` themselves.
   - Never ask for a secret in chat, and never put one on a command line.
@@ -89,7 +91,13 @@ node tools/agent-deploy.mjs deploy --mode production --confirm gh-aw-generative-
 
 You type `--confirm` yourself, so it proves nothing about the user's intent. **Before running `deploy`, ask in chat** — name the worker, the commit and the ⚠ lines — and run it only after an explicit yes. The guard then asks once more; don't pre-approve it for them.
 
-**First deploy.** The Worker does not exist yet, so `check` cannot see the `GITHUB_TOKEN` secret and shows ⚠ instead of ✗. That is expected: deploy, then hand the user the secret to set on the new Worker, then run `check` again — it must show ✓ for `GITHUB_TOKEN` before you report the deploy as working. Until then the Worker answers but cannot dispatch a run. (This order has not been tried against a real account yet; say so if it misbehaves.)
+**First deploy.** `GITHUB_TOKEN` is declared with `bindings.secret()`, so `cf deploy` refuses a Worker that lacks it, and before the first deploy there is no Worker to set it on. So the first deploy carries it:
+
+1. The user writes `GITHUB_TOKEN=…` into a file **outside the repository**, e.g. `~/.config/gh-aw-agent/secrets.production.env`. They tell you only the path.
+2. `deploy … --secrets-file <that path>`. The script checks that the file exists and that git cannot pick it up, then hands the path to `cf deploy --secrets-file`; it never reads the file. Don't read it either — the guard blocks `Read`, `cat` and the like on `secrets*.env` and `.dev.vars`.
+3. Run `check` again and see ✓ for `GITHUB_TOKEN` before you report it as working.
+
+Later deploys need no file: the secret stays on the Worker. `GEMINI_API_KEY` is not declared, so the file does not carry it; the user sets it on the Worker afterwards. None of this has been tried against a real account yet — say so if it misbehaves.
 
 The health probe proves the Worker is reachable, nothing more. If Access redirects it, say so; don't call it a success.
 
