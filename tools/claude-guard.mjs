@@ -271,6 +271,13 @@ function judgeSegment(raw, context) {
     const scripts =
       runIndex >= 0 ? positionals(args.slice(runIndex + 1)) : program === "yarn" ? words : [];
     for (const script of scripts) {
+      if (/(^|#)apply$/.test(script)) {
+        return {
+          decision: "ask",
+          reason:
+            "infra の apply は GitHub のリポジトリ設定・ルールセット・Actions 変数を書き換えます。先に plan を見ましたか？",
+        };
+      }
       if (!/deploy/.test(script)) continue;
       if (/:dry$/.test(script) || /:check$/.test(script)) continue;
       return {

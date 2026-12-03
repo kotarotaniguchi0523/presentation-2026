@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "plan": "vp exec alchemy plan --stage live",
+    "apply": "vp exec alchemy deploy --stage live",
     "test": "vp test run"
   },
   "devDependencies": {

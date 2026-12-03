@@ -172,7 +172,7 @@ Cloudflare Access のポリシーなど、確かめられないものは最後�
 
 **初回デプロイ**: `GITHUB_TOKEN` は `bindings.secret()` で宣言しているため、secret の無い Worker への `cf deploy` は失敗します。そして初回はまだ設定先の Worker がありません。そこで初回だけ、リポジトリの外のファイル（例: `~/.config/gh-aw-agent/secrets.production.env` に `GITHUB_TOKEN=…`）を `deploy --secrets-file <path>` で一緒に上げます。スクリプトはファイルの有無と git に入らないことだけを確かめ、中身は読みません。上げたあとで `check` をもう一度流し、`GITHUB_TOKEN` が ✓ になることを確かめてください。2 回目からはファイルは要りません。`GEMINI_API_KEY` は宣言していないのでこのファイルでは上がらず、あとから設定します。この手順は実アカウントではまだ試していません。
 
-**Actions 変数 `OIDC_AUDIENCE`**: `infra/`（Alchemy v2）が `agent/targets.ts` と同じ値で入れます（`infra/README.md`）。relay とセッション復元は、この値で OIDC トークンを取ります。Worker は自分の `OIDC_AUDIENCE` と違うトークンを拒みます。`check` がビルドの値と比べるので、同じ値を Settings → Secrets and variables → Actions → Variables に登録してください。リポジトリに一つしか置けないため、staging と production の両方には合わせられません。
+**Actions 変数 `OIDC_AUDIENCE`**: `infra/`（Alchemy v2）が `agent/targets.ts` と同じ値で入れます（`infra/README.md`）。relay とセッション復元は、この値で OIDC トークンを取ります。Worker は自分の `OIDC_AUDIENCE` と違うトークンを拒みます。`check` がビルドの値と比べるので、`infra/` を反映していない間は、同じ値を Settings → Secrets and variables → Actions → Variables に手で登録してください。リポジトリに一つしか置けないため、staging と production の両方には合わせられません。
 
 ### Worker の変数（重要）
 

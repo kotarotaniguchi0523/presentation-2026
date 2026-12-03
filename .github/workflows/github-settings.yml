@@ -1,0 +1,79 @@
+name: GitHub settings
+
+# Applies infra/ (Alchemy v2) to this repository: settings, the main/staging ruleset, the deploy
+# environment and Actions variables. Only from main, only after a merge: there is no pull_request
+# trigger, because the token below can rewrite the ruleset that protects main.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "infra/**"
+      - "agent/targets.ts"
+      - ".github/workflows/github-settings.yml"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+  workflow_dispatch:
+
+permissions: {}
+
+# Two applies never race; a queued one waits rather than being cancelled half-way.
+concurrency:
+  group: github-settings
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    # The token lives in this environment, which only main may deploy from.
+    environment: github-settings
+    permissions:
+      contents: read
+    env:
+      ALCHEMY_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Until the owner has applied infra/ once by hand and stored the token, there is nothing to do.
+      - name: Check for the token
+        id: token
+        env:
+          TOKEN: ${{ secrets.ALCHEMY_GITHUB_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::notice::ALCHEMY_GITHUB_TOKEN is not set in the github-settings environment; skipping. See infra/README.md."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: voidzero-dev/setup-vp@0072dab61af1caed438a55cb90c8d6dc0dfa09ce # v1.22.0
+        if: steps.token.outputs.ready == 'true'
+        with:
+          node-version: "24.22.1"
+          cache: true
+
+      - name: Plan
+        if: steps.token.outputs.ready == 'true'
+        working-directory: infra
+        env:
+          GITHUB_ACCESS_TOKEN: ${{ secrets.ALCHEMY_GITHUB_TOKEN }}
+        run: |
+          set -o pipefail
+          vp exec alchemy plan --stage live 2>&1 | tee "${RUNNER_TEMP}/plan.txt"
+          {
+            echo "## GitHub settings plan"
+            echo '```'
+            cat "${RUNNER_TEMP}/plan.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Apply
+        if: steps.token.outputs.ready == 'true'
+        working-directory: infra
+        env:
+          GITHUB_ACCESS_TOKEN: ${{ secrets.ALCHEMY_GITHUB_TOKEN }}
+        run: vp exec alchemy deploy --stage live --yes

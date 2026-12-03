@@ -1,7 +1,7 @@
 // The repository's GitHub settings as data. alchemy.run.ts turns them into resources; the test
 // checks them against the workflows they depend on. Nothing here talks to GitHub.
 
-import type { RepositoryProps, RulesetProps } from "@alchemy.run/github";
+import type { EnvironmentProps, RepositoryProps, RulesetProps } from "@alchemy.run/github";
 import { defaultOidcAudience } from "../agent/targets.ts";
 
 export const OWNER = "kotarotaniguchi0523";
@@ -68,6 +68,21 @@ export const protectedBranches = {
   nonFastForward: true,
   deletion: true,
 } satisfies RulesetProps;
+
+/**
+ * The environment the GitHub settings workflow (.github/workflows/github-settings.yml) deploys from.
+ * Its secret ALCHEMY_GITHUB_TOKEN can edit rulesets and settings, so only main may use it: a
+ * workflow on any other branch, a claude/* one included, never sees the token.
+ */
+export const DEPLOY_ENVIRONMENT = "github-settings";
+export const DEPLOY_TOKEN_SECRET = "ALCHEMY_GITHUB_TOKEN";
+
+export const deployEnvironment = {
+  owner: OWNER,
+  repository: REPOSITORY,
+  name: DEPLOY_ENVIRONMENT,
+  deploymentBranchPolicy: { customBranchPolicies: ["main"] },
+} satisfies EnvironmentProps;
 
 /**
  * Actions variables. OIDC_AUDIENCE must equal the production Worker's: the relay and the session

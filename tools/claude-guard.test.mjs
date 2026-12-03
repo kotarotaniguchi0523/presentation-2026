@@ -154,4 +154,6 @@ test("alchemy: plan は通し、deploy は聞き、destroy は止める", () => 
   assert.equal(verdict("vp exec alchemy destroy --stage live"), "deny");
   assert.equal(verdict("npx alchemy nuke"), "deny");
   assert.equal(verdict("vp exec alchemy deploy --help"), "pass");
+  assert.equal(verdict("vp run @presentation-2026/infra#apply"), "ask");
+  assert.equal(verdict("cd infra && pnpm run apply"), "ask");
 });
