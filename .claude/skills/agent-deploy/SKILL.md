@@ -58,7 +58,6 @@ What only the user can do, hand to the user as a short list:
 - **GitHub settings as code.** `infra/` declares the repository settings, the `main`/`staging` ruleset and the `OIDC_AUDIENCE` Actions variable with Alchemy v2 (`infra/README.md`). After the merge, the user runs `vp run @presentation-2026/infra#plan`, reads it, then `cd infra && vp exec alchemy deploy --stage live --adopt` (first time). The guard asks before `alchemy deploy` and blocks `alchemy destroy`; ask in chat before running deploy yourself. Secrets stay out of it.
 - **Secrets.** `GITHUB_TOKEN` on the Worker, `ANTHROPIC_API_KEY` in Actions, and the optional `GEMINI_API_KEY`.
   - The user sets these in the dashboard, or by running `vp exec cf workers secrets update …` themselves.
-  - `COPILOT_GITHUB_TOKEN` in Actions too: `shared/claude-interactive.md` runs threat detection with `detection-engine: copilot`, and without the token detection fails and the run's safe outputs (the final comment) are not applied.
   - Never ask for a secret in chat, and never put one on a command line.
 - **Manual items.** The script prints these at the end every time; it cannot check them. Pass them on as they are.
 - **No `staging` branch.** If the branch does not exist yet, ask the user before creating it.

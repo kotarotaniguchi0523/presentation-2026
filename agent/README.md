@@ -180,7 +180,7 @@ Cloudflare Access のポリシーなど、確かめられないものは最後�
 
 - 必須の変数: `GITHUB_CENTRAL_REPO_ID`, `GITHUB_CENTRAL_OWNER`, `GITHUB_CENTRAL_REPO`, `ALLOWED_TARGET_REPOS`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`
 - 任意の変数: `FAST_PATH_MODEL` / `FAST_PATH_GEMINI_MODEL`、および `GITHUB_WORKFLOW_REF` と `OIDC_AUDIENCE`（既定値あり）
-- GitHub Actions secret（人が設定する）: `ANTHROPIC_API_KEY`、`COPILOT_GITHUB_TOKEN`（脅威検出を `detection-engine: copilot` で動かしているため。無いと検出が失敗し、最終コメントなどの safe outputs が適用されない）
+- GitHub Actions secret（人が設定する）: `ANTHROPIC_API_KEY` だけ。本体の Claude も、safe outputs の前の脅威検出（`detection-engine: claude`）もこのキーで動きます。`COPILOT_GITHUB_TOKEN` や `GH_AW_*` は gh-aw の任意の代替で、要りません
 - Secret（ダッシュボードか `vp exec cf workers secrets update <名前> --worker <worker>` で、人が設定する）:
   - `GITHUB_TOKEN`
   - 任意で `GEMINI_API_KEY`。クイック修正の Gemini 用で、`cloudflare.config.ts` には宣言しません。

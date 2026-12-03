@@ -1,7 +1,8 @@
 ---
 engine:
   id: claude-interactive
-  detection-engine: copilot
+  # Threat detection only runs on built-in engines; claude keeps it on ANTHROPIC_API_KEY.
+  detection-engine: claude
   version: "2.1.332"
   display-name: Claude Code Interactive (Bidirectional Streaming)
   description: Claude Code CLI wrapped with a scoped Unix-socket bridge for bidirectional stream-json IPC; the session is restored from and saved to the conversation's Durable Object by host-side steps.
