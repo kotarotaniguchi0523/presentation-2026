@@ -1,7 +1,14 @@
-node_modules
-dist
+node_modules/
+dist/
+_site/
+.cloudflare/
+.vitest/
+.mutator/
+.fast-path-eval/
+.vite-hooks/_/
+coverage/
+*.log
+.env
+.env.*
 .DS_Store
-
-
-# APM dependencies
-apm_modules/
+.alchemy/

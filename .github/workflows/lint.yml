@@ -1,8 +1,8 @@
-name: Lint workflows
+name: Lint & Verify
 
 on:
   push:
-    branches: [main]
+    branches: [main, staging]
   pull_request:
   workflow_dispatch:
 
@@ -24,7 +24,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # agent.lock.yml は gh aw compile --strict の生成物のため、手書き workflow を jactionlint で検査
       - uses: jdx/jactionlint@a65ab044e916760429068fe5794b8306abdfcbb9 # v2.3.0
+        with:
+          files: .github/workflows/lint.yml .github/workflows/pages.yml
 
   betterleaks:
     runs-on: ubuntu-26.04
@@ -53,8 +56,8 @@ jobs:
       # 履歴も含めて、秘密情報が入っていないかを見る
       - run: betterleaks git .
 
-  # vite build は型を捨てるだけで検査しない。tsrs で型を見る
-  typecheck:
+  # Vite+ の Oxfmt・Oxlint・tsrs 型チェックを一括実行
+  vite-plus-check:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -64,13 +67,34 @@ jobs:
         with:
           persist-credentials: false
 
-      # Node は 24 系の固定。キャッシュの判定も lockfile だけを見る
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: voidzero-dev/setup-vp@0072dab61af1caed438a55cb90c8d6dc0dfa09ce # v1.22.0
         with:
           node-version: "24.22.1"
-          cache: npm
-          cache-dependency-path: package-lock.json
-          check-latest: false
+          cache: true
 
-      - run: npm ci
-      - run: npm run check
+      - name: Format, lint, and tsrs type check across workspace
+        run: vp check
+
+      - name: Check unused files, exports, and dependencies with knip
+        run: vp run knip
+
+      - name: Verify slides build
+        run: vp run build:slides
+
+      - name: Verify agent staging & production cf build (dry-run)
+        run: |
+          vp run build:agent:staging
+          vp run deploy:agent:staging:dry
+          vp run build:agent
+          vp run deploy:agent:production:dry
+
+      - name: Run agent test suite
+        run: vp run test:agent
+
+      # GitHub のルールセットが Lint & Verify のジョブ名と噛み合っているか（infra/）
+      - name: Run infra tests
+        run: vp run test:infra
+
+      # デプロイ柵（Claude Code のフック）と agent-deploy の判定ロジック
+      - name: Run repo tool tests
+        run: vp run test:tools

@@ -1,92 +1,80 @@
 # presentation-2026
 
-スライドは [suraido.js](https://github.com/L4Ph/suraido.js) で書きます。JSX をそのまま DOM に変換する仕組みで、React は使いません。スライドは `src/index.tsx` の `deck([...])` に並べた順に表示されます。
+Vite+（`vp` / `tsrs` / `tsdown`）モノレポ構成で、既存のプレゼンテーションスライド（`slides/`）と GitHub-native Generative Slide Agent（`agent/`）を管理するリポジトリです。
 
-## セットアップ
+## ワークスペース構成
+
+```text
+.
+├── slides/                     # suraido.js 登壇スライド（GitHub Pages 公開対象）
+│   ├── src/                    # index.tsx, mermaid.ts, slides.css
+│   ├── decks/                  # 過去・別構成デッキ
+│   ├── site/                   # ランディングページ
+│   ├── theme/                  # 黒地テーマ（minorun-dark）
+│   ├── tools/                  # スライド計測・コントラスト検査スクリプト
+│   └── deck.pdf                # エクスポート済み PDF
+├── agent/                      # GitHub-native Generative Slide Agent
+│   ├── cloudflare.config.ts    # Cloudflare cf CLI 設定（staging / production モード分離 + Workers AI）
+│   ├── src/                    # protocol, slides(ingenui×suraido.js+compare), session(SQLite DO Hibernation), worker(Hono+oRPC+Workers AI), ui(Solid 2.0+@ui-sdk/solid+TanStack Router/Query+Moonshine WASM)
+│   ├── runner/                 # Trusted OIDC Relay & Claude Code Interactive Bridge
+│   ├── skills/                 # スライド制作スキル
+│   ├── tests/                  # 単体・SQLite DO・JWT・oRPC・実プロセスE2E・実Chrome UIテスト
+│   └── docs/research/          # Phase 0 一次資料調査・gh-aw PoC 分析
+├── .github/workflows/
+│   ├── lint.yml                # jactionlint + betterleaks + vp check + build + test
+│   ├── pages.yml               # slides/ の GitHub Pages ビルド & デプロイ
+│   ├── shared/claude-interactive.md  # gh-aw BehaviorDefinedEngine (behaviors.durable)
+│   ├── agent.md / agent.lock.yml     # gh-aw 宣言的エージェント Workflow
+├── .vite-hooks/                # Vite+ Git Hooks（pre-commit で自動 vp check --fix + jactionlint）
+├── .agents/ & AGENTS.md        # スライド制作スキル・開発ルール
+├── vite.config.ts              # ワークスペース共通 Vite+ 設定（staged, fmt, lint + tsrs）
+└── pnpm-workspace.yaml
+```
+
+## よく使うコマンド（すべて `vp` で統一）
+
+`npm` / `tsc` / `wrangler` は使用しません。依存インストール・Format・Lint・`tsrs` 型チェック・テスト・ビルドは Vite+（`vp`）で実行します。
 
 ```bash
-npm install
-npm run dev
+vp install                       # 全ワークスペース依存インストール + Git Hooks 自動有効化
+vp check                         # Oxfmt + Oxlint + tsrs 型チェック（slides/ & agent/ 一括）
+vp check --fix                   # 自動フォーマット + Lint 自動修正 + tsrs 型チェック
+vp run typecheck                 # tsrs 型チェックのみ（vp check --no-fmt --no-lint）
+vp run knip                      # 未使用ファイル・エクスポート・依存関係チェック（ワークスペース全体）
+
+# スライド（slides/）
+vp run dev:slides                # スライド開発サーバー
+vp run build:slides              # スライドビルド
+vp run pdf:slides                # slides/dist → slides/deck.pdf 書き出し
+vp run measure:slides            # 全スライド計測
+
+# Generative Slide Agent（agent/）
+vp run dev:agent                 # cf dev（Vite+ + Workers ランタイム統合開発サーバー）
+vp run dev:agent:staging         # cf dev --mode staging
+vp run build:agent               # cf build --mode production + vp pack（Runner CLI）
+vp run build:agent:staging       # cf build --mode staging + vp pack
+vp run test:agent                # Vitest 全テスト（単体・SQLite DO・JWT・実プロセスE2E・実Chrome）
+vp run mutate:agent              # @mizchi/mutator によるミューテーションテスト（コア・認証・秘匿マスク）
+vp run mutate:agent:diff         # origin/main との差分に対するミューテーションテスト
+vp run aw:compile                # gh aw compile .github/workflows/agent.md --strict
 ```
 
-`npm run dev` は Vite の開発サーバーを起動します。表示された URL をブラウザで開いてください。
+## 自動 Lint / Format / セキュリティ検査（Git Hooks & CI）
 
-ビルドと確認:
+- **pre-commit**（[`.vite-hooks/pre-commit`](./.vite-hooks/pre-commit)）: `vp staged`（ステージ済みファイルに `vp check --fix` = Oxfmt + Oxlint + `tsrs`）＋ `jactionlint --staged`
+- **pre-push**（[`.vite-hooks/pre-push`](./.vite-hooks/pre-push)）: `jactionlint` ＋ `vp check` ＋ `betterleaks`
+- **CI**（[`.github/workflows/lint.yml`](./.github/workflows/lint.yml)）: `jactionlint` / `betterleaks` / `vp check` / `slides` ビルド / `agent` Staging・Production `cf deploy --dry-run` / `agent` 全テストを自動実行
 
-```bash
-npm run build
-npm run preview
-npm run check      # 型検査（tsrs）
-npm run pdf        # dist を deck.pdf に焼く（@suraido/cli は devDependency）
-```
+## Cloudflare 公式 GitHub App による Staging / Production デプロイ
 
-## SBX（Docker Sandboxes）で作業する場合
+`agent/` の Cloudflare Workers デプロイは `wrangler.jsonc` を使わず、**Cloudflare 公式 GitHub App（Cloudflare Workers and Pages GitHub App / Workers Builds）** と `agent/cloudflare.config.ts` + `cf` CLI で Staging と Production を分離します。
 
-このリポジトリは `C:\Users\r02ta\projects` をマウントしている SBX サンドボックス `my-blog-content` で作業できます。
+| 項目              | Staging Worker                                | Production Worker                       |
+| ----------------- | --------------------------------------------- | --------------------------------------- |
+| Worker 名         | `gh-aw-generative-agent-staging`              | `gh-aw-generative-agent`                |
+| Root directory    | `agent`                                       | `agent`                                 |
+| 対象 Git ブランチ | `staging`                                     | `main`                                  |
+| Deploy command    | `pnpm exec cf deploy --mode staging`          | `pnpm exec cf deploy --mode production` |
+| Preview command   | `pnpm exec cf previews deploy --mode staging` | 無効（Staging 側で PR プレビュー発行）  |
 
-```bash
-ssh my-blog-content.sbx
-cd /c/Users/r02ta/projects/presentation-2026
-```
-
-ホスト側のフォルダはコンテナからは symlink を作れないため、`npm install` は `bin-links` を切って実行します。
-
-```bash
-npm_config_bin_links=false npm install
-```
-
-そのため `package.json` の scripts は `vite` ではなく `node node_modules/vite/bin/vite.js` を直接呼んでいます。`npm run dev` / `npm run build` はそのまま動きます。
-
-## 構成
-
-```
-src/index.tsx   スライド本体と deck() の呼び出し
-src/slides.css  このデッキ固有のスタイル
-theme/          黒地のテーマ（minorun-dark。既定は olivia）
-tools/          全スライドを測る検査スクリプト
-.agents/skills/ スライド作りのスキル（APM で導入し、suraido.js 用に書き換え）
-index.html      エントリ HTML
-AGENTS.md       コーディングエージェント向けの suraido.js の説明
-```
-
-スライドが増えたら `src/slides/*.tsx` に分割し、`src/index.tsx` で import して `deck([...])` に加えます。テーマは `src/index.tsx` の `import "suraido.js/themes/olivia.css"` を差し替えます（`olivia` / `noel` / `nine009` / `botanical` / `dolch` / `laser`）。黒地にするなら `import "../theme/minorun-dark.css"` に替えます。
-
-スキルは [minorun-marp-skill](https://github.com/minorun365/minorun-marp-skill)（Apache-2.0）を APM で入れ、suraido.js 向けに書き直したものです。`apm install` は書き換えたファイルを残します（`--force` を付けたときだけ上流版に戻ります）。`slide-story`（話の組み立て）、`slide-figures`（図と挿絵）、`slide-design`（白地 olivia のバランスと配色）、`slide-design-dark`（黒地にするときの差分）の4つです。
-
-ルールの置き場は2つに分けています。`AGENTS.md` は機構（`class`、`deck()`、`<Step>`、はみ出しの測り方）、スキルは表現（1枚の情報量、強調、中扉、配色）。数値はテーマの `--suraido-*` と検査ツールの既定にだけ置きます。
-
-検査は開発サーバーを立てた状態で動かします。`puppeteer-core`（devDependency）と Chrome が要ります。
-
-```bash
-npm run dev &
-npm run measure                              # 切り取り・余白・文字サイズ・明度比・画像
-```
-
-
-## 注意
-
-- `className` ではなく `class` を使います。
-- `deck()` に渡すスライドはラップせず、そのまま配列に入れます（ラップすると URL と reveal が壊れます）。
-- 1920x1080 のキャンバスからはみ出した内容は、画面上では気づけないまま切れます。
-
-## Git hooks
-
-フックの管理は [lefthook](https://lefthook.dev/)（`lefthook.yml`）。`npm install` の `prepare` で入るので、clone したら依存を入れるだけで有効になります。
-
-```bash
-npm install            # lefthook install まで走る
-node node_modules/lefthook/bin/index.js install   # 手で入れ直すとき
-```
-
-| フック | 何をするか |
-|---|---|
-| `pre-commit` | ステージした `.github/workflows/*.yml` だけを jactionlint で検査 |
-| `pre-push` | jactionlint（全体）・`npm run check`（型）・Betterleaks（履歴の秘密情報） |
-
-検査の中身は `tools/git-hook.mjs`。jactionlint / Betterleaks が手元に無ければ、環境で止めずに通します（CI の `lint.yml` が必ず見ます）。
-
-```bash
-node tools/git-hook.mjs jactionlint          # 全体
-node tools/git-hook.mjs jactionlint --staged # ステージした workflow だけ
-node tools/git-hook.mjs betterleaks          # 履歴の秘密情報
-```
+詳細は [`agent/README.md`](./agent/README.md) を参照してください。

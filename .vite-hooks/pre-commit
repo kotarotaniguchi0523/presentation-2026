@@ -1,0 +1,2 @@
+vp staged
+node tools/git-hook.mjs jactionlint --staged

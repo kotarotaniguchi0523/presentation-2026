@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Read|Grep|Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/tools/claude-guard.mjs\"",
+            "timeout": 10,
+            "statusMessage": "デプロイ柵を確認中"
+          }
+        ]
+      }
+    ]
+  }
+}

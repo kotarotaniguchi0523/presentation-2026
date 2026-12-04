@@ -1,0 +1,37 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "workspaces": {
+    ".": {
+      "entry": ["tools/git-hook.mjs", "tools/claude-guard.mjs", "tools/*.test.mjs"],
+      "project": ["tools/**/*.mjs"],
+      "ignoreDependencies": ["vite"]
+    },
+    "slides": {
+      "entry": ["decks/*.tsx", "tools/check-svg-box-fit.mjs", "tools/check-svg-contrast.mjs"],
+      "project": ["src/**/*.{ts,tsx}", "decks/**/*.tsx", "tools/**/*.mjs"],
+      "ignoreDependencies": ["puppeteer-core", "vite"]
+    },
+    "agent": {
+      "entry": [
+        "cloudflare.config.ts",
+        "mutator.config.ts",
+        "vitest.mutator.config.ts",
+        "src/worker/index.ts",
+        "src/slides/preview-entry.ts",
+        "src/slides/export-viewer.ts",
+        "runner/relay-cli.ts",
+        "runner/claude-bridge-cli.ts",
+        "runner/session-restore-cli.ts",
+        "runner/mock-claude.ts",
+        "tools/fast-path-eval.config.ts",
+        "tools/fast-path-eval.ts"
+      ],
+      "project": ["src/**/*.{ts,tsx}", "runner/**/*.ts", "tools/**/*.ts", "tests/**/*.{ts,tsx}"],
+      "ignoreDependencies": ["@cloudflare/workers-types"]
+    },
+    "infra": {
+      "entry": ["alchemy.run.ts"],
+      "project": ["*.ts", "tests/**/*.ts"]
+    }
+  }
+}

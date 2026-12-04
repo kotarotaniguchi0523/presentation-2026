@@ -1,0 +1,104 @@
+:root {
+  --suraido-font:
+    "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", "Yu Gothic", "Meiryo", system-ui, sans-serif;
+  --suraido-font-mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+}
+
+.suraido-pad {
+  position: relative;
+}
+
+.genui-streaming-cursor {
+  display: inline-block;
+  margin-left: 4px;
+  color: var(--suraido-accent);
+  animation: genui-blink 1s steps(1, end) infinite;
+}
+
+@keyframes genui-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+.genui-callout {
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 28px;
+  border-radius: 16px;
+  padding: 20px 36px;
+  font-size: var(--suraido-text);
+  font-weight: 700;
+}
+
+.genui-callout.is-accent {
+  background: var(--suraido-accent);
+  color: #ffffff;
+}
+
+.genui-callout.is-muted {
+  background: color-mix(in oklab, var(--suraido-fg) 8%, var(--suraido-bg));
+  color: var(--suraido-fg);
+}
+
+.genui-quote {
+  position: relative;
+  margin: 24px 0;
+  padding: 20px 36px;
+  border-radius: 4px 12px 12px 4px;
+  background: color-mix(in oklab, var(--suraido-fg) 6%, var(--suraido-bg));
+}
+
+.genui-quote::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  background: var(--suraido-accent);
+  border-radius: 4px 0 0 4px;
+}
+
+.genui-quote-cite {
+  margin-top: 12px;
+  font-size: 26px;
+  color: var(--suraido-muted);
+}
+
+.genui-blocked-media {
+  padding: 24px 32px;
+  border: 2px dashed var(--suraido-muted);
+  border-radius: 12px;
+  color: var(--suraido-muted);
+  font-size: 26px;
+}
+
+.genui-blocked-link {
+  text-decoration: line-through;
+  color: var(--suraido-muted);
+}
+
+.genui-table {
+  width: 100%;
+  margin-top: 24px;
+}
+
+/* Off-screen copies of every slide for layout measurement (see measure-slide.ts). */
+.genui-measure {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.genui-measure .stage {
+  contain: strict;
+}
+
+.genui-measure .step {
+  opacity: 1;
+  transition: none;
+}

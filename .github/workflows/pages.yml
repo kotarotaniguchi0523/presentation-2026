@@ -3,6 +3,12 @@ name: Deploy to GitHub Pages
 on:
   push:
     branches: [main]
+    paths:
+      - "slides/**"
+      - "package.json"
+      - "pnpm-workspace.yaml"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions: {}
@@ -23,26 +29,22 @@ jobs:
         with:
           persist-credentials: false
 
-      # Node は 24 系の固定。キャッシュの判定も lockfile だけを見る
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: voidzero-dev/setup-vp@0072dab61af1caed438a55cb90c8d6dc0dfa09ce # v1.22.0
         with:
           node-version: "24.22.1"
-          cache: npm
-          cache-dependency-path: package-lock.json
-          check-latest: false
+          cache: true
 
-      - run: npm ci
-      - run: npm run build
+      - run: vp run build:slides
 
       # スライドを PDF に焼く（ランナーに Chrome が入っている）
-      - run: npm run pdf
+      - run: vp run pdf:slides
 
       - name: Assemble the site
         run: |
           mkdir -p _site/deck
-          cp -r dist/. _site/deck/
-          cp site/index.html _site/index.html
-          cp deck.pdf _site/deck.pdf
+          cp -r slides/dist/. _site/deck/
+          cp slides/site/index.html _site/index.html
+          cp slides/deck.pdf _site/deck.pdf
 
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:

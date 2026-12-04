@@ -1,0 +1,142 @@
+{
+  "167ouavwufg": {
+    "reason": "equivalent: after a JSON parse failure json is undefined, which fails the schema check and returns on the next line anyway",
+    "where": "src/ui/useConversationSocket.ts:87:13 { return; } -> {}"
+  },
+  "177yljs7v5r": {
+    "reason": "equivalent: a request without the Worker's repository header must match no run, and any placeholder other than the real repository id fails isActiveRun the same way",
+    "where": "src/session/conversation-do.ts:91:63 \"\" -> \"Stryker was here!\""
+  },
+  "1a2zpv2juxo": {
+    "reason": "equivalent: init and the following reserveDispatch go to the same DO stub, whose calls are delivered in order, so init lands first either way",
+    "where": "src/worker/orpc.ts:257:7 await stub.init({ repositoryId: context.env.GITHUB_CENTRAL_… -> stub.init({ repositoryId: context.env.GITHUB_CENTRAL_REPO_I…"
+  },
+  "1ajrchsro9n": {
+    "reason": "equivalent: clearTimeout(null) is a no-op, so clearing without the null check behaves the same",
+    "where": "src/ui/useConversationSocket.ts:240:13 reconnectTimer !== null -> true"
+  },
+  "1itjc1h9awt": {
+    "reason": "Equivalent: a body that is not JSON becomes null or undefined, and the viewer schema rejects both alike, so the same error is thrown.",
+    "where": "src/worker/export-viewer.ts:21:79 null -> undefined"
+  },
+  "1jwq4v1ahn7": {
+    "reason": "equivalent: every other message type returned earlier and unknown types fail the schema, so only error messages reach this check",
+    "where": "src/ui/useConversationSocket.ts:182:9 msg.type === \"error\" -> true"
+  },
+  "1mse5qtvjgi": {
+    "reason": "equivalent: an unmatched /rpc path falls through to the 404 default whether or not the middleware awaits next()",
+    "where": "src/worker/app.ts:98:5 await next() -> next()"
+  },
+  "1ol9hded8nr": {
+    "reason": "equivalent: a binary frame stringifies to non-JSON and is dropped by the parse step either way",
+    "where": "src/ui/useConversationSocket.ts:221:15 typeof ev.data === \"string\" -> true"
+  },
+  "1q8e0634ia2": {
+    "reason": "equivalent: '<Deck' and '</Deck>' differ in their second character, so they never start at the same index and end === start cannot occur",
+    "where": "src/slides/deck-edit.ts:219:20 end < start -> end <= start"
+  },
+  "1sja4omp3y5": {
+    "reason": "not reachable: a browser socket is only accepted for an initialized conversation and state is never deleted",
+    "where": "src/session/conversation-do.ts:443:15 \"not_initialized\" -> \"\""
+  },
+  "1t0bxx3kto3": {
+    "reason": "equivalent: the conversation effect resets currentJsx before anything reads it, so its declared initial value is never observed",
+    "where": "src/ui/useConversationSocket.ts:43:20 \"\" -> \"Stryker was here!\""
+  },
+  "1t9xz9folth": {
+    "reason": "equivalent: a stray entry in the walked list is neither session.json nor names the session, so the kept filter drops it before anything is read",
+    "where": "runner/session-checkpoint.ts:143:33 [] -> [\"Stryker was here!\"]"
+  },
+  "1v3qt4md3xy": {
+    "reason": "equivalent: a contrast ratio exactly equal to 4.5 or 3 is not produced by 8-bit sRGB inputs in practice; the boundary is not observable",
+    "where": "src/slides/measure-slide.ts:205:11 ratio < minRatio -> ratio <= minRatio"
+  },
+  "1vpkqgkli68": {
+    "reason": "equivalent: push() already refuses issues past the per-slide cap; the loop break only stops walking elements early",
+    "where": "src/slides/measure-slide.ts:172:9 issues.length >= MAX_ISSUES_PER_SLIDE -> false"
+  },
+  "1vxa12tq741": {
+    "reason": "equivalent: the temporary file is named by a fresh random UUID, so it never exists and exclusive creation behaves as plain creation",
+    "where": "runner/session-checkpoint.ts:71:11 \"wx\" -> \"\""
+  },
+  "1wspps16yf8": {
+    "reason": "equivalent: sent pending inputs are never read again (getUnsentPendingInputs filters sent_to_runner = 0); the delete only bounds storage",
+    "where": "src/session/storage.ts:601:5 this.sql.exec(\"DELETE FROM pending_inputs WHERE sent_to_run… -> ;"
+  },
+  "220k9hxxo5v": {
+    "reason": "equivalent: the per-pass background cache only saves getComputedStyle calls; not storing recomputes the same value",
+    "where": "src/slides/measure-slide.ts:129:3 cache.set(el, resolved); -> ;"
+  },
+  "23c98gs43n1": {
+    "reason": "equivalent: push() already refuses issues past the per-slide cap; the loop break only stops walking elements early",
+    "where": "src/slides/measure-slide.ts:172:9 issues.length >= MAX_ISSUES_PER_SLIDE -> issues.length > MAX_ISSUES_PER_SLIDE"
+  },
+  "2530hm37vs3": {
+    "reason": "equivalent: cancelling the discarded response body only releases its connection; the retry waits its own delay either way and nothing observes when the cancel settles",
+    "where": "runner/session-checkpoint.ts:280:5 await res?.body?.cancel() -> res?.body?.cancel()"
+  },
+  "2akr1povuox": {
+    "reason": "equivalent: the per-pass background cache only saves getComputedStyle calls; skipping it recomputes the same value",
+    "where": "src/slides/measure-slide.ts:117:7 cache.has(el) -> false"
+  },
+  "2d4q9dqnmuu": {
+    "reason": "equivalent: the regex has no optional groups, so m[1] is always defined and the ?? fallback never runs",
+    "where": "src/slides/measure-slide.ts:61:23 \"\" -> \"Stryker was here!\""
+  },
+  "2f04w93jn1l": {
+    "reason": "equivalent: after a failed JSON.parse the line yields undefined instead of an empty string, and both are skipped by the falsy check before yielding",
+    "where": "src/worker/fast-path/providers.ts:86:13 { return \"\"; // [DONE], or a line that is not an event } -> {}"
+  },
+  "4wwfl3zi91": {
+    "reason": "equivalent: the initial lastReported only has to differ from any JSON array, which both the empty and the mutated string do",
+    "where": "src/slides/measure-slide.ts:231:22 \"\" -> \"Stryker was here!\""
+  },
+  "89b0vu0kss": {
+    "reason": "equivalent: a prefix with no '<', fence or </think> before the reply is dropped by extractModelJsx, which starts at the first '<'",
+    "where": "src/worker/fast-path/quick-edit.ts:71:14 \"\" -> \"Stryker was here!\""
+  },
+  "8ae625emdo": {
+    "reason": "equivalent: the conversation effect resets currentFinalized before anything reads it, so its declared initial value is never observed",
+    "where": "src/ui/useConversationSocket.ts:44:26 false -> true"
+  },
+  "8mnxd2v32l": {
+    "reason": "equivalent: Element.textContent is never null, so the ?? fallback never runs",
+    "where": "src/slides/measure-slide.ts:156:82 \"\" -> \"Stryker was here!\""
+  },
+  "9awda52aa1": {
+    "reason": "equivalent: the sRGB transfer function is continuous at 0.0031308 (12.92c = 1.055c^(1/2.4) - 0.055 there), so both branches agree at the boundary",
+    "where": "src/slides/measure-slide.ts:32:17 c <= 0.0031308 -> c < 0.0031308"
+  },
+  "ah0hunbkvf": {
+    "reason": "equivalent: a failed drop reads as not dropped whether the rejection maps to false or undefined; both are falsy in the message choice",
+    "where": "runner/session-checkpoint.ts:423:13 false -> undefined"
+  },
+  "dhbex61wgo": {
+    "reason": "equivalent: when a snapshot is needed every event at or below snapshot_seq has been compacted away, so querying from afterSeq returns the same rows",
+    "where": "src/session/storage.ts:541:26 needsSnapshot -> false"
+  },
+  "dvda3g6jem": {
+    "reason": "equivalent: a missing SHA-256 header must fail the hex check, and any non-hex placeholder fails it the same way",
+    "where": "src/session/conversation-do.ts:219:66 \"\" -> \"Stryker was here!\""
+  },
+  "gjotwqzdel": {
+    "reason": "equivalent: split always yields at least one element, so the channels default never applies",
+    "where": "src/slides/measure-slide.ts:62:47 \"\" -> \"Stryker was here!\""
+  },
+  "kqj9rdrwv8": {
+    "reason": "not reachable: a browser socket is only accepted for an initialized conversation and state is never deleted",
+    "where": "src/session/conversation-do.ts:444:18 \"Conversation not initialized\" -> \"\""
+  },
+  "mmc1ojeghp": {
+    "reason": "equivalent: the regex has no optional groups, so m[2] is always defined and the ?? fallback never runs",
+    "where": "src/slides/measure-slide.ts:62:21 \"\" -> \"Stryker was here!\""
+  },
+  "ts75fpo122": {
+    "reason": "equivalent: the contrast check also requires fg, so resolving the background without one is wasted work with the same result",
+    "where": "src/slides/measure-slide.ts:201:16 fg -> true"
+  },
+  "uzizp0spum": {
+    "reason": "not reachable: a browser socket is only accepted for an initialized conversation and state is never deleted",
+    "where": "src/session/conversation-do.ts:441:7 this.sendBrowser(ws, { type: \"error\", code: \"not_initialize… -> ;"
+  }
+}

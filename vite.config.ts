@@ -1,9 +1,63 @@
-import { defineConfig } from "vite";
+import { defineConfig } from "vite-plus";
 
-// There is no JSX configuration here. Vite reads jsxImportSource from tsconfig.json.
 export default defineConfig({
-  // The deck is served from a subdirectory on GitHub Pages (./deck/), so asset
-  // paths have to be relative. dev still runs at "/".
-  base: "./",
-  server: { port: Number(process.env.PORT) || 5173 },
+  staged: {
+    "*": "vp check --fix",
+  },
+  fmt: {
+    ignorePatterns: [
+      "**/dist",
+      "**/node_modules",
+      "**/.cloudflare",
+      "**/.vitest",
+      ".vite-hooks/_",
+      ".github/workflows/agent.lock.yml",
+      ".agents",
+      "apm.lock.yaml",
+      "pnpm-lock.yaml",
+      "slides/deck.pdf",
+      "_site",
+    ],
+  },
+  lint: {
+    plugins: ["typescript"],
+    categories: {
+      correctness: "error",
+      suspicious: "warn",
+    },
+    rules: {
+      "vite-plus/prefer-vite-plus-imports": "error",
+    },
+    overrides: [
+      {
+        files: ["slides/**"],
+        rules: {
+          "typescript/no-unused-vars": "warn",
+        },
+      },
+    ],
+    ignorePatterns: [
+      "**/dist",
+      "**/node_modules",
+      "**/.cloudflare",
+      "**/.vitest",
+      ".vite-hooks/_",
+      ".github",
+      ".agents",
+      "_site",
+      "slides/decks",
+      "slides/tools",
+      "tools",
+    ],
+    options: {
+      typeAware: true,
+      typeCheck: true,
+    },
+    jsPlugins: [
+      {
+        name: "vite-plus",
+        specifier: "vite-plus/oxlint-plugin",
+      },
+    ],
+  },
 });

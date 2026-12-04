@@ -1,0 +1,4 @@
+node tools/git-hook.mjs jactionlint
+vp check
+vp run knip
+node tools/git-hook.mjs betterleaks
