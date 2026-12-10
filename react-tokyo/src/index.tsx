@@ -3,6 +3,7 @@ import "suraido.js/deck.css";
 import "suraido.js/themes/olivia.css";
 import "./slides.css";
 import board from "./images/board-3teams-390.webp";
+import cover from "./images/cover-izakaya.webp";
 import lobby from "./images/lobby-3teams-390.webp";
 import qr from "./images/qr-party-game.svg";
 import result from "./images/result-3teams-390.webp";
@@ -16,15 +17,20 @@ const SITE = "party-game.r02takako.workers.dev";
 const DEMO_VIDEO = "./demo.mp4";
 
 const Cover = slide({ path: "cover" }, () => (
-  <Center class="cover">
-    <p class="kicker">React Tokyo / LT</p>
-    <h1>
-      1企画のために、
-      <br />
-      割と手の込んだアプリを作った話
-    </h1>
-    <p class="lead">谷口昂太郎</p>
-  </Center>
+  <Pad class="cover cover-photo">
+    <img class="cover-bg" src={cover} alt="" width="1920" height="1080" decoding="async" />
+    <div class="cover-text">
+      <p class="kicker">React Tokyo / LT</p>
+      <h1>
+        1企画のために、
+        <br />
+        割と手の込んだ
+        <br />
+        アプリを作った話
+      </h1>
+      <p class="lead">谷口昂太郎</p>
+    </div>
+  </Pad>
 ));
 
 const Background = slide({ path: "background" }, () => (

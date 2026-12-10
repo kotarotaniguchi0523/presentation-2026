@@ -48,6 +48,49 @@
   font-size: 36px;
 }
 
+/*
+ * The cover photo fills the whole slide, padding included. The picture is dark on the left;
+ * a gradient deepens that side so the title, kept as real text, reads at full contrast,
+ * and fades out before the people at the table.
+ */
+.cover-photo {
+  isolation: isolate;
+  overflow: hidden;
+}
+
+.cover-bg {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: right center;
+}
+
+.cover-photo::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(
+    90deg,
+    rgb(9 14 30 / 0.94) 0,
+    rgb(9 14 30 / 0.86) 30%,
+    rgb(9 14 30 / 0) 50%
+  );
+}
+
+.cover-photo h1 {
+  font-size: 80px;
+  color: #fff;
+}
+
+.cover-photo .kicker,
+.cover-photo .lead {
+  color: #e9e3dc;
+}
+
 .kicker {
   margin: 0 0 28px;
   font-size: 30px;
