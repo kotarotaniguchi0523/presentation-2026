@@ -2,6 +2,7 @@ packages:
   - slides
   - agent
   - infra
+  - react-tokyo
 
 allowBuilds:
   esbuild: true

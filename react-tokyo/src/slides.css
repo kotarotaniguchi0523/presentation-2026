@@ -1,0 +1,213 @@
+/*
+ * Every suraido.js style lives inside an @layer, so a plain selector here always wins.
+ * For colors and sizes, override the --suraido-* variables instead — they reach everything.
+ */
+
+/*
+ * A slide body is a bare <section> with height: 100% and no positioning context, so an
+ * absolutely placed illustration or box would escape it. One rule here gives every slide
+ * a box to be placed inside.
+ */
+.suraido-pad {
+  position: relative;
+}
+
+/*
+ * Type. Pinned rather than left to system-ui, so the same file renders the same way on the
+ * presenting laptop and on the venue's machine. Noto Sans JP is a variable font on Windows
+ * (weights 100–900 for real); macOS falls to Hiragino, then to whatever the OS calls a UI font.
+ * The rule behind these choices is in .agents/skills/slide-design (書体).
+ */
+:root {
+  /* the scale the skill names: 96 / 64 / 40 / 32 */
+  --suraido-h1: 96px;
+  --suraido-h2: 64px;
+  --suraido-h3: 40px;
+  --suraido-font:
+    "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", "Yu Gothic", "Meiryo", system-ui, sans-serif;
+  --suraido-font-mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+}
+
+.lead {
+  color: var(--suraido-muted);
+}
+
+/* Cover: title, then who is talking. Everything else stays out of the way. */
+.cover h1 {
+  font-size: 96px;
+  line-height: 1.24;
+  letter-spacing: -0.01em;
+  margin-bottom: 0.3em;
+}
+
+.cover h2 {
+  font-size: 72px;
+}
+
+.cover .lead {
+  font-size: 36px;
+}
+
+.kicker {
+  margin: 0 0 28px;
+  font-size: 30px;
+  letter-spacing: 0.12em;
+  color: var(--suraido-muted);
+}
+
+.meta {
+  margin-top: 28px;
+  font-size: 30px;
+  color: var(--suraido-muted);
+}
+
+/* A section divider: one line, centred, nothing else. */
+.crosshead {
+  text-align: center;
+  align-items: center;
+}
+
+.crosshead h2 {
+  font-size: 72px;
+  line-height: 1.3;
+}
+
+/* Two numbers, side by side. The one slide that is allowed to shout. */
+.big {
+  display: flex;
+  align-items: baseline;
+  gap: 48px;
+  margin-top: 32px;
+}
+
+.big b {
+  font-size: 200px;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  color: var(--suraido-accent);
+}
+
+.big span {
+  font-size: 48px;
+  color: var(--suraido-muted);
+}
+
+/* Tables: no fill, hairlines only. The first column carries the label. */
+
+/* A row of boxes joined by arrows: the shape of a thing, not a list of names. */
+.flow {
+  display: flex;
+  align-items: stretch;
+  margin: 8px 0 0;
+}
+
+.flow .node {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 22px 16px;
+  text-align: center;
+  border: 1px solid #ddd3c9;
+  border-radius: 14px;
+}
+
+.flow .node b {
+  font-size: 36px;
+  line-height: 1.25;
+}
+
+.flow .node span {
+  margin-top: 8px;
+  font-size: 30px;
+  color: var(--suraido-muted);
+}
+
+.flow .arrow {
+  display: flex;
+  align-items: center;
+  padding: 0 16px;
+  font-size: 32px;
+  color: var(--suraido-muted);
+}
+
+.flow .node.mark {
+  background: var(--suraido-accent);
+  border-color: var(--suraido-accent);
+}
+
+.flow .node.mark b {
+  color: #ffffff;
+}
+.note {
+  margin-top: 84px;
+  color: var(--suraido-muted);
+}
+
+/* A phone-sized mock of the app. Every label stays at 30px so it reads from the back. */
+
+/* On the accent fill, the second line is white too: muted grey on salmon does not read. */
+.flow .node.mark span {
+  color: #ffffff;
+}
+
+/* The architecture row: the wire in the middle is narrower than the two ends. */
+.flow.arch {
+  margin-top: 72px;
+}
+
+.flow.arch .node {
+  padding: 40px 24px;
+}
+
+.flow.arch .node.thin {
+  flex: 0.8;
+}
+
+/* Three phone screenshots side by side, as large as the slide allows. */
+.phones {
+  display: flex;
+  justify-content: center;
+  gap: 72px;
+}
+
+.phones figure {
+  margin: 0;
+  text-align: center;
+}
+
+.phones img {
+  display: block;
+  height: 640px;
+  border: 1px solid #ddd3c9;
+  border-radius: 24px;
+}
+
+.phones figcaption {
+  margin-top: 16px;
+  font-size: 30px;
+  color: var(--suraido-muted);
+}
+
+/* Code: one block, no highlighting, large enough to read from the back. */
+pre {
+  margin: 0;
+  padding: 36px 44px;
+  font-size: 28px;
+  line-height: 1.5;
+  background: color-mix(in oklab, var(--suraido-fg) 6%, transparent);
+  border-radius: 16px;
+  white-space: pre;
+}
+
+.stage pre code {
+  padding: 0;
+  font-size: 1em;
+  background: none;
+}
+
+pre.lint {
+  margin-top: 48px;
+  white-space: pre-wrap;
+  border-left: 8px solid var(--suraido-accent);
+}

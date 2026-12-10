@@ -13,6 +13,7 @@ Vite+（`vp` / `tsrs` / `tsdown`）モノレポ構成で、既存のプレゼン
 │   ├── theme/                  # 黒地テーマ（minorun-dark）
 │   ├── tools/                  # スライド計測・コントラスト検査スクリプト
 │   └── deck.pdf                # エクスポート済み PDF
+├── react-tokyo/                # React Tokyo LT（5分）のデッキ。party-game の話（suraido.js、Pages 公開対象外）
 ├── agent/                      # GitHub-native Generative Slide Agent
 │   ├── cloudflare.config.ts    # Cloudflare cf CLI 設定（staging / production モード分離 + Workers AI）
 │   ├── src/                    # protocol, slides(ingenui×suraido.js+compare), session(SQLite DO Hibernation), worker(Hono+oRPC+Workers AI), ui(Solid 2.0+@ui-sdk/solid+TanStack Router/Query+Moonshine WASM)
@@ -47,6 +48,8 @@ vp run dev:slides                # スライド開発サーバー
 vp run build:slides              # スライドビルド
 vp run pdf:slides                # slides/dist → slides/deck.pdf 書き出し
 vp run measure:slides            # 全スライド計測
+vp run dev:react-tokyo           # React Tokyo LT デッキの開発サーバー
+vp run build:react-tokyo         # React Tokyo LT デッキのビルド
 
 # Generative Slide Agent（agent/）
 vp run dev:agent                 # cf dev（Vite+ + Workers ランタイム統合開発サーバー）
