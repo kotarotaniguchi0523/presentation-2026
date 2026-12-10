@@ -1,0 +1,255 @@
+import { Step, type VNode } from "suraido.js";
+
+/**
+ * draw.io（diagrams.net）のファイルを、スライドの SVG にする。
+ *
+ * ファイルは draw.io でそのまま開いて直せる（.drawio の中身の mxGraphModel）。読むのは、ここで使う分だけ:
+ * - 箱（vertex）: 位置と大きさ、文字、fillColor / strokeColor / fontColor / fontSize / fontStyle / rounded / dashed、
+ *   align / verticalAlign（枠の名札を左上に置くため）
+ * - 線（edge）: source / target、exitX / exitY / entryX / entryY、折れ点（points）、文字、dashed、
+ *   startArrow / endArrow（none で矢印を描かない）
+ * - 独自の `step=N`: N 段目で出す（suraido.js の `<Step n={N}>` で包む）。draw.io は知らないキーを残すので、開いても消えない
+ *
+ * 図は縮めずに 1:1 で置く（viewBox と幅が同じ）。だから fontSize が、そのまま 1920x1080 のキャンバスでの文字の大きさになる。
+ */
+export function Drawio({ xml, label }: { xml: string; label: string }) {
+  const cells = parse(xml);
+  const byId = new Map(cells.map((cell) => [cell.id, cell]));
+  const boxes = cells.filter((cell) => cell.kind === "vertex");
+  const lines = cells.filter((cell) => cell.kind === "edge");
+
+  const drawn = boxes.map((box) => ({ box, rect: absolute(box, byId) }));
+  const placed = new Map(drawn.map(({ box, rect }) => [box.id, rect]));
+  const width = Math.max(...[...placed.values()].map((r) => r.x + r.w));
+  const height = Math.max(...[...placed.values()].map((r) => r.y + r.h));
+
+  return (
+    <svg
+      class="drawio"
+      viewBox={`0 0 ${width} ${height}`}
+      width={String(width)}
+      height={String(height)}
+      role="img"
+      aria-label={label}
+    >
+      <defs>
+        <marker
+          id="drawio-arrow"
+          viewBox="0 0 10 10"
+          refX="9"
+          refY="5"
+          markerUnits="userSpaceOnUse"
+          markerWidth="20"
+          markerHeight="20"
+          orient="auto-start-reverse"
+        >
+          <path d="M0 0 L10 5 L0 10 Z" fill="#2f2c2a" />
+        </marker>
+      </defs>
+      {drawn.map(({ box, rect }) => staged(box.style.step, drawBox(box, rect)))}
+      {lines.map((line) => staged(line.style.step, drawLine(line, placed)))}
+    </svg>
+  );
+}
+
+type Style = Record<string, string>;
+type Cell = {
+  id: string;
+  kind: "vertex" | "edge" | "other";
+  parent?: string;
+  value: string;
+  style: Style;
+  source?: string;
+  target?: string;
+  geometry: { x: number; y: number; w: number; h: number; points: Point[] };
+};
+type Rect = { x: number; y: number; w: number; h: number };
+type Point = { x: number; y: number };
+
+function parse(xml: string): Cell[] {
+  const doc = new DOMParser().parseFromString(xml, "application/xml");
+  return [...doc.querySelectorAll("mxCell")].map((el) => {
+    const geo = el.querySelector("mxGeometry");
+    const num = (name: string) => Number(geo?.getAttribute(name) ?? 0);
+    const points = [...(geo?.querySelectorAll("Array[as='points'] > mxPoint") ?? [])].map((p) => ({
+      x: Number(p.getAttribute("x") ?? 0),
+      y: Number(p.getAttribute("y") ?? 0),
+    }));
+    return {
+      id: el.getAttribute("id") ?? "",
+      kind:
+        el.getAttribute("vertex") === "1"
+          ? "vertex"
+          : el.getAttribute("edge") === "1"
+            ? "edge"
+            : "other",
+      parent: el.getAttribute("parent") ?? undefined,
+      value: el.getAttribute("value") ?? "",
+      style: parseStyle(el.getAttribute("style") ?? ""),
+      source: el.getAttribute("source") ?? undefined,
+      target: el.getAttribute("target") ?? undefined,
+      geometry: { x: num("x"), y: num("y"), w: num("width"), h: num("height"), points },
+    };
+  });
+}
+
+function parseStyle(style: string): Style {
+  const out: Style = {};
+  for (const part of style.split(";")) {
+    if (!part) continue;
+    const [key, value = "1"] = part.split("=");
+    out[key] = value;
+  }
+  return out;
+}
+
+/** 枠の中の箱は、枠からの相対位置で書かれている。キャンバスの上の位置に直す。 */
+function absolute(cell: Cell, byId: Map<string, Cell>): Rect {
+  const { x, y, w, h } = cell.geometry;
+  const parent = cell.parent ? byId.get(cell.parent) : undefined;
+  if (!parent || parent.kind !== "vertex") return { x, y, w, h };
+  const base = absolute(parent, byId);
+  return { x: base.x + x, y: base.y + y, w, h };
+}
+
+/** `step=N` があれば、N 段目で出す。 */
+function staged(step: string | undefined, element: VNode) {
+  return step ? <Step n={Number(step)}>{element}</Step> : element;
+}
+
+function drawBox(box: Cell, r: Rect) {
+  const s = box.style;
+  const size = Number(s.fontSize ?? 32);
+  const lines = textLines(box.value);
+  const left = s.align === "left";
+  const top = s.verticalAlign === "top";
+  const tx = left ? r.x + 24 : r.x + r.w / 2;
+  const ty = top ? r.y + 16 + size / 2 : r.y + r.h / 2 - ((lines.length - 1) * size * 1.25) / 2;
+  return (
+    <g data-cell={box.id}>
+      <rect
+        x={String(r.x)}
+        y={String(r.y)}
+        width={String(r.w)}
+        height={String(r.h)}
+        rx={s.rounded === "1" ? "14" : "0"}
+        fill={color(s.fillColor, "none")}
+        stroke={color(s.strokeColor, "#2f2c2a")}
+        stroke-width={s.strokeWidth ?? "2"}
+        stroke-dasharray={s.dashed === "1" ? "12 8" : undefined}
+      />
+      {text(lines, tx, ty, size, {
+        anchor: left ? "start" : "middle",
+        fill: color(s.fontColor, "#2f2c2a"),
+        bold: (Number(s.fontStyle ?? 0) & 1) === 1,
+      })}
+    </g>
+  );
+}
+
+function drawLine(line: Cell, placed: Map<string, Rect>) {
+  const s = line.style;
+  const from = line.source ? placed.get(line.source) : undefined;
+  const to = line.target ? placed.get(line.target) : undefined;
+  if (!from || !to) return <g />;
+  const start = anchor(from, s.exitX, s.exitY);
+  const end = anchor(to, s.entryX, s.entryY);
+  const path = [start, ...line.geometry.points, end];
+  const stroke = color(s.strokeColor, "#2f2c2a");
+  const size = Number(s.fontSize ?? 32);
+  const lines = textLines(line.value);
+  // 文字は線の上に重ねない（線が文字で切れて見える）。横の線は線の上、ほかの線は線の右に置く
+  const flat = path.length === 2 && Math.abs(start.y - end.y) < 2;
+  const center = midpoint(path);
+  const labelWidth = Math.max(0, ...lines.map((l) => measure(l, size)));
+  const mid = flat
+    ? { x: center.x, y: center.y - size * 0.8 }
+    : { x: center.x + labelWidth / 2 + 16, y: center.y };
+  return (
+    <g data-cell={line.id}>
+      <polyline
+        points={path.map((p) => `${p.x},${p.y}`).join(" ")}
+        fill="none"
+        stroke={stroke}
+        stroke-width={s.strokeWidth ?? "3"}
+        stroke-dasharray={s.dashed === "1" ? "12 8" : undefined}
+        marker-end={s.endArrow === "none" ? undefined : "url(#drawio-arrow)"}
+        marker-start={s.startArrow && s.startArrow !== "none" ? "url(#drawio-arrow)" : undefined}
+      />
+      {lines.length > 0 &&
+        text(lines, mid.x, mid.y - ((lines.length - 1) * size * 1.25) / 2, size, {
+          anchor: "middle",
+          fill: color(s.fontColor, "#2f2c2a"),
+          bold: false,
+        })}
+    </g>
+  );
+}
+
+/** 箱の上の点。draw.io と同じく 0〜1 の割合（なければ箱の真ん中）。 */
+function anchor(r: Rect, x?: string, y?: string): Point {
+  return { x: r.x + r.w * Number(x ?? 0.5), y: r.y + r.h * Number(y ?? 0.5) };
+}
+
+/** 折れ線の、長さで測った真ん中。線の文字はここに置く。 */
+function midpoint(path: Point[]): Point {
+  const segments = path
+    .slice(1)
+    .map((p, i) => ({ a: path[i], b: p, len: Math.hypot(p.x - path[i].x, p.y - path[i].y) }));
+  let rest = segments.reduce((sum, seg) => sum + seg.len, 0) / 2;
+  for (const { a, b, len } of segments) {
+    if (rest <= len) {
+      const t = len === 0 ? 0 : rest / len;
+      return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+    }
+    rest -= len;
+  }
+  return path[0];
+}
+
+/** 文字の幅のおおよそ。ASCII の文字は0.6文字ぶん、ほかは1文字ぶん。線の文字の下地の幅に使う。 */
+function measure(line: string, size: number): number {
+  const wide = line.match(/[^\x20-\x7e]/g)?.length ?? 0;
+  return (wide + (line.length - wide) * 0.6) * size;
+}
+
+/** draw.io の文字は HTML のことがある（<br> で改行）。改行だけ読み、ほかのタグは捨てる。 */
+function textLines(value: string): string[] {
+  if (!value) return [];
+  return value
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/g, " ")
+    .split("\n");
+}
+
+function text(
+  lines: string[],
+  x: number,
+  y: number,
+  size: number,
+  o: { anchor: string; fill: string; bold: boolean },
+) {
+  return (
+    <text
+      x={String(x)}
+      y={String(y)}
+      font-size={String(size)}
+      text-anchor={o.anchor}
+      dominant-baseline="central"
+      fill={o.fill}
+      font-weight={o.bold ? "700" : "400"}
+    >
+      {lines.map((line, i) => (
+        <tspan x={String(x)} dy={i === 0 ? "0" : String(size * 1.25)}>
+          {line}
+        </tspan>
+      ))}
+    </text>
+  );
+}
+
+function color(value: string | undefined, fallback: string): string {
+  if (!value || value === "default") return fallback;
+  return value;
+}

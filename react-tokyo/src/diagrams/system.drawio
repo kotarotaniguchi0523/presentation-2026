@@ -1,0 +1,61 @@
+<mxfile host="drawio">
+  <diagram id="system" name="システム構成">
+    <mxGraphModel dx="1580" dy="710" grid="1" gridSize="10" page="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="phone" value="みんなの&lt;br&gt;スマホ" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#efe8e0;strokeColor=#2f2c2a;fontSize=32;fontStyle=1;step=1" vertex="1" parent="1">
+          <mxGeometry x="0" y="70" width="220" height="290" as="geometry" />
+        </mxCell>
+        <mxCell id="cf" value="Cloudflare" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#8c8279;dashed=1;fontSize=32;fontColor=#736a62;align=left;verticalAlign=top;step=1" vertex="1" parent="1">
+          <mxGeometry x="440" y="0" width="780" height="710" as="geometry" />
+        </mxCell>
+        <mxCell id="assets" value="静的アセット" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#2f2c2a;fontSize=32;step=1" vertex="1" parent="cf">
+          <mxGeometry x="40" y="70" width="300" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="worker" value="Worker" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#2f2c2a;fontSize=32;fontStyle=1;step=1" vertex="1" parent="cf">
+          <mxGeometry x="40" y="260" width="300" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="room" value="ルーム（DO）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#b35a45;strokeColor=#b35a45;fontColor=#ffffff;fontSize=32;fontStyle=1;step=1" vertex="1" parent="cf">
+          <mxGeometry x="420" y="260" width="320" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="limit" value="Rate Limiting" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#2f2c2a;fontSize=32;step=2" vertex="1" parent="cf">
+          <mxGeometry x="40" y="450" width="300" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="analytics" value="Analytics Engine" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#2f2c2a;fontSize=32;step=2" vertex="1" parent="cf">
+          <mxGeometry x="420" y="450" width="320" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="logs" value="Workers Logs" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#efe8e0;strokeColor=#ddd3c9;fontSize=32;step=2" vertex="1" parent="cf">
+          <mxGeometry x="40" y="610" width="700" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="builds" value="Workers Builds" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#2f2c2a;fontSize=32;step=3" vertex="1" parent="cf">
+          <mxGeometry x="420" y="70" width="320" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="github" value="GitHub" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#efe8e0;strokeColor=#2f2c2a;fontSize=32;fontStyle=1;step=3" vertex="1" parent="1">
+          <mxGeometry x="1460" y="70" width="220" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="e-assets" value="画面と JS" style="endArrow=classic;html=1;fontSize=32;exitX=1;exitY=0.1724;entryX=0;entryY=0.5;step=1" edge="1" parent="1" source="phone" target="assets">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-socket" value="WebSocket" style="endArrow=classic;startArrow=classic;html=1;fontSize=32;exitX=1;exitY=0.8276;entryX=0;entryY=0.5;step=1" edge="1" parent="1" source="phone" target="worker">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-room" value="" style="endArrow=classic;startArrow=classic;html=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;step=1" edge="1" parent="1" source="worker" target="room">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-limit" value="" style="endArrow=classic;html=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;step=2" edge="1" parent="1" source="worker" target="limit">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-analytics" value="" style="endArrow=classic;html=1;exitX=1;exitY=1;entryX=0;entryY=0;step=2" edge="1" parent="1" source="worker" target="analytics">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-merge" value="マージ" style="endArrow=classic;html=1;fontSize=32;exitX=0;exitY=0.5;entryX=1;entryY=0.5;step=3" edge="1" parent="1" source="github" target="builds">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-deploy" value="デプロイ" style="endArrow=classic;html=1;fontSize=32;exitX=0;exitY=1;entryX=1;entryY=0;step=3" edge="1" parent="1" source="builds" target="worker">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

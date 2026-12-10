@@ -58,7 +58,7 @@
 .cover-photo {
   background:
     linear-gradient(90deg, rgb(9 14 30 / 0.94) 0, rgb(9 14 30 / 0.86) 30%, rgb(9 14 30 / 0) 50%),
-    url("./images/cover-izakaya.webp") right center / cover no-repeat,
+    url("./images/cover-izakaya.jpg") right center / cover no-repeat,
     rgb(9 14 30);
 }
 
@@ -370,4 +370,109 @@ pre code {
   padding: 0;
   font-size: 1em;
   background: none;
+}
+
+/* The five steps of one song. Each comes in on its own click; the number is the order. */
+ol.rules {
+  margin-top: 40px;
+  padding: 0;
+  list-style: none;
+  counter-reset: rule;
+}
+
+ol.rules li {
+  display: grid;
+  grid-template-columns: 80px 1fr;
+  column-gap: 24px;
+  margin: 0 0 28px;
+  counter-increment: rule;
+}
+
+ol.rules li::before {
+  content: counter(rule);
+  grid-row: span 2;
+  font-size: 56px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--suraido-accent);
+}
+
+ol.rules b {
+  font-size: 44px;
+  line-height: 1.2;
+}
+
+ol.rules span {
+  font-size: 32px;
+  color: var(--suraido-muted);
+}
+
+/*
+ * Mermaid diagrams, drawn by Pele. Its colours come from these variables, so the diagram
+ * matches the theme instead of carrying a palette of its own.
+ */
+.diagram {
+  /* the slide colour, not transparent: an edge label sits on a patch of it, so the line does not run through the words */
+  --pele-bg: var(--suraido-bg);
+  --pele-fg: #2f2c2a;
+  --pele-line: #2f2c2a;
+  --pele-muted: #736a62;
+  --pele-surface: #efe8e0;
+  --pele-surface-alt: #f7f1ea;
+  --pele-border: #ddd3c9;
+  --pele-accent: #b35a45;
+  --pele-font: "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", system-ui, sans-serif;
+  margin-top: 32px;
+}
+
+.diagram svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+
+/*
+ * The sequence diagram comes in one phase per click. Each phase has an invisible <Step>
+ * marker (.phase); while a marker is shown, the messages tagged with its number appear.
+ * The deck toggles the markers, so this works the same in the overview and in print.
+ */
+.phase {
+  display: none;
+}
+
+.sequence [data-phase] {
+  opacity: 0;
+  transition: opacity 0.3s;
+}
+
+.suraido-pad:has(.phase[data-phase="1"][data-shown]) .sequence [data-phase="1"],
+.suraido-pad:has(.phase[data-phase="2"][data-shown]) .sequence [data-phase="2"],
+.suraido-pad:has(.phase[data-phase="3"][data-shown]) .sequence [data-phase="3"],
+.suraido-pad:has(.phase[data-phase="4"][data-shown]) .sequence [data-phase="4"],
+.suraido-pad:has(.phase[data-phase="5"][data-shown]) .sequence [data-phase="5"] {
+  opacity: 1;
+}
+
+/* The draw.io diagram, at 1:1 so its font sizes are the real ones. */
+svg.drawio {
+  display: block;
+  margin: 24px auto 0;
+  overflow: visible;
+  font-family: var(--suraido-font);
+}
+
+/* Two lines under a diagram: what the picture means, in words. */
+ul.under {
+  margin-top: 72px;
+}
+
+/* One phone screen beside the rules: as tall as the list, at the right edge of the column. */
+img.shot-phone {
+  display: block;
+  height: 700px;
+  width: auto;
+  margin: 24px 0 0 auto;
+  border: 1px solid #ddd3c9;
+  border-radius: 24px;
 }

@@ -2,10 +2,14 @@ import { Center, Cols, deck, Pad, slide, Step } from "suraido.js";
 import "suraido.js/deck.css";
 import "suraido.js/themes/olivia.css";
 import "./slides.css";
-import board from "./images/board-3teams-390.webp";
-import lobby from "./images/lobby-3teams-390.webp";
+import system from "./diagrams/system.drawio?raw";
+import { Drawio } from "./drawio";
+import board from "./images/board-3teams.png";
+import lobby from "./images/lobby-3teams.png";
 import qr from "./images/qr-party-game.svg";
-import result from "./images/result-3teams-390.webp";
+import result from "./images/result-3teams.png";
+import singing from "./images/singing-3teams.png";
+import { drawMermaid, Mermaid } from "./mermaid";
 
 // 話す言葉は Script.md にある（suraido.js 0.4.0 にはスピーカーノートがない）
 
@@ -20,7 +24,7 @@ const Cover = slide({ path: "cover" }, () => (
     <div class="cover-text">
       <p class="kicker">React Tokyo / LT</p>
       <h1>
-        1企画のために、
+        1企画のために
         <br />
         割と手の込んだ
         <br />
@@ -33,13 +37,80 @@ const Cover = slide({ path: "cover" }, () => (
 
 const Background = slide({ path: "background" }, () => (
   <Pad>
-    <h2>懇親会で、歌詞当てがやりたかった</h2>
+    <h2>懇親会で歌詞当てがやりたかった</h2>
     <ul>
       <li>チームで「この曲の歌詞に出るワード」にコインを賭ける</li>
-      <li>曲はカラオケで流して、みんなで聞くだけ</li>
+      <li>曲はカラオケで、誰かが本当に歌う</li>
       <li>当たったワードは、オッズの倍だけコインが増える</li>
       <li>使うのは1回。飲み会の余興</li>
     </ul>
+  </Pad>
+));
+
+const Rules = slide({ path: "rules" }, () => (
+  <Pad>
+    <h2>1曲ぶんの遊び方</h2>
+    <Cols ratio="3fr 1fr">
+      <ol class="rules">
+        <Step>
+          <li>
+            <b>盤面が出る</b>
+            <span>歌手名と16のワード。曲名はまだ出ない</span>
+          </li>
+        </Step>
+        <Step>
+          <li>
+            <b>30秒で賭ける</b>
+            <span>チップは10・50・100・500。オッズは×2〜×20</span>
+          </li>
+        </Step>
+        <Step>
+          <li>
+            <b>締め切ると曲名が出る</b>
+            <span>ここで初めて答えの曲がわかる</span>
+          </li>
+        </Step>
+        <Step>
+          <li>
+            <b>カラオケで歌う</b>
+            <span>歌われたワードがみんなのスマホで光る</span>
+          </li>
+        </Step>
+        <Step>
+          <li>
+            <b>答えを開示</b>
+            <span>当たりは賭け額×オッズ。何回歌われても1回ぶん</span>
+          </li>
+        </Step>
+      </ol>
+      <img
+        class="shot-phone"
+        src={singing}
+        width="390"
+        height="844"
+        alt="カラオケ歌唱中の盤面。歌われた「君」と「笑顔」のカードが光っている"
+      />
+    </Cols>
+  </Pad>
+));
+
+const Features = slide({ path: "features" }, () => (
+  <Pad>
+    <h2>余興のわりに機能は多い</h2>
+    <Cols>
+      <ul>
+        <li>4桁の部屋番号で、各自のスマホから入る</li>
+        <li>ほかのチームの賭けもすぐ見える</li>
+        <li>司会は1人。誰でも代われる</li>
+        <li>取り消しで1つ前の局面に戻せる</li>
+      </ul>
+      <ul>
+        <li>歌のずれは±1秒・±5秒で直す</li>
+        <li>オッズが高いほどカードの色が熱い</li>
+        <li>曲名は締め切るまで画面に出さない</li>
+        <li>つなぎ直すと同じ局面に戻る</li>
+      </ul>
+    </Cols>
   </Pad>
 ));
 
@@ -60,7 +131,12 @@ const Demo = slide({ path: "demo" }, () => (
       />
       <div class="phones small">
         <img src={lobby} width="390" height="844" alt="ロビー。チームごとにメンバーが並ぶ" />
-        <img src={result} width="390" height="1358" alt="結果発表。当たったワードとチームの増減" />
+        <img
+          src={result}
+          width="390"
+          height="844"
+          alt="ラウンドの結果。当たったワードとチームの増減"
+        />
       </div>
     </Cols>
     <p id="demo-description" hidden>
@@ -79,30 +155,73 @@ const Question = slide({ path: "question" }, () => (
   </Center>
 ));
 
-const Shape = slide({ path: "shape" }, () => (
+/** 端末とルームの層。コードの置き場（src/routes・src/state と、src/server/room の infra → service → usecase → workflow → domain）のとおり。 */
+const ARCHITECTURE = `flowchart LR
+  subgraph phone[みんなのスマホ]
+    route[Router] --> atom[atom] --> view[React]
+  end
+  subgraph room[ルーム = Durable Object]
+    infra[infra] --> service[service] --> usecase[usecase] --> workflow[workflow] --> domain[domain]
+  end
+  atom <-->|WebSocket| infra`;
+
+const Architecture = slide({ path: "architecture" }, (self) => {
+  drawMermaid(self);
+  return () => (
+    <Pad>
+      <h2>正しい状態はサーバーの1か所にだけ置く</h2>
+      <Mermaid source={ARCHITECTURE} font={36} />
+      <ul class="under">
+        <li>スマホでは Router と Jotai の atom が状態を持ち、React と PixiJS は描くだけ</li>
+        <li>ルームでは workflow の XState v6 が局面を決め、Valibot が形を確かめる</li>
+      </ul>
+    </Pad>
+  );
+});
+
+/** 1曲の流れ。要件定義書の「1ラウンドの流れ」と、usecase/commands.ts・room.snapshot のとおり。 */
+const SEQUENCE = `%%{init: {"sequence": {"mirrorActors": false, "messageMargin": 22}}}%%
+sequenceDiagram
+  participant H as 司会
+  participant R as ルーム
+  participant P as みんなのスマホ
+  H->>R: 盤面を出す
+  R-->>P: 歌手名と16のワード
+  H->>R: BETスタート
+  P->>R: チップを置く
+  R-->>P: 全チームの賭け
+  Note over R: 締切+3秒のアラーム
+  R-->>P: 締め切りと曲名
+  H->>R: 同期開始
+  R-->>P: 歌われたワードを光らせる
+  H->>R: 答えを開示
+  R-->>P: 当たりと増減`;
+
+/** SEQUENCE の文（メッセージと注記）ごとの段。 */
+const SEQUENCE_PHASES = [1, 1, 2, 2, 2, 3, 3, 4, 4, 5, 5];
+
+const Sequence = slide({ path: "sequence" }, (self) => {
+  drawMermaid(self);
+  return () => (
+    <Pad>
+      <h2>1曲の流れ</h2>
+      <Mermaid source={SEQUENCE} font={37} phases={SEQUENCE_PHASES} class="sequence" />
+      {[1, 2, 3, 4, 5].map((k) => (
+        <Step n={k}>
+          <i class="phase" data-phase={String(k)} />
+        </Step>
+      ))}
+    </Pad>
+  );
+});
+
+const System = slide({ path: "system" }, () => (
   <Pad>
-    <h2>正しい状態はサーバーの1か所にだけ置く</h2>
-    <div class="flow arch">
-      <div class="node">
-        <b>みんなのスマホ</b>
-        <span>Jotai の atom + 最小の React</span>
-      </div>
-      <div class="arrow" aria-hidden="true">
-        ⇄
-      </div>
-      <div class="node thin">
-        <b>WebSocket</b>
-        <span>Valibot で形を確かめる</span>
-      </div>
-      <div class="arrow" aria-hidden="true">
-        ⇄
-      </div>
-      <div class="node mark">
-        <b>ルーム1つ</b>
-        <span>Durable Object + XState v6</span>
-      </div>
-    </div>
-    <p class="note">AI が間違えたら、人より先に機械が気づくようにする</p>
+    <h2>システム構成: Cloudflare だけで動く</h2>
+    <Drawio
+      xml={system}
+      label="システム構成図。スマホは静的アセットから画面を読み、WebSocket で Worker につなぐ。Worker はルームの Durable Object へつなぎ、Rate Limiting と Analytics Engine を使う。ログは Workers Logs に集まる。GitHub の main にマージすると Workers Builds が Worker をデプロイする。"
+    />
   </Pad>
 ));
 
@@ -111,22 +230,24 @@ const Machine = slide({ path: "machine" }, () => (
     <h2>サーバー: 局面は状態機械で決める</h2>
     <ol class="flow states">
       <li class="node">ロビー</li>
-      <li class="node">曲名表示</li>
+      <li class="node">曲待ち</li>
+      <li class="node">盤面</li>
       <li class="node mark">受付中</li>
-      <li class="node">受付終了</li>
-      <li class="node">結果発表</li>
+      <li class="node">締切</li>
+      <li class="node">開示</li>
       <li class="node">最終結果</li>
     </ol>
     <ul>
-      <li>XState v6 の機械を、Durable Object の中で動かす</li>
-      <li>締切は時計で動く。猶予3秒を過ぎたら、次の操作かアラームで締める</li>
+      <li>XState v6 の機械を Durable Object の中で動かす</li>
+      <li>締切は時計で決まる。締切+3秒のアラームか、次の操作の前に締める</li>
+      <li>歌っている間は締切の局面の中で同期の時計が進む</li>
     </ul>
   </Pad>
 ));
 
 const Model = slide({ path: "model" }, () => (
   <Pad>
-    <h2>要件から書いたモデルと、本物を突き合わせる</h2>
+    <h2>要件から書いたモデルと本物を突き合わせる</h2>
     <Cols>
       <div>
         <h3>モデルベースのテスト</h3>
@@ -151,17 +272,17 @@ const Mutation = slide({ path: "mutation" }, () => (
   <Pad>
     <h2>テストのテスト: わざとコードを壊す</h2>
     <ul>
-      <li>@mizchi/mutator が、差分のコードを少しずつ書き換える</li>
+      <li>@mizchi/mutator が差分のコードを少しずつ書き換える</li>
       <li>書き換えても全テストが通ればテストに穴がある</li>
       <li>プッシュの前に流し、生き残りが1つでもあれば止める</li>
-      <li>動きが同じ書き換えは、理由を書いて受け入れる（82件）</li>
+      <li>動きが同じ書き換えは理由を書いて受け入れる（82件）</li>
     </ul>
   </Pad>
 ));
 
 const Atoms = slide({ path: "atoms" }, () => (
   <Pad>
-    <h2>端末: 状態は atom、React は描くだけ</h2>
+    <h2>端末: 状態は atom に置き React は描くだけ</h2>
     <div class="big">
       <b>0</b>
       <span>useState の数（lint で禁止）</span>
@@ -236,13 +357,13 @@ const Lint = slide({ path: "lint" }, () => (
 
 const Docs = slide({ path: "docs" }, () => (
   <Pad>
-    <h2>文書を消して、規則にする（poteto 式）</h2>
+    <h2>文書を消して規則にする（poteto 式）</h2>
     <Cols>
       <div>
         <h3>エージェント向けの文を棚卸し</h3>
         <ul>
           <li>コードの言い換えは消す</li>
-          <li>機械で確かめられる決まりは、lint・型・テストへ</li>
+          <li>機械で確かめられる決まりは lint・型・テストへ</li>
           <li>判断だけ短く残す</li>
         </ul>
         <p class="meta">@poteto さんのプロンプト（2026-12-03）</p>
@@ -283,9 +404,13 @@ const Closing = slide({ path: "closing" }, () => (
 deck([
   Cover,
   Background,
+  Rules,
+  Features,
   Demo,
   Question,
-  Shape,
+  Architecture,
+  Sequence,
+  System,
   Machine,
   Model,
   Mutation,
