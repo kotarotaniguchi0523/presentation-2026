@@ -68,7 +68,7 @@ const Demo = slide({ path: "demo" }, () => (
 const Question = slide({ path: "question" }, () => (
   <Center class="crosshead">
     <h2>
-      書くのは、ほぼ AI。
+      コードはほぼ AI が書く。
       <br />
       手直しを少なくするには？
     </h2>
@@ -77,7 +77,7 @@ const Question = slide({ path: "question" }, () => (
 
 const Shape = slide({ path: "shape" }, () => (
   <Pad>
-    <h2>正しいのは、サーバーの1か所だけ</h2>
+    <h2>正しい状態はサーバーの1か所にだけ置く</h2>
     <div class="flow arch">
       <div class="node">
         <b>みんなのスマホ</b>
@@ -148,7 +148,7 @@ const Mutation = slide({ path: "mutation" }, () => (
     <h2>テストのテスト: わざとコードを壊す</h2>
     <ul>
       <li>@mizchi/mutator が、差分のコードを少しずつ書き換える</li>
-      <li>書き換えても全部のテストが通ったら、テストの穴</li>
+      <li>書き換えても全テストが通ればテストに穴がある</li>
       <li>プッシュの前に流し、生き残りが1つでもあれば止める</li>
       <li>動きが同じ書き換えは、理由を書いて受け入れる（82件）</li>
     </ul>
@@ -172,7 +172,7 @@ const Atoms = slide({ path: "atoms" }, () => (
 
 const Router = slide({ path: "router" }, () => (
   <Pad>
-    <h2>TanStack Router は、端末を先に</h2>
+    <h2>TanStack Router で端末を先に使う</h2>
     <ul>
       <li>トップはビルド時に事前生成（prerender）</li>
       <li>ゲームの画面は ssr: false。PixiJS と WebSocket は端末でしか動かない</li>
@@ -267,7 +267,7 @@ const Closing = slide({ path: "closing" }, () => (
   <Pad>
     <Cols ratio="3fr 2fr">
       <div>
-        <h2>手直しを減らすのは、気づける仕組み</h2>
+        <h2>気づける仕組みが手直しを減らす</h2>
         <p>型、lint、テストが止めるので、AI が自分で直す</p>
         <p class="meta">https://{SITE}/</p>
       </div>
