@@ -2,10 +2,10 @@ import { Center, Cols, deck, Pad, slide, Step } from "suraido.js";
 import "suraido.js/deck.css";
 import "suraido.js/themes/olivia.css";
 import "./slides.css";
-import board from "./images/board-3teams-390.png";
-import lobby from "./images/lobby-3teams-390.png";
+import board from "./images/board-3teams-390.webp";
+import lobby from "./images/lobby-3teams-390.webp";
 import qr from "./images/qr-party-game.svg";
-import result from "./images/result-3teams-390.png";
+import result from "./images/result-3teams-390.webp";
 
 // 話す言葉は Script.md にある（suraido.js 0.4.0 にはスピーカーノートがない）
 
@@ -43,12 +43,25 @@ const Demo = slide({ path: "demo" }, () => (
   <Pad>
     <h2>できたもの</h2>
     <Cols ratio="3fr 2fr">
-      <video class="demo" src={DEMO_VIDEO} poster={board} controls muted loop playsinline />
+      <video
+        class="demo"
+        src={DEMO_VIDEO}
+        poster={board}
+        preload="metadata"
+        controls
+        muted
+        loop
+        playsinline
+        aria-describedby="demo-description"
+      />
       <div class="phones small">
-        <img src={lobby} alt="ロビー。チームごとにメンバーが並ぶ" />
-        <img src={result} alt="結果発表。当たったワードとチームの増減" />
+        <img src={lobby} width="390" height="844" alt="ロビー。チームごとにメンバーが並ぶ" />
+        <img src={result} width="390" height="1358" alt="結果発表。当たったワードとチームの増減" />
       </div>
     </Cols>
+    <p id="demo-description" class="visually-hidden">
+      音のない動画。司会者がルームを作り、参加者が各自のスマホから入り、ワードにチップを積み、曲のあとに結果発表で当たりとチームの増減が出るまで。
+    </p>
   </Pad>
 ));
 
@@ -70,12 +83,16 @@ const Shape = slide({ path: "shape" }, () => (
         <b>みんなのスマホ</b>
         <span>Jotai の atom + 最小の React</span>
       </div>
-      <div class="arrow">⇄</div>
+      <div class="arrow" aria-hidden="true">
+        ⇄
+      </div>
       <div class="node thin">
         <b>WebSocket</b>
         <span>Valibot で形を確かめる</span>
       </div>
-      <div class="arrow">⇄</div>
+      <div class="arrow" aria-hidden="true">
+        ⇄
+      </div>
       <div class="node mark">
         <b>ルーム1つ</b>
         <span>Durable Object + XState v6</span>
@@ -88,14 +105,14 @@ const Shape = slide({ path: "shape" }, () => (
 const Machine = slide({ path: "machine" }, () => (
   <Pad>
     <h2>サーバー: 局面は状態機械で決める</h2>
-    <div class="flow states">
-      <div class="node">ロビー</div>
-      <div class="node">曲名表示</div>
-      <div class="node mark">受付中</div>
-      <div class="node">受付終了</div>
-      <div class="node">結果発表</div>
-      <div class="node">最終結果</div>
-    </div>
+    <ol class="flow states">
+      <li class="node">ロビー</li>
+      <li class="node">曲名表示</li>
+      <li class="node mark">受付中</li>
+      <li class="node">受付終了</li>
+      <li class="node">結果発表</li>
+      <li class="node">最終結果</li>
+    </ol>
     <ul>
       <li>XState v6 の機械を、Durable Object の中で動かす</li>
       <li>締切は時計で動く。猶予3秒を過ぎたら、次の操作かアラームで締める</li>
@@ -145,9 +162,11 @@ const Atoms = slide({ path: "atoms" }, () => (
       <b>0</b>
       <span>useState の数（lint で禁止）</span>
     </div>
-    <pre>{`export const cardStack = atomFamily((wordId: string) =>
+    <pre>
+      <code>{`export const cardStack = atomFamily((wordId: string) =>
   selectAtom(chipsByWord, (all) => all[wordId] ?? [], sameChips),
-);`}</pre>
+);`}</code>
+    </pre>
   </Pad>
 ));
 
@@ -167,26 +186,27 @@ const E2e = slide({ path: "e2e" }, () => (
   <Pad>
     <h2>Playwright: 何台ものスマホで遊ぶ</h2>
     <table>
+      <caption class="visually-hidden">Playwright のテストの種類と数</caption>
       <thead>
         <tr>
-          <th>種類</th>
-          <th>中身</th>
-          <th>テスト</th>
+          <th scope="col">種類</th>
+          <th scope="col">中身</th>
+          <th scope="col">テスト</th>
         </tr>
       </thead>
       <tbody>
         <tr>
-          <td>流れ</td>
+          <th scope="row">流れ</th>
           <td>司会、参加、賭け、つなぎ直し</td>
           <td>14</td>
         </tr>
         <tr>
-          <td>演出</td>
+          <th scope="row">演出</th>
           <td>コインが降る、こぼれる</td>
           <td>4</td>
         </tr>
         <tr>
-          <td>見た目</td>
+          <th scope="row">見た目</th>
           <td>画面の写真を比べる（30枚）</td>
           <td>6</td>
         </tr>
@@ -202,9 +222,11 @@ const Lint = slide({ path: "lint" }, () => (
       <li>oxlint の全カテゴリ（nursery まで）をエラーに。独自の規則も足す</li>
       <li>外してよい行は1つだけ。設定を緩めたら、フックが止める</li>
     </ul>
-    <pre class="lint">{`[state/no-react-state] src/components/X.tsx で react の useState を読み込んだ。
+    <pre class="lint">
+      <code>{`[state/no-react-state] src/components/X.tsx で react の useState を読み込んだ。
 なぜ: 端末の状態は Jotai の atom に集め、テストを atom のファイルで書く。
-代わりに: atom を足し、useAtomValue と useSetAtom で読む。`}</pre>
+代わりに: atom を足し、useAtomValue と useSetAtom で読む。`}</code>
+    </pre>
   </Pad>
 ));
 
@@ -248,7 +270,7 @@ const Closing = slide({ path: "closing" }, () => (
         <p>型、lint、テストが止めるので、AI が自分で直す</p>
         <p class="meta">https://{SITE}/</p>
       </div>
-      <img class="qr" src={qr} alt={`${SITE} への QR コード`} />
+      <img class="qr" src={qr} width="520" height="520" alt={`${SITE} への QR コード`} />
     </Cols>
   </Pad>
 ));
