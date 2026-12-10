@@ -4,8 +4,10 @@
 263c44f2bebcb1d1c521b3d6be632851c00d446f:agent/tests/session-checkpoint-runner.test.ts:private-key:248
 9f863a8a58cc297f48f4a9ef6156877787b541e9:agent/tests/session-checkpoint-runner.test.ts:generic-password:367
 
-# Modern Web Guidance (.agents/skills/modern-web-guidance): the WebCrypto guide names the algorithms
-# 'encapsulateKey', 'MLKEM768-X25519' and 'ChaCha20-Poly1305', which generic-api-key mistakes for a key.
-# Listed by fingerprint so a real secret on the same lines would still be caught.
+# Modern Web Guidance (.agents/skills/modern-web-guidance): the WebCrypto guide passes post-quantum
+# algorithm names to SubtleCrypto.supports(), which generic-api-key mistakes for a key. The first
+# version of this note quoted those names and was flagged too (the last entry). Listed by
+# fingerprint so a real secret on the same lines would still be caught.
 6ea6ea0b3624d7f5962c71032405dc099624bc40:.agents/skills/modern-web-guidance/guides/security/client-side-encryption.md:generic-api-key:187
 6ea6ea0b3624d7f5962c71032405dc099624bc40:.agents/skills/modern-web-guidance/guides/security/client-side-encryption.md:generic-api-key:201
+e2796cace84bc6d678cd343ef0f7bc8df4f9c820:.betterleaksignore:generic-api-key:8
