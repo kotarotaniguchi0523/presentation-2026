@@ -3,7 +3,6 @@ import "suraido.js/deck.css";
 import "suraido.js/themes/olivia.css";
 import "./slides.css";
 import board from "./images/board-3teams-390.webp";
-import cover from "./images/cover-izakaya.webp";
 import lobby from "./images/lobby-3teams-390.webp";
 import qr from "./images/qr-party-game.svg";
 import result from "./images/result-3teams-390.webp";
@@ -18,7 +17,6 @@ const DEMO_VIDEO = "./demo.mp4";
 
 const Cover = slide({ path: "cover" }, () => (
   <Pad class="cover cover-photo">
-    <img class="cover-bg" src={cover} alt="" width="1920" height="1080" decoding="async" />
     <div class="cover-text">
       <p class="kicker">React Tokyo / LT</p>
       <h1>
@@ -65,7 +63,7 @@ const Demo = slide({ path: "demo" }, () => (
         <img src={result} width="390" height="1358" alt="結果発表。当たったワードとチームの増減" />
       </div>
     </Cols>
-    <p id="demo-description" class="visually-hidden">
+    <p id="demo-description" hidden>
       音のない動画。司会者がルームを作り、参加者が各自のスマホから入り、ワードにチップを積み、曲のあとに結果発表で当たりとチームの増減が出るまで。
     </p>
   </Pad>
