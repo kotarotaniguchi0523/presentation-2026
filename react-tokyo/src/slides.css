@@ -211,3 +211,46 @@ pre.lint {
   white-space: pre-wrap;
   border-left: 8px solid var(--suraido-accent);
 }
+
+/* The demo video: as wide as its column, phone screenshots beside it. Until public/demo.mp4
+   exists the poster (a board screenshot) stands in. */
+video.demo {
+  display: block;
+  width: 100%;
+  max-height: 720px;
+  object-fit: contain;
+  background: #000000;
+  border-radius: 24px;
+}
+
+.phones.small {
+  gap: 36px;
+}
+
+.phones.small img {
+  height: 560px;
+}
+
+/* The phases of a room, left to right, as one row of small boxes. */
+.flow.states {
+  gap: 12px;
+  margin: 24px 0 72px;
+}
+
+.flow.states .node {
+  padding: 28px 8px;
+  font-size: 32px;
+  font-weight: 700;
+}
+
+.flow.states .node.mark {
+  color: #ffffff;
+}
+
+/* The QR code on the last slide, large enough to scan from the back of the room. */
+img.qr {
+  display: block;
+  width: 520px;
+  height: 520px;
+  margin: 0 auto;
+}

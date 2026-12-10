@@ -4,7 +4,16 @@ import "suraido.js/themes/olivia.css";
 import "./slides.css";
 import board from "./images/board-3teams-390.png";
 import lobby from "./images/lobby-3teams-390.png";
+import qr from "./images/qr-party-game.svg";
 import result from "./images/result-3teams-390.png";
+
+// 話す言葉は Script.md にある（suraido.js 0.4.0 にはスピーカーノートがない）
+
+/** 本番の URL（cloudflare.config.ts の workersDev と、アカウントの workers.dev のサブドメイン）。 */
+const SITE = "party-game.r02takako.workers.dev";
+
+/** デモ動画。public/demo.mp4 に置くと流れる。置くまでは盤面の画面写真を出す。 */
+const DEMO_VIDEO = "./demo.mp4";
 
 const Cover = slide({ path: "cover" }, () => (
   <Center class="cover">
@@ -22,81 +31,49 @@ const Background = slide({ path: "background" }, () => (
   <Pad>
     <h2>懇親会で、歌詞当てがやりたかった</h2>
     <ul>
-      <li>テレビで見た、歌詞に出るワードを当てる遊び</li>
-      <li>チームで「この曲のサビに出るワード」にコインを賭ける</li>
+      <li>チームで「この曲の歌詞に出るワード」にコインを賭ける</li>
       <li>曲はカラオケで流して、みんなで聞くだけ</li>
       <li>当たったワードは、オッズの倍だけコインが増える</li>
+      <li>使うのは1回。飲み会の余興</li>
     </ul>
   </Pad>
 ));
 
-const Screens = slide({ path: "screens" }, () => (
+const Demo = slide({ path: "demo" }, () => (
   <Pad>
     <h2>できたもの</h2>
-    <div class="phones">
-      <figure>
+    <Cols ratio="3fr 2fr">
+      <video class="demo" src={DEMO_VIDEO} poster={board} controls muted loop playsinline />
+      <div class="phones small">
         <img src={lobby} alt="ロビー。チームごとにメンバーが並ぶ" />
-        <figcaption>ロビー</figcaption>
-      </figure>
-      <figure>
-        <img src={board} alt="盤面。ワードのカードにチップを積む" />
-        <figcaption>盤面</figcaption>
-      </figure>
-      <figure>
         <img src={result} alt="結果発表。当たったワードとチームの増減" />
-        <figcaption>結果発表</figcaption>
-      </figure>
-    </div>
-  </Pad>
-));
-
-const Spreadsheet = slide({ path: "spreadsheet" }, () => (
-  <Center class="crosshead">
-    <h2>スプレッドシートでよくない？</h2>
-  </Center>
-));
-
-const Together = slide({ path: "together" }, () => (
-  <Pad>
-    <h2>全員のスマホで、同時に賭けたい</h2>
-    <p>押した瞬間にチップが飛ぶ。でも、正しいのはサーバーの台帳1つ。</p>
-    <div class="flow">
-      <div class="node">
-        <b>タップ</b>
-        <span>返事を待たずに積む</span>
       </div>
-      <div class="arrow">→</div>
-      <Step>
-        <div class="node mark">
-          <b>サーバーが受けた</b>
-          <span>そのまま確定</span>
-        </div>
-      </Step>
-      <Step>
-        <div class="arrow">or</div>
-      </Step>
-      <Step>
-        <div class="node">
-          <b>断られた</b>
-          <span>手元に戻す</span>
-        </div>
-      </Step>
-    </div>
+    </Cols>
   </Pad>
+));
+
+const Question = slide({ path: "question" }, () => (
+  <Center class="crosshead">
+    <h2>
+      書くのは、ほぼ AI。
+      <br />
+      手直しを少なくするには？
+    </h2>
+  </Center>
 ));
 
 const Shape = slide({ path: "shape" }, () => (
   <Pad>
-    <h2>形はこう</h2>
+    <h2>正しいのは、サーバーの1か所だけ</h2>
     <div class="flow arch">
       <div class="node">
         <b>みんなのスマホ</b>
-        <span>React + Jotai</span>
+        <span>Jotai の atom + 最小の React</span>
       </div>
       <div class="arrow">⇄</div>
       <div class="node thin">
         <b>WebSocket</b>
-        <span>どのワードに、いくら</span>
+        <span>Valibot で形を確かめる</span>
       </div>
       <div class="arrow">⇄</div>
       <div class="node mark">
@@ -104,104 +81,192 @@ const Shape = slide({ path: "shape" }, () => (
         <span>Durable Object + XState v6</span>
       </div>
     </div>
-    <p class="note">メッセージの形は Valibot で1か所に書き、端末とサーバーで同じものを使う</p>
+    <p class="note">AI が間違えたら、人より先に機械が気づくようにする</p>
+  </Pad>
+));
+
+const Machine = slide({ path: "machine" }, () => (
+  <Pad>
+    <h2>サーバー: 局面は状態機械で決める</h2>
+    <div class="flow states">
+      <div class="node">ロビー</div>
+      <div class="node">曲名表示</div>
+      <div class="node mark">受付中</div>
+      <div class="node">受付終了</div>
+      <div class="node">結果発表</div>
+      <div class="node">最終結果</div>
+    </div>
+    <ul>
+      <li>XState v6 の機械を、Durable Object の中で動かす</li>
+      <li>締切は時計で動く。猶予3秒を過ぎたら、次の操作かアラームで締める</li>
+    </ul>
+  </Pad>
+));
+
+const Model = slide({ path: "model" }, () => (
+  <Pad>
+    <h2>要件から書いたモデルと、本物を突き合わせる</h2>
+    <Cols>
+      <div>
+        <h3>モデルベースのテスト</h3>
+        <p>
+          @xstate/test。モデルは要件定義書から書き、実装は見ない。全部の遷移を通ったかも確かめる
+        </p>
+      </div>
+      <div>
+        <h3>オラクル</h3>
+        <p>
+          @tanstack/oracles。ランダムな操作の履歴を本物に流し、法則（残高は負にならない、など）を確かめる
+        </p>
+      </div>
+    </Cols>
+    <Step>
+      <p class="note">どの法則も気づかない書き換え（gaps）が1つでもあれば、プッシュを止める</p>
+    </Step>
+  </Pad>
+));
+
+const Mutation = slide({ path: "mutation" }, () => (
+  <Pad>
+    <h2>テストのテスト: わざとコードを壊す</h2>
+    <ul>
+      <li>@mizchi/mutator が、差分のコードを少しずつ書き換える</li>
+      <li>書き換えても全部のテストが通ったら、テストの穴</li>
+      <li>プッシュの前に流し、生き残りが1つでもあれば止める</li>
+      <li>動きが同じ書き換えは、理由を書いて受け入れる（82件）</li>
+    </ul>
   </Pad>
 ));
 
 const Atoms = slide({ path: "atoms" }, () => (
   <Pad>
-    <h2>Jotai は、atom を並べるだけ</h2>
-    <Cols ratio="3fr 2fr">
-      <pre>
-        <code>{`// 使える残高 = 残高 − 返事待ち
-const spendable = atom((get) =>
-  get(myCoins) - total(get(pendingOps)));
-
-// カードごとのチップの山
-const cardStack = atomFamily((wordId) =>
-  selectAtom(chipsByWord,
-    (byWord) => byWord.get(wordId)));`}</code>
-      </pre>
-      <ul>
-        <li>チップが1枚増えても、描き直すのはそのカードだけ</li>
-        <li>返事待ちの分は、届いたら消すだけ</li>
-      </ul>
-    </Cols>
-    <p class="note">src/client/atoms.ts を短くしたもの</p>
+    <h2>端末: 状態は atom、React は描くだけ</h2>
+    <div class="big">
+      <b>0</b>
+      <span>useState の数（lint で禁止）</span>
+    </div>
+    <pre>{`export const cardStack = atomFamily((wordId: string) =>
+  selectAtom(chipsByWord, (all) => all[wordId] ?? [], sameChips),
+);`}</pre>
   </Pad>
 ));
 
-const WhoWrote = slide({ path: "who-wrote" }, () => (
-  <Center class="crosshead">
-    <h2>で、それ全部自分で書いたの？</h2>
-  </Center>
-));
-
-const Agents = slide({ path: "agents" }, () => (
+const Router = slide({ path: "router" }, () => (
   <Pad>
-    <h2>ほぼ AI に書かせました</h2>
+    <h2>TanStack Router は、端末を先に</h2>
     <ul>
-      <li>AGENTS.md に決まりを書いても、守られたり守られなかったり</li>
-      <li>XState v6 と頼んでも、v5 の書き方で返ってくる</li>
-      <Step>
-        <li>
-          だから決まりは全部、<b>lint とテストとフック</b>にした
-        </li>
-      </Step>
-      <Step>
-        <li>止めたときの文に、なぜと代わりを書く</li>
-      </Step>
+      <li>トップはビルド時に事前生成（prerender）</li>
+      <li>ゲームの画面は ssr: false。PixiJS と WebSocket は端末でしか動かない</li>
+      <li>loader も端末で動き、localStorage の参加証を読む</li>
+      <li>部屋番号を打っている間に、先に loader を流す（preloadRoute）</li>
     </ul>
   </Pad>
 ));
 
-const NoUseState = slide({ path: "no-usestate" }, () => (
+const E2e = slide({ path: "e2e" }, () => (
   <Pad>
-    <h2>React Tokyo でこれを言うのもなんですが</h2>
-    <p>useState は lint で禁止しています。</p>
-    <Step>
-      <pre class="lint">
-        <code>{`[state/no-react-state]
-src/components/Board.tsx で react の useState を読み込んだ。
+    <h2>Playwright: 何台ものスマホで遊ぶ</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>種類</th>
+          <th>中身</th>
+          <th>テスト</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>流れ</td>
+          <td>司会、参加、賭け、つなぎ直し</td>
+          <td>14</td>
+        </tr>
+        <tr>
+          <td>演出</td>
+          <td>コインが降る、こぼれる</td>
+          <td>4</td>
+        </tr>
+        <tr>
+          <td>見た目</td>
+          <td>画面の写真を比べる（30枚）</td>
+          <td>6</td>
+        </tr>
+      </tbody>
+    </table>
+  </Pad>
+));
+
+const Lint = slide({ path: "lint" }, () => (
+  <Pad>
+    <h2>lint はガチガチ。外すのも禁止</h2>
+    <ul>
+      <li>oxlint の全カテゴリ（nursery まで）をエラーに。独自の規則も足す</li>
+      <li>外してよい行は1つだけ。設定を緩めたら、フックが止める</li>
+    </ul>
+    <pre class="lint">{`[state/no-react-state] src/components/X.tsx で react の useState を読み込んだ。
 なぜ: 端末の状態は Jotai の atom に集め、テストを atom のファイルで書く。
-代わりに: atom を足し、useAtomValue と useSetAtom で読む。`}</code>
-      </pre>
-    </Step>
-    <p class="note">止めたときの文の例。短くしたもの（lint/party.ts）</p>
+代わりに: atom を足し、useAtomValue と useSetAtom で読む。`}</pre>
+  </Pad>
+));
+
+const Docs = slide({ path: "docs" }, () => (
+  <Pad>
+    <h2>文書を消して、規則にする（poteto 式）</h2>
+    <Cols>
+      <div>
+        <h3>やったこと</h3>
+        <ul>
+          <li>言い換えは消す</li>
+          <li>確かめられる決まりは、lint とテストへ</li>
+          <li>判断だけ短く残す</li>
+        </ul>
+      </div>
+      <div class="big">
+        <b>-86%</b>
+        <span>文書 398KB → 57KB</span>
+      </div>
+    </Cols>
   </Pad>
 ));
 
 const Honest = slide({ path: "honest" }, () => (
   <Pad>
-    <h2>正直、1晩の遊びには過剰です</h2>
+    <h2>実情: 差は測れなかった</h2>
     <ul>
-      <li>状態機械、楽観表示、ミューテーションテスト、見た目の差分テスト</li>
-      <li>全部、懇親会の1企画のため</li>
-      <Step>
-        <li>でも、1回きりの遊びは、本気の道具を試すのにいちばん楽しい</li>
-      </Step>
+      <li>文書が多い・減らした・最小の3条件で、同じ課題を18回解かせた</li>
+      <li>18回とも満点。採点表が天井に張りついた</li>
+      <li>Skill は1回も開かれなかった</li>
     </ul>
+    <p class="note">「効いた」とは言えない。「消しても困らなかった」までは言える</p>
   </Pad>
 ));
 
 const Closing = slide({ path: "closing" }, () => (
-  <Center class="crosshead">
-    <h2>次の飲み会、作ってみませんか？</h2>
-    <p class="meta">github.com/kotarotaniguchi0523/party-game</p>
-  </Center>
+  <Pad>
+    <Cols ratio="3fr 2fr">
+      <div>
+        <h2>手直しを減らすのは、気づける仕組み</h2>
+        <p>型、lint、テストが止めるので、AI が自分で直す</p>
+        <p class="meta">https://{SITE}/</p>
+      </div>
+      <img class="qr" src={qr} alt={`${SITE} への QR コード`} />
+    </Cols>
+  </Pad>
 ));
 
 deck([
   Cover,
   Background,
-  Screens,
-  Spreadsheet,
-  Together,
+  Demo,
+  Question,
   Shape,
+  Machine,
+  Model,
+  Mutation,
   Atoms,
-  WhoWrote,
-  Agents,
-  NoUseState,
+  Router,
+  E2e,
+  Lint,
+  Docs,
   Honest,
   Closing,
 ]);
