@@ -58,12 +58,12 @@ const Cover = slide({ path: "cover" }, () => (
 
 const Background = slide({ path: "background" }, () => (
   <Pad>
-    <h2>懇親会で歌詞当てがやりたかった</h2>
+    <h2>忘年会で TUBE カジノがやりたかった</h2>
     <ul>
-      <li>チームで「この曲の歌詞に出るワード」にコインを賭ける</li>
-      <li>曲はカラオケで、誰かが本当に歌う</li>
-      <li>当たったワードは、オッズの倍だけコインが増える</li>
-      <li>使うのは1回。飲み会の余興</li>
+      <li>元ネタは「水曜日のダウンタウン」の TUBE カジノ</li>
+      <li>歌手ごとに使いがちな歌詞がある。TUBE なら湘南・夏・海</li>
+      <li>曲は青と夏・高嶺の花子さん・トリセツ。20代前半〜30代後半が知っている歌手から</li>
+      <li>音源をゲームに入れるのは個人利用でも許されない。だから企画チームが生で歌う</li>
     </ul>
   </Pad>
 ));
@@ -76,13 +76,13 @@ const Rules = slide({ path: "rules" }, () => (
         <Step>
           <li>
             <b>盤面が出る</b>
-            <span>歌手名と16のワード。曲名はまだ出ない</span>
+            <span>歌手名と16のワード。当たりは11で曲名はまだ出ない</span>
           </li>
         </Step>
         <Step>
           <li>
             <b>30秒で賭ける</b>
-            <span>チップは10・50・100・500。オッズは×2〜×20</span>
+            <span>オッズは歌手のイメージで×2〜×20の5段階</span>
           </li>
         </Step>
         <Step>
@@ -93,7 +93,7 @@ const Rules = slide({ path: "rules" }, () => (
         </Step>
         <Step>
           <li>
-            <b>カラオケで歌う</b>
+            <b>企画チームが歌う</b>
             <span>歌われたワードがみんなのスマホで光る</span>
           </li>
         </Step>
@@ -109,7 +109,7 @@ const Rules = slide({ path: "rules" }, () => (
         src={singing}
         width="390"
         height="844"
-        alt="カラオケ歌唱中の盤面。歌われた「君」と「笑顔」のカードが光っている"
+        alt="歌っている間の盤面。歌われた「君」と「笑顔」のカードが光っている"
       />
     </Cols>
   </Pad>
@@ -120,16 +120,16 @@ const Features = slide({ path: "features" }, () => (
     <h2>余興のわりに機能は多い</h2>
     <Cols>
       <ul>
-        <li>4桁の部屋番号で、各自のスマホから入る</li>
-        <li>ほかのチームの賭けもすぐ見える</li>
+        <li>4桁の部屋番号で入る。インストールは要らない</li>
         <li>司会は1人。誰でも代われる</li>
         <li>取り消しで1つ前の局面に戻せる</li>
+        <li>つなぎ直すと同じ局面に戻る</li>
       </ul>
       <ul>
         <li>歌のずれは±1秒・±5秒で直す</li>
-        <li>オッズが高いほどカードの色が熱い</li>
-        <li>曲名は締め切るまで画面に出さない</li>
-        <li>つなぎ直すと同じ局面に戻る</li>
+        <li>答えは開示まで端末に渡さない</li>
+        <li>弱い Wi-Fi でも点数は端末で計算</li>
+        <li>歌詞の全文と音源はどこにも持たない</li>
       </ul>
     </Cols>
   </Pad>
@@ -238,7 +238,7 @@ const Sequence = slide({ path: "sequence" }, (self) => {
 
 const System = slide({ path: "system" }, () => (
   <Pad>
-    <h2>システム構成: Cloudflare だけで動く</h2>
+    <h2>システム構成: Cloudflare の無料プランで動く</h2>
     <Drawio
       xml={system}
       label="システム構成図。スマホは静的アセットから画面を読み、WebSocket で Worker につなぐ。Worker はルームの Durable Object へつなぎ、Rate Limiting と Analytics Engine を使う。ログは Workers Logs に集まる。GitHub の main にマージすると Workers Builds が Worker をデプロイする。"
