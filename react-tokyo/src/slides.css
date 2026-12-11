@@ -581,5 +581,14 @@ table.checks {
 
 table.perf {
   width: auto;
-  margin-bottom: 80px;
+  margin-bottom: 72px;
+}
+
+table.perf td {
+  vertical-align: top;
+  white-space: nowrap;
+}
+
+table.perf td b {
+  font-size: 1.3em;
 }

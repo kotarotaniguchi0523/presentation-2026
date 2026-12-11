@@ -444,50 +444,59 @@ const Docs = slide({ path: "docs" }, (self) => {
 
 const Measure = slide({ path: "measure" }, () => (
   <Pad>
-    <h2>Chrome DevTools MCP で本番を測って直す</h2>
+    <h2>Chrome DevTools MCP で遅い所を見つける</h2>
     <table class="perf">
       <thead>
         <tr>
-          <th scope="col">項目</th>
-          <th scope="col">今</th>
-          <th scope="col">直したあと</th>
-          <th scope="col">状態</th>
+          <th scope="col">見つけた所</th>
+          <th scope="col">計測した値</th>
+          <th scope="col">条件</th>
         </tr>
       </thead>
       <tbody>
         <tr>
           <th scope="row">トップの表示（LCP）</th>
-          <td>3.0秒</td>
           <td>
-            <b>1.6秒（−47%）</b>
+            <b>3.0秒</b>
+            <br />
+            絵を先に読むと 1.6秒
           </td>
-          <td>検証済み</td>
+          <td>Fast 3G と CPU 4倍の遅さ</td>
         </tr>
         <tr>
-          <th scope="row">カードが光るたびの通信量</th>
-          <td>44KB</td>
+          <th scope="row">演出ごとの WebSocket 送信量</th>
           <td>
-            <b>約1KB（−97%）</b>
+            <b>ルーム全体で約45KB</b>
+            <br />
+            賭けを集計すると約3KB
+            <br />
+            差分だけ送れば約60B
           </td>
-          <td>見込み</td>
+          <td>296回賭けたあと</td>
         </tr>
         <tr>
-          <th scope="row">メモリリーク</th>
-          <td>10分で +760KB</td>
+          <th scope="row">画面から外れた DOM</th>
           <td>
-            <b>0</b>
+            <b>19個 → 897個</b>
+            <br />
+            ルーターのスクロール復元が
+            <br />
+            持ち続けていた
           </td>
-          <td>見込み</td>
+          <td>
+            遅くせずに7ラウンド
+            <br />
+            ダイアログの開閉20回
+          </td>
         </tr>
       </tbody>
     </table>
     <Step>
-      <ul>
-        <li>Claude 5つと Codex で同時に測り 見つけた所を直している</li>
-        <li>LCP は initScript で preload を差し込み 本番を変えずに確かめた</li>
-        <li>6台の同時接続と10分の連続プレイを自動で回し 通信量とリークを見つけた</li>
-      </ul>
-      <p class="note">Fast 3G と CPU 4倍の遅さで計測 見込みは実測をもとにした試算で 本番に出す前</p>
+      <p class="note">
+        1.6秒は 本番の画面に先読みを差し込んで確かめた値
+        <br />
+        直したコードはまだ本番に出していない 出したら測り直す
+      </p>
     </Step>
   </Pad>
 ));

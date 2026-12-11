@@ -74,9 +74,9 @@ AI 向けの文書も @poteto さんのやり方で86%減らしました。同�
 
 出典: https://x.com/poteto/status/2128595523787431957
 
-## 16. Chrome DevTools MCP で本番を測って直す
+## 16. Chrome DevTools MCP で遅い所を見つける
 
-速さは Chrome DevTools MCP で本番を測りました。Claude 5つと Codex で同時に測っています。遅い回線でトップの表示に3秒かかっていて、LCP の絵を先に読ませると1.6秒になりました。これは本番を変えずに確かめています。6台の同時接続と10分の連続プレイも自動で回して、通信量とメモリリークを見つけました。この2つの数字は試算で、本番に出すのを待っています。
+速さは Chrome DevTools MCP で本番を測り、遅い所を3つ見つけました。遅い回線でトップの表示に3秒かかっていて、絵を先に読ませると1.6秒になります。演出のたびにルーム全体の約45KBを送っていて、光ったカードの差分だけなら約60Bで済みます。画面から外れた DOM もルーターのスクロール復元が持ち続けて19個から897個に増えていました。直したコードはまだ本番に出していないので、出したら測り直します。
 
 ## 17. Rolldown の Build Report で JS の中身を見る
 
@@ -96,43 +96,44 @@ JS の中身は Rolldown の Build Report で見ました。コーディング�
 
 party-game の main と、party-game を作った開発セッションに確かめた内容です。
 
-| スライド | 内容                                                    | 出どころ                                                                                                                                                                 |
-| -------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 2        | 忘年会、TUBE カジノ、生で歌う理由                       | 谷口さんの説明（12/11）                                                                                                                                                  |
-| 3        | 16のワード、30秒                                        | `src/data/*.json`、ロビーの初期設定、開発セッションの回答                                                                                                                |
-| 6        | 状態はルームだけ、スマホは atom                         | `src/server/room/`、`src/client/atoms.ts`                                                                                                                                |
-| 7        | 無料プラン                                              | `docs/requirements.md`「作り方と無料プラン」                                                                                                                             |
-| 7        | Worker・DO・Rate Limiting・Analytics Engine             | `src/server.ts`、`cloudflare.config.ts`、開発セッションの回答（R2 は使っていない）                                                                                       |
-| 7        | インフラは Cloudflare の MCP で AI が作り、人は承認する | 谷口さんの言葉（12/11）                                                                                                                                                  |
-| 7        | アイコンと図の描き方                                    | Cloudflare のドキュメントのアイコン（cloudflare-docs の `src/icons`、CC BY 4.0）と、Cloudflare の Reference Architecture の図。詳しくは `src/icons/cloudflare/README.md` |
-| 8        | Analytics Engine に1件1点、Logs は同じ原因で1分3行      | `src/server/telemetry.server.ts` と `src/server/reports.server.ts` の冒頭の説明、`cloudflare.config.ts` の `REPORT_DETAIL_LIMITER`                                       |
-| 9        | 選んだ理由、server function、ssr: false                 | 理由は谷口さんの言葉（12/11）。`src/server/rooms.functions.ts`、`vite.config.ts`、`src/routes/room.$code.tsx`                                                            |
-| 10       | XState のモデルは要件から、全遷移                       | `test/model/room.model.test.ts` の冒頭の説明と `assertTestCoverage`                                                                                                      |
-| 10       | オラクルは要件から書いた純粋な関数                      | `test/oracles/`                                                                                                                                                          |
-| 10       | Tear が見るもの                                         | `tear/` の2つのモデル（party-game PR #11）                                                                                                                               |
-| 11       | 壊して試す仕組み                                        | `@mizchi/mutator` の README と、入れた開発セッションの記録                                                                                                               |
-| 11       | 43.9% → 51.6%、90件残った                               | 12/6 に入れた開発セッションの記録（src 全体、テストを21ファイル足したあと）                                                                                              |
-| 11       | CI で8分半、コミット前45秒、プッシュ前240秒             | 開発セッションの記録、`.vite-hooks/pre-commit` と `.vite-hooks/pre-push`（`--time-budget 240`）                                                                          |
-| 12       | 24種のうち21種、歌唱中の3種                             | コミット 20c8615 の説明（種類の番号を 0〜20 から選んでいた）                                                                                                             |
-| 12       | 抜け16件                                                | 開発セッションの回答                                                                                                                                                     |
-| 12       | CI でだけ落ちた画面テスト                               | コミット e3078db の説明（見えないラジオボタンを force: true で押し、別の歌手が選ばれていた）                                                                             |
-| 13       | Tear と OpenCode の開発者                               | `@anomaly/tear` 0.3.0 の README（github.com/anomalyco/tear）と谷口さんの言葉。作者に jlongster と thdxr がいる                                                           |
-| 13       | 端末3台、偽の WebSocket、400回中15回                    | party-game のコミット ebfe48a と 359b1eb の説明（PR #11、12/11 15:11 JST にマージ）                                                                                      |
-| 14       | 全カテゴリ、外せるのは1行                               | `lint/config.ts`、`lint/allowed-disables.ts`                                                                                                                             |
-| 14       | 承認をやめた、21か所                                    | 谷口さんの言葉（12/10）、コミット beed789（PR #8）、開発セッションの回答                                                                                                 |
-| 14       | ロックファイルを AI のコミットは変えられない            | `scripts/check-lint-guard.ts`、`lint/config-lock.json`                                                                                                                   |
-| 15       | 398KB → 57KB（86.5%）、18回とも同じ点                   | `docs/agent-text-audit.md`（コミット 2690379）の1節、4.7節、5節                                                                                                          |
-| 16       | 計測の条件、3つの数字、検証済みと見込みの区別           | 谷口さんがまとめた計測の結果（12/11）。表の「検証済み」「見込み」は谷口さんの書いたとおり                                                                                |
-| 16       | LCP の内訳と preload の効果                             | 速度改善の開発セッションの計測（Fast 3G、CPU 4倍、390×844）                                                                                                              |
-| 17       | Build Report の仕組み                                   | rolldown.rs の「Build Report」の説明（実験的な機能、Rolldown 1.3.0 から）                                                                                                |
-| 17       | 最初の JS の内訳、147KB → 137KB                         | 速度改善の開発セッションの Build Report の出力                                                                                                                           |
-| 18       | perf-kit の仕組み                                       | rolldown.rs の「perf-kit」の説明                                                                                                                                         |
-| 18       | 1.77秒 → 1.07秒                                         | 速度改善の開発セッションの手元の計測。party-game PR #12 でまだマージしていない                                                                                           |
-| 19       | URL                                                     | `cloudflare.config.ts`（workers.dev）と、Cloudflare のアカウントの workers.dev のサブドメイン                                                                            |
+| スライド | 内容                                                                                                | 出どころ                                                                                                                                                                 |
+| -------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 2        | 忘年会、TUBE カジノ、生で歌う理由                                                                   | 谷口さんの説明（12/11）                                                                                                                                                  |
+| 3        | 16のワード、30秒                                                                                    | `src/data/*.json`、ロビーの初期設定、開発セッションの回答                                                                                                                |
+| 6        | 状態はルームだけ、スマホは atom                                                                     | `src/server/room/`、`src/client/atoms.ts`                                                                                                                                |
+| 7        | 無料プラン                                                                                          | `docs/requirements.md`「作り方と無料プラン」                                                                                                                             |
+| 7        | Worker・DO・Rate Limiting・Analytics Engine                                                         | `src/server.ts`、`cloudflare.config.ts`、開発セッションの回答（R2 は使っていない）                                                                                       |
+| 7        | インフラは Cloudflare の MCP で AI が作り、人は承認する                                             | 谷口さんの言葉（12/11）                                                                                                                                                  |
+| 7        | アイコンと図の描き方                                                                                | Cloudflare のドキュメントのアイコン（cloudflare-docs の `src/icons`、CC BY 4.0）と、Cloudflare の Reference Architecture の図。詳しくは `src/icons/cloudflare/README.md` |
+| 8        | Analytics Engine に1件1点、Logs は同じ原因で1分3行                                                  | `src/server/telemetry.server.ts` と `src/server/reports.server.ts` の冒頭の説明、`cloudflare.config.ts` の `REPORT_DETAIL_LIMITER`                                       |
+| 9        | 選んだ理由、server function、ssr: false                                                             | 理由は谷口さんの言葉（12/11）。`src/server/rooms.functions.ts`、`vite.config.ts`、`src/routes/room.$code.tsx`                                                            |
+| 10       | XState のモデルは要件から、全遷移                                                                   | `test/model/room.model.test.ts` の冒頭の説明と `assertTestCoverage`                                                                                                      |
+| 10       | オラクルは要件から書いた純粋な関数                                                                  | `test/oracles/`                                                                                                                                                          |
+| 10       | Tear が見るもの                                                                                     | `tear/` の2つのモデル（party-game PR #11）                                                                                                                               |
+| 11       | 壊して試す仕組み                                                                                    | `@mizchi/mutator` の README と、入れた開発セッションの記録                                                                                                               |
+| 11       | 43.9% → 51.6%、90件残った                                                                           | 12/6 に入れた開発セッションの記録（src 全体、テストを21ファイル足したあと）                                                                                              |
+| 11       | CI で8分半、コミット前45秒、プッシュ前240秒                                                         | 開発セッションの記録、`.vite-hooks/pre-commit` と `.vite-hooks/pre-push`（`--time-budget 240`）                                                                          |
+| 12       | 24種のうち21種、歌唱中の3種                                                                         | コミット 20c8615 の説明（種類の番号を 0〜20 から選んでいた）                                                                                                             |
+| 12       | 抜け16件                                                                                            | 開発セッションの回答                                                                                                                                                     |
+| 12       | CI でだけ落ちた画面テスト                                                                           | コミット e3078db の説明（見えないラジオボタンを force: true で押し、別の歌手が選ばれていた）                                                                             |
+| 13       | Tear と OpenCode の開発者                                                                           | `@anomaly/tear` 0.3.0 の README（github.com/anomalyco/tear）と谷口さんの言葉。作者に jlongster と thdxr がいる                                                           |
+| 13       | 端末3台、偽の WebSocket、400回中15回                                                                | party-game のコミット ebfe48a と 359b1eb の説明（PR #11、12/11 15:11 JST にマージ）                                                                                      |
+| 14       | 全カテゴリ、外せるのは1行                                                                           | `lint/config.ts`、`lint/allowed-disables.ts`                                                                                                                             |
+| 14       | 承認をやめた、21か所                                                                                | 谷口さんの言葉（12/10）、コミット beed789（PR #8）、開発セッションの回答                                                                                                 |
+| 14       | ロックファイルを AI のコミットは変えられない                                                        | `scripts/check-lint-guard.ts`、`lint/config-lock.json`                                                                                                                   |
+| 15       | 398KB → 57KB（86.5%）、18回とも同じ点                                                               | `docs/agent-text-audit.md`（コミット 2690379）の1節、4.7節、5節                                                                                                          |
+| 16       | LCP 3.0秒、先読みで1.6秒、Fast 3G と CPU 4倍                                                        | 谷口さんがまとめた計測の結果（12/11）。1.6秒は本番の画面に先読みを差し込んで確かめた値                                                                                   |
+| 16       | ルーム全体で約45KB、集計で約3KB、差分で約60B、296回賭けたあと                                       | 谷口さんの指摘（12/11）                                                                                                                                                  |
+| 16       | 画面から外れた DOM が19個から897個、スクロール復元が原因、遅くせずに7ラウンドとダイアログの開閉20回 | 谷口さんの指摘（12/11）                                                                                                                                                  |
+| 17       | Build Report の仕組み                                                                               | rolldown.rs の「Build Report」の説明（実験的な機能、Rolldown 1.3.0 から）                                                                                                |
+| 17       | 最初の JS の内訳、147KB → 137KB                                                                     | 速度改善の開発セッションの Build Report の出力                                                                                                                           |
+| 18       | perf-kit の仕組み                                                                                   | rolldown.rs の「perf-kit」の説明                                                                                                                                         |
+| 18       | 1.77秒 → 1.07秒                                                                                     | 速度改善の開発セッションの手元の計測。party-game PR #12 でまだマージしていない                                                                                           |
+| 19       | URL                                                                                                 | `cloudflare.config.ts`（workers.dev）と、Cloudflare のアカウントの workers.dev のサブドメイン                                                                            |
 
 ## 確かめていないこと
 
 - 12枚目の「抜け16件」は開発セッションの回答だけが出どころで、検査の出力は見ていない。
 - 7枚目のインフラの話は谷口さんの言葉どおりで、MCP で作った資源の一覧は確かめていない。
-- 16枚目の通信量とメモリリークの数字は見込みで、本番にはまだ出ていない。
+- 16枚目の直したコードは本番に出ていない。出たあとに測り直した値は入っていない。
 - 18枚目の数字と React Compiler の Oxc 版は party-game PR #12 にあり、まだマージしていない。数字はマージまでに変わるかもしれない。
