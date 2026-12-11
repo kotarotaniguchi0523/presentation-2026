@@ -475,18 +475,18 @@ const Measure = slide({ path: "measure" }, () => (
           <td>296回賭けたあと</td>
         </tr>
         <tr>
-          <th scope="row">画面から外れた DOM</th>
+          <th scope="row">操作のたびに増える DOM</th>
           <td>
-            <b>19個 → 897個</b>
+            直す前 <b>228個 → 589個</b>
             <br />
-            ルーターのスクロール復元が
+            直したあと 203個 → 131個
             <br />
-            持ち続けていた
+            原因はルーターのスクロール復元
           </td>
           <td>
-            遅くせずに7ラウンド
+            選ぶ操作20回の前と後
             <br />
-            ダイアログの開閉20回
+            CPU 4倍の遅さ
           </td>
         </tr>
       </tbody>
@@ -495,7 +495,7 @@ const Measure = slide({ path: "measure" }, () => (
       <p class="note">
         1.6秒は 本番の画面に先読みを差し込んで確かめた値
         <br />
-        直したコードはまだ本番に出していない 出したら測り直す
+        直したあとの DOM は 本番に出す前のコードで測った値
       </p>
     </Step>
   </Pad>
@@ -533,7 +533,7 @@ const PerfKit = slide({ path: "perf-kit" }, () => (
       <span>トップの LCP（手元の計測）</span>
     </div>
     <Step>
-      <p class="note">この変更と React Compiler の Oxc 版は まだマージしていない</p>
+      <p class="note">この変更と React Compiler の Oxc 版は 12/11 にマージした</p>
     </Step>
   </Pad>
 ));
