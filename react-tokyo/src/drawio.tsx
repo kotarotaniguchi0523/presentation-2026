@@ -14,6 +14,7 @@ const ICONS = import.meta.glob<string>("./icons/cloudflare/*.svg", {
  * - 箱（vertex）: 位置と大きさ、文字、fillColor / strokeColor / fontColor / fontSize / fontStyle / rounded / dashed、
  *   align / verticalAlign（枠の名札を左上に置くため）
  * - 線（edge）: source / target、exitX / exitY / entryX / entryY、折れ点（points）、文字、dashed、
+ *   strokeColor / strokeWidth / fontColor（矢印の先も線の色になる）、
  *   startArrow / endArrow（none で矢印を描かない）
  * - 線の文字の位置: mxGeometry の中の `<mxPoint as="offset">`（線の真ん中からのずれ。draw.io と同じ）
  * - 独自のキー。draw.io は知らないキーを残すので、開いても消えない
@@ -44,18 +45,20 @@ export function Drawio({ xml, label }: { xml: string; label: string }) {
       aria-label={label}
     >
       <defs>
-        <marker
-          id="drawio-arrow"
-          viewBox="0 0 10 10"
-          refX="9"
-          refY="5"
-          markerUnits="userSpaceOnUse"
-          markerWidth="20"
-          markerHeight="20"
-          orient="auto-start-reverse"
-        >
-          <path d="M1 1 L9 5 L1 9" fill="none" stroke="#2f2c2a" stroke-width="1.6" />
-        </marker>
+        {[...new Set(lines.map((line) => lineColor(line.style)))].map((stroke) => (
+          <marker
+            id={arrowId(stroke)}
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerUnits="userSpaceOnUse"
+            markerWidth="20"
+            markerHeight="20"
+            orient="auto-start-reverse"
+          >
+            <path d="M1 1 L9 5 L1 9" fill="none" stroke={stroke} stroke-width="1.6" />
+          </marker>
+        ))}
       </defs>
       {drawn.map(({ box, rect }) => staged(box.style.step, drawBox(box, rect)))}
       {lines.map((line) => staged(line.style.step, drawLine(line, placed)))}
@@ -246,7 +249,7 @@ function drawLine(line: Cell, placed: Map<string, Rect>) {
   const start = anchor(from, s.exitX, s.exitY);
   const end = anchor(to, s.entryX, s.entryY);
   const path = [start, ...line.geometry.points, end];
-  const stroke = color(s.strokeColor, "#2f2c2a");
+  const stroke = lineColor(s);
   const size = Number(s.fontSize ?? 32);
   const lines = textLines(line.value);
   // 文字は線の上に重ねない（線が文字で切れて見える）。横の線は線の上、ほかの線は線の右に置く
@@ -267,8 +270,10 @@ function drawLine(line: Cell, placed: Map<string, Rect>) {
         stroke={stroke}
         stroke-width={s.strokeWidth ?? "3"}
         stroke-dasharray={s.dashed === "1" ? "12 8" : undefined}
-        marker-end={s.endArrow === "none" ? undefined : "url(#drawio-arrow)"}
-        marker-start={s.startArrow && s.startArrow !== "none" ? "url(#drawio-arrow)" : undefined}
+        marker-end={s.endArrow === "none" ? undefined : `url(#${arrowId(stroke)})`}
+        marker-start={
+          s.startArrow && s.startArrow !== "none" ? `url(#${arrowId(stroke)})` : undefined
+        }
       />
       {lines.length > 0 &&
         text(lines, mid.x, mid.y - ((lines.length - 1) * size * 1.25) / 2, size, {
@@ -356,6 +361,16 @@ function text(
       })}
     </text>
   );
+}
+
+/** 線の色。矢印の先も同じ色にする。 */
+function lineColor(s: Style): string {
+  return color(s.strokeColor, "#2f2c2a");
+}
+
+/** 線の色ごとの矢印の先の id（#2f2c2a → drawio-arrow-2f2c2a）。 */
+function arrowId(stroke: string): string {
+  return `drawio-arrow-${stroke.replace(/[^0-9a-z]/gi, "")}`;
 }
 
 function color(value: string | undefined, fallback: string): string {

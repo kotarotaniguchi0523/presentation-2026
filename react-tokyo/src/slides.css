@@ -57,7 +57,7 @@
  */
 .cover-photo {
   background:
-    linear-gradient(90deg, rgb(9 14 30 / 0.94) 0, rgb(9 14 30 / 0.86) 30%, rgb(9 14 30 / 0) 50%),
+    linear-gradient(90deg, rgb(9 14 30 / 0.94) 0, rgb(9 14 30 / 0.86) 36%, rgb(9 14 30 / 0) 58%),
     url("./images/cover-izakaya.jpg") right center / cover no-repeat,
     rgb(9 14 30);
 }
@@ -70,6 +70,13 @@
 .cover-photo .kicker,
 .cover-photo .lead {
   color: #e9e3dc;
+}
+
+/* The talk in one line, under the title. */
+.cover-photo .sub {
+  margin: 24px 0 0;
+  font-size: 40px;
+  color: #ffffff;
 }
 
 .kicker {
@@ -225,16 +232,16 @@ pre {
 }
 
 pre.lint {
-  margin-top: 72px;
+  margin-top: 48px;
+  font-size: 32px;
   white-space: pre-wrap;
   border-left: 8px solid var(--suraido-accent);
 }
 
 /*
- * The demo: the video and two screens, side by side and as tall as the slide allows. The
- * screens are cut to the part worth reading (the room and its teams, the round's result), so
- * the words on them are large enough to read. Until public/demo.mp4 exists the poster (a
- * board screenshot) stands in, at the phone's shape.
+ * The demo: the video and the lobby, side by side and as tall as the slide allows. The video
+ * plays by itself on a loop, with no sound and no controls, so the slide needs no click. Until
+ * public/demo.mp4 exists the poster (a board screenshot) stands in, at the phone's shape.
  */
 .phones.demo {
   gap: 48px;
@@ -432,28 +439,6 @@ ol.rules span {
   margin: 0 auto;
 }
 
-/*
- * The sequence diagram comes in one phase per click. Each phase has an invisible <Step>
- * marker (.phase); while a marker is shown, the messages tagged with its number appear.
- * The deck toggles the markers, so this works the same in the overview and in print.
- */
-.phase {
-  display: none;
-}
-
-.sequence [data-phase] {
-  opacity: 0;
-  transition: opacity 0.3s;
-}
-
-.suraido-pad:has(.phase[data-phase="1"][data-shown]) .sequence [data-phase="1"],
-.suraido-pad:has(.phase[data-phase="2"][data-shown]) .sequence [data-phase="2"],
-.suraido-pad:has(.phase[data-phase="3"][data-shown]) .sequence [data-phase="3"],
-.suraido-pad:has(.phase[data-phase="4"][data-shown]) .sequence [data-phase="4"],
-.suraido-pad:has(.phase[data-phase="5"][data-shown]) .sequence [data-phase="5"] {
-  opacity: 1;
-}
-
 /* The draw.io diagram, at 1:1 so its font sizes are the real ones. */
 svg.drawio {
   display: block;
@@ -467,43 +452,115 @@ ul.under {
   margin-top: 72px;
 }
 
-/* The board during a song, beside the rules: cut to the 16 cards so their words read, at the right edge of the column. */
+/* The board during a song, beside the rules: cut to the 16 cards so their words read, as wide as its column. */
 img.shot-phone {
   display: block;
-  height: 760px;
-  width: auto;
+  width: 100%;
+  height: auto;
+  max-height: 760px;
+  object-fit: contain;
   margin: 24px 0 0 auto;
   border: 1px solid #ddd3c9;
   border-radius: 24px;
 }
 
-/* The source of a slide: a readable URL and a QR code, pinned to the bottom of the padding box. */
-.source {
+/*
+ * The source of a slide: a preview of the post, drawn in the slide (an X embed needs the
+ * venue's network). The whole card links to the post. Pinned to the bottom of the padding box.
+ */
+.post-card {
   position: absolute;
   left: 120px;
   bottom: 96px;
   display: flex;
-  align-items: center;
-  gap: 40px;
+  flex-direction: column;
+  gap: 12px;
+  width: 980px;
+  padding: 28px 36px;
+  background: #ffffff;
+  border: 1px solid #ddd3c9;
+  border-radius: 24px;
+  color: var(--suraido-fg);
+  text-decoration: none;
 }
 
-.source p {
+.post-head {
   display: flex;
-  flex-direction: column;
-  margin: 0;
+  align-items: baseline;
+  gap: 20px;
   font-size: 32px;
-  line-height: 1.5;
+}
+
+.post-head span {
   color: var(--suraido-muted);
 }
 
-.source a {
-  color: var(--suraido-fg);
+.post-text {
+  font-size: 32px;
+  line-height: 1.5;
+}
+
+.post-link {
+  font-size: 30px;
+  color: var(--suraido-muted);
   text-decoration: underline;
   text-underline-offset: 0.2em;
 }
 
-img.qr-small {
-  display: block;
-  width: 220px;
-  height: 220px;
+/* The one line a slide is about, in the accent colour. */
+.point {
+  margin: 56px 0 72px;
+  font-size: 48px;
+  font-weight: 700;
+  color: var(--suraido-accent);
+}
+
+/* A package name standing on its own above its bullets. */
+.pkg {
+  margin: 0 0 12px;
+  font-size: 36px;
+}
+
+.pkg code {
+  font-family: var(--suraido-font-mono);
+}
+
+/* The three conditions of the audit: short rows, numbers lined up. */
+table.result {
+  width: auto;
+  margin-top: 72px;
+}
+
+table.result :is(th, td):nth-child(2) {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The conclusion of a slide, boxed in the accent colour. */
+.conclusion {
+  align-self: center;
+  justify-self: start;
+  margin: 72px 0 0;
+  padding: 24px 36px;
+  font-size: 44px;
+  font-weight: 700;
+  line-height: 1.4;
+  border-left: 12px solid var(--suraido-accent);
+  background: color-mix(in oklab, var(--suraido-accent) 10%, transparent);
+}
+
+/* A library's logo, just before its name, as tall as the letters. */
+img.logo {
+  display: inline-block;
+  height: 1em;
+  width: auto;
+  margin-right: 0.3em;
+  vertical-align: -0.14em;
+}
+
+/* A logo that carries the name stands in for the word, so it sits on the baseline without a gap after it. */
+img.logo.word {
+  height: 0.95em;
+  margin: 0 0.15em;
+  vertical-align: -0.1em;
 }

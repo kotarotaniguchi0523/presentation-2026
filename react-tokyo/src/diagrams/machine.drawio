@@ -1,8 +1,10 @@
 <mxfile host="drawio">
   <!--
-    要件定義書（docs/requirements.md の元の文書）の「ルームの状態遷移 · 9つの状態（デモを含む）」の図を、
-    同じ並び、同じ矢印、同じ文字で写したもの。座標は元の図（760x372）の 2.3 倍。
-    実線はふつうの進み方、点線は取り消しと中断。
+    ルームの状態遷移。docs/requirements.md の「ルーム（ゲーム全体）の状態」の遷移表と同じ状態と矢印。
+    並びは要件定義書の図（760x372）に合わせて 2.3 倍し、12/10 に増えた「歌唱中」を右下に足した。
+    要件定義書の状態の名前は「曲名表示」のままだが、12/10 から端末に出るのは盤面だけなので、図では「盤面表示」と書く。
+    同期を使わずに締切から開示へ進む矢印（案）は、図を読みやすくするために省いた。
+    濃い実線はふつうの進み方、赤い太線は人が押さずに進むところ（締切）、灰色はデモと、取り消しと中断。
     この図は draw.io で開いて直せる。
   -->
   <diagram id="machine" name="ルームの状態遷移">
@@ -13,19 +15,22 @@
         <mxCell id="lobby" value="ロビー&lt;br&gt;チームが参加" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#8c8279;strokeWidth=2;fontColor=#2f2c2a;fontSize=34;fontStyle=1;subColor=#5e5650;subSize=30" vertex="1" parent="1">
           <mxGeometry x="0" y="60" width="323" height="120" as="geometry" />
         </mxCell>
-        <mxCell id="demo" value="デモ&lt;br&gt;本番とは別の練習" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#8c8279;strokeWidth=2;fontColor=#2f2c2a;fontSize=34;fontStyle=1;subColor=#5e5650;subSize=30" vertex="1" parent="1">
+        <mxCell id="demo" value="デモ&lt;br&gt;本番とは別の練習" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#b5aca4;strokeWidth=2;fontColor=#6b625a;fontSize=34;fontStyle=1;subColor=#5e5650;subSize=30" vertex="1" parent="1">
           <mxGeometry x="0" y="285" width="323" height="120" as="geometry" />
         </mxCell>
         <mxCell id="idle" value="待機&lt;br&gt;歌手を選ぶ" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#8c8279;strokeWidth=2;fontColor=#2f2c2a;fontSize=34;fontStyle=1;subColor=#5e5650;subSize=30" vertex="1" parent="1">
           <mxGeometry x="437" y="60" width="323" height="120" as="geometry" />
         </mxCell>
-        <mxCell id="song" value="曲名表示&lt;br&gt;賭けはまだ" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#8c8279;strokeWidth=2;fontColor=#2f2c2a;fontSize=34;fontStyle=1;subColor=#5e5650;subSize=30" vertex="1" parent="1">
+        <mxCell id="song" value="盤面表示&lt;br&gt;曲名はまだ出ない" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#8c8279;strokeWidth=2;fontColor=#2f2c2a;fontSize=34;fontStyle=1;subColor=#5e5650;subSize=30" vertex="1" parent="1">
           <mxGeometry x="874" y="60" width="323" height="120" as="geometry" />
         </mxCell>
         <mxCell id="open" value="受付中&lt;br&gt;制限時間内に賭ける" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f4e9e6;strokeColor=#b35a45;strokeWidth=4;fontColor=#2f2c2a;fontSize=34;fontStyle=1;subColor=#5e5650;subSize=30" vertex="1" parent="1">
           <mxGeometry x="1311" y="60" width="323" height="120" as="geometry" />
         </mxCell>
-        <mxCell id="closed" value="締切&lt;br&gt;曲を聞いている" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#8c8279;strokeWidth=2;fontColor=#2f2c2a;fontSize=34;fontStyle=1;subColor=#5e5650;subSize=30" vertex="1" parent="1">
+        <mxCell id="closed" value="締切&lt;br&gt;曲名が出る" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#8c8279;strokeWidth=2;fontColor=#2f2c2a;fontSize=34;fontStyle=1;subColor=#5e5650;subSize=30" vertex="1" parent="1">
+          <mxGeometry x="1311" y="285" width="323" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="sing" value="歌唱中&lt;br&gt;歌に合わせて光る" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#8c8279;strokeWidth=2;fontColor=#2f2c2a;fontSize=34;fontStyle=1;subColor=#5e5650;subSize=30" vertex="1" parent="1">
           <mxGeometry x="1311" y="511" width="323" height="120" as="geometry" />
         </mxCell>
         <mxCell id="reveal" value="開示&lt;br&gt;当たりと点数" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#8c8279;strokeWidth=2;fontColor=#2f2c2a;fontSize=34;fontStyle=1;subColor=#5e5650;subSize=30" vertex="1" parent="1">
@@ -37,103 +42,108 @@
         <mxCell id="shut" value="閉室&lt;br&gt;結果だけ見られる" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#8c8279;strokeWidth=2;fontColor=#2f2c2a;fontSize=34;fontStyle=1;subColor=#5e5650;subSize=30" vertex="1" parent="1">
           <mxGeometry x="0" y="511" width="323" height="120" as="geometry" />
         </mxCell>
-        <mxCell id="e01-start" value="ゲーム開始" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;exitX=1;exitY=0.5;entryX=0;entryY=0.5" edge="1" parent="1" source="lobby" target="idle">
+        <mxCell id="e01" value="ゲーム開始" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;strokeColor=#2f2c2a;strokeWidth=3;exitX=1;exitY=0.5;entryX=0;entryY=0.5" edge="1" parent="1" source="lobby" target="idle">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="0" y="-97" as="offset" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e02-show" value="曲名表示" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;exitX=1;exitY=0.3462;entryX=0;entryY=0.3462" edge="1" parent="1" source="idle" target="song">
+        <mxCell id="e02" value="盤面を出す" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;strokeColor=#2f2c2a;strokeWidth=3;exitX=1;exitY=0.3462;entryX=0;entryY=0.3462" edge="1" parent="1" source="idle" target="song">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="-0" y="-78" as="offset" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e03-go" value="BETスタート" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;exitX=1;exitY=0.3462;entryX=0;entryY=0.3462" edge="1" parent="1" source="song" target="open">
+        <mxCell id="e03" value="BETスタート" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;strokeColor=#2f2c2a;strokeWidth=3;exitX=1;exitY=0.3462;entryX=0;entryY=0.3462" edge="1" parent="1" source="song" target="open">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="0" y="-78" as="offset" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e04-auto" value="自動で締切" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;exitX=0.5;exitY=1;entryX=0.5;entryY=0" edge="1" parent="1" source="open" target="closed">
+        <mxCell id="e04" value="自動で締切" style="endArrow=open;html=1;fontSize=30;fontColor=#b35a45;strokeColor=#b35a45;strokeWidth=6;exitX=0.5;exitY=1;entryX=0.5;entryY=0" edge="1" parent="1" source="open" target="closed">
           <mxGeometry relative="1" as="geometry">
-            <mxPoint x="93" y="5" as="offset" />
+            <mxPoint x="93" y="0" as="offset" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e05-reveal" value="答えを開示" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;exitX=0;exitY=0.3462;entryX=1;entryY=0.3462" edge="1" parent="1" source="closed" target="reveal">
+        <mxCell id="e05" value="同期開始" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;strokeColor=#2f2c2a;strokeWidth=3;exitX=0.5;exitY=1;entryX=0.5;entryY=0" edge="1" parent="1" source="closed" target="sing">
           <mxGeometry relative="1" as="geometry">
-            <mxPoint x="-22" y="-69" as="offset" />
+            <mxPoint x="78" y="0" as="offset" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e06-next" value="次の曲" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;exitX=0.7692;exitY=0;entryX=0.7692;entryY=1" edge="1" parent="1" source="reveal" target="song">
+        <mxCell id="e06" value="答えを&lt;br&gt;開示" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;strokeColor=#2f2c2a;strokeWidth=3;exitX=0;exitY=0.5;entryX=1;entryY=0.5" edge="1" parent="1" source="sing" target="reveal">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="0" y="-51" as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e07" value="次の曲" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;strokeColor=#2f2c2a;strokeWidth=3;exitX=0.7692;exitY=0;entryX=0.7692;entryY=1" edge="1" parent="1" source="reveal" target="song">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="57" y="5" as="offset" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e07-artist" value="歌手を変える" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;exitX=0.1538;exitY=0;entryX=0.8846;entryY=1" edge="1" parent="1" source="reveal" target="idle">
+        <mxCell id="e08" value="歌手を変える" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;strokeColor=#2f2c2a;strokeWidth=3;exitX=0.1538;exitY=0;entryX=0.8846;entryY=1" edge="1" parent="1" source="reveal" target="idle">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="134" y="23" as="offset" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e08-end1" value="終了" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;exitX=0.6154;exitY=1;entryX=0.6154;entryY=0" edge="1" parent="1" source="idle" target="result">
+        <mxCell id="e09" value="終了" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;strokeColor=#2f2c2a;strokeWidth=3;exitX=0.6154;exitY=1;entryX=0.6154;entryY=0" edge="1" parent="1" source="idle" target="result">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="46" y="5" as="offset" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e09-end2" value="終了" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;exitX=0;exitY=0.5;entryX=1;entryY=0.5" edge="1" parent="1" source="reveal" target="result">
+        <mxCell id="e10" value="終了" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;strokeColor=#2f2c2a;strokeWidth=3;exitX=0;exitY=0.5;entryX=1;entryY=0.5" edge="1" parent="1" source="reveal" target="result">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="2" y="-32" as="offset" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e10-close" value="閉じる" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;exitX=0;exitY=0.5;entryX=1;entryY=0.5" edge="1" parent="1" source="result" target="shut">
+        <mxCell id="e11" value="閉じる" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;strokeColor=#2f2c2a;strokeWidth=3;exitX=0;exitY=0.5;entryX=1;entryY=0.5" edge="1" parent="1" source="result" target="shut">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="2" y="-32" as="offset" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e11-demo-start" value="デモ開始" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;exitX=0.3846;exitY=1;entryX=0.3846;entryY=0" edge="1" parent="1" source="lobby" target="demo">
+        <mxCell id="e12" value="デモ開始" style="endArrow=open;html=1;fontSize=30;fontColor=#6b625a;strokeColor=#b5aca4;strokeWidth=3;exitX=0.3846;exitY=1;entryX=0.3846;entryY=0" edge="1" parent="1" source="lobby" target="demo">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="-71" y="0" as="offset" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e12-demo-end" value="デモ終了" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;exitX=0.6154;exitY=0;entryX=0.6154;entryY=1" edge="1" parent="1" source="demo" target="lobby">
+        <mxCell id="e13" value="デモ終了" style="endArrow=open;html=1;fontSize=30;fontColor=#6b625a;strokeColor=#b5aca4;strokeWidth=3;exitX=0.6154;exitY=0;entryX=0.6154;entryY=1" edge="1" parent="1" source="demo" target="lobby">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="71" y="0" as="offset" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e13-demo-mid1" value="曲の合間" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;exitX=1;exitY=0.2692;entryX=0.0308;entryY=1;startArrow=open" edge="1" parent="1" source="demo" target="idle">
+        <mxCell id="e14" value="曲の合間" style="endArrow=open;html=1;fontSize=30;fontColor=#6b625a;strokeColor=#b5aca4;strokeWidth=3;exitX=1;exitY=0.2692;entryX=0.0308;entryY=1;startArrow=open" edge="1" parent="1" source="demo" target="idle">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="78" y="37" as="offset" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e14-demo-mid2" value="曲の合間" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;exitX=1;exitY=0.7692;entryX=0;entryY=0.0769;startArrow=open" edge="1" parent="1" source="demo" target="reveal">
+        <mxCell id="e15" value="曲の合間" style="endArrow=open;html=1;fontSize=30;fontColor=#6b625a;strokeColor=#b5aca4;strokeWidth=3;exitX=1;exitY=0.7692;entryX=0;entryY=0.0769;startArrow=open" edge="1" parent="1" source="demo" target="reveal">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="-204" y="-11" as="offset" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e15-cancel" value="取り消し" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;exitX=0;exitY=0.7308;entryX=1;entryY=0.7308;dashed=1" edge="1" parent="1" source="song" target="idle">
+        <mxCell id="e16" value="取り消し" style="endArrow=open;html=1;fontSize=30;fontColor=#6b625a;strokeColor=#b5aca4;strokeWidth=3;exitX=0;exitY=0.7308;entryX=1;entryY=0.7308;dashed=1" edge="1" parent="1" source="song" target="idle">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="-0" y="64" as="offset" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e16-abort1" value="中断" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;exitX=0;exitY=0.7308;entryX=1;entryY=0.7308;dashed=1" edge="1" parent="1" source="open" target="song">
+        <mxCell id="e17" value="中断" style="endArrow=open;html=1;fontSize=30;fontColor=#6b625a;strokeColor=#b5aca4;strokeWidth=3;exitX=0;exitY=0.7308;entryX=1;entryY=0.7308;dashed=1" edge="1" parent="1" source="open" target="song">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="0" y="64" as="offset" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e17-abort2" value="中断" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;exitX=0.1154;exitY=0;entryX=0.8846;entryY=1;dashed=1" edge="1" parent="1" source="closed" target="song">
+        <mxCell id="e18" value="" style="endArrow=open;html=1;fontSize=30;fontColor=#6b625a;strokeColor=#b5aca4;strokeWidth=3;exitX=0;exitY=0.3462;entryX=0.9231;entryY=1;dashed=1" edge="1" parent="1" source="closed" target="song">
           <mxGeometry relative="1" as="geometry">
-            <mxPoint x="64" y="5" as="offset" />
+            <mxPoint x="12" y="32" as="offset" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e18-unreveal" value="開示の取り消し" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;exitX=1;exitY=0.7308;entryX=0;entryY=0.7308;dashed=1" edge="1" parent="1" source="reveal" target="closed">
+        <mxCell id="e19" value="中断" style="endArrow=open;html=1;fontSize=30;fontColor=#6b625a;strokeColor=#b5aca4;strokeWidth=3;exitX=0.0615;exitY=0;entryX=1;entryY=1;dashed=1" edge="1" parent="1" source="sing" target="song">
           <mxGeometry relative="1" as="geometry">
-            <mxPoint x="0" y="64" as="offset" />
+            <mxPoint x="-10" y="87" as="offset" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e19-unend" value="終了の取り消し" style="endArrow=open;html=1;fontSize=30;fontColor=#2f2c2a;exitX=0.3846;exitY=0;entryX=0.3846;entryY=1;dashed=1" edge="1" parent="1" source="result" target="idle">
+        <mxCell id="e20" value="終了の取り消し" style="endArrow=open;html=1;fontSize=30;fontColor=#6b625a;strokeColor=#b5aca4;strokeWidth=3;exitX=0.3846;exitY=0;entryX=0.3846;entryY=1;dashed=1" edge="1" parent="1" source="result" target="idle">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="-121" y="5" as="offset" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="legend" value="実線はふつうの進み方 点線は取り消しと中断" style="text;html=1;fillColor=none;strokeColor=none;fontColor=#5e5650;fontSize=30;align=left;verticalAlign=top" vertex="1" parent="1">
-          <mxGeometry x="12" y="650" width="660" height="50" as="geometry" />
+        <mxCell id="legend" value="赤い線は人が押さずに進む 灰色はデモと取り消しと中断" style="text;html=1;fillColor=none;strokeColor=none;fontColor=#5e5650;fontSize=30;align=left;verticalAlign=top" vertex="1" parent="1">
+          <mxGeometry x="12" y="650" width="900" height="50" as="geometry" />
         </mxCell>
       </root>
     </mxGraphModel>

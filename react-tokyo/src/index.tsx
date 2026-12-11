@@ -8,9 +8,12 @@ import { Code } from "./code";
 import { Drawio } from "./drawio";
 import board from "./images/board-3teams.png";
 import lobby from "./images/lobby-teams.png";
+import jotaiLogo from "./images/logos/jotai.svg";
+import oxcLogo from "./images/logos/oxc.svg";
+import reactLogo from "./images/logos/react.svg";
+import tanstackLogo from "./images/logos/tanstack.svg";
+import xstateLogo from "./images/logos/xstate.svg";
 import qr from "./images/qr-party-game.svg";
-import qrPoteto from "./images/qr-poteto.svg";
-import result from "./images/result-round.png";
 import singing from "./images/singing-board.png";
 import { drawMermaid, Mermaid } from "./mermaid";
 
@@ -19,24 +22,30 @@ import { drawMermaid, Mermaid } from "./mermaid";
 /** 本番の URL（cloudflare.config.ts の workersDev と、アカウントの workers.dev のサブドメイン）。 */
 const SITE = "party-game.r02takako.workers.dev";
 
-/** 17・18枚目の元にした @poteto さんの投稿（2026-12-03）。追跡用のクエリは外してある。 */
+/** 17枚目の元にした @poteto さんの投稿（2026-12-03）。追跡用のクエリは外してある。 */
 const POTETO_POST = "https://x.com/poteto/status/2128595523787431957";
 
-/** 投稿の出典。画面の下に、読める URL と会場から読み取れる QR コードを並べる。 */
+/**
+ * 投稿の出典。X の埋め込みは会場の電波に頼るので使わず、投稿のプレビューの札をスライドの中に描く。
+ * 札を押すと投稿が開く。
+ */
 const PotetoSource = () => (
-  <aside class="source">
-    <img
-      class="qr-small"
-      src={qrPoteto}
-      width="220"
-      height="220"
-      alt="@poteto さんの投稿への QR コード"
-    />
-    <p>
-      <span>出典: @poteto さんの投稿（2026-12-03）</span>
-      <a href={POTETO_POST}>{POTETO_POST.replace("https://", "")}</a>
-    </p>
-  </aside>
+  <a class="post-card" href={POTETO_POST}>
+    <span class="post-head">
+      <b>poteto</b>
+      <span>@poteto · 2026-12-03</span>
+    </span>
+    <span class="post-link">{POTETO_POST.replace("https://", "")}</span>
+  </a>
+);
+
+/**
+ * ライブラリのロゴ。文字の高さで置く。出どころと使い方の決まりは images/logos/README.md。
+ * 名前の入ったロゴ（Jotai・XState）は名前の代わりに置き、name を読み上げる。
+ * 印だけのロゴは名前のすぐ前に置き、名前は文字で書くので読み上げには出さない。
+ */
+const Logo = ({ src, name = "" }: { src: string; name?: string }) => (
+  <img class={name ? "logo word" : "logo"} src={src} alt={name} />
 );
 
 /** デモ動画。public/demo.mp4 に置くと流れる。置くまでは盤面の画面写真を出す。 */
@@ -53,6 +62,7 @@ const Cover = slide({ path: "cover" }, () => (
         <br />
         アプリを作った話
       </h1>
+      <p class="sub">AI の手直しを機械で減らした話</p>
       <p class="lead">谷口昂太郎</p>
     </div>
   </Pad>
@@ -63,9 +73,10 @@ const Background = slide({ path: "background" }, () => (
     <h2>忘年会で TUBE カジノをやりたかった</h2>
     <ul>
       <li>元ネタは「水曜日のダウンタウン」の TUBE カジノ</li>
-      <li>歌手には使いがちな歌詞がある TUBE なら湘南・夏・海</li>
-      <li>曲は青と夏・高嶺の花子さん・トリセツ 20代前半〜30代後半が知っている歌手から選んだ</li>
-      <li>音源は個人利用でもゲームに入れられないので 企画チームが生で歌う</li>
+      <li>歌手ごとに使いがちな言葉がある（TUBE なら湘南・夏・海）</li>
+      <li>曲は「青と夏」「高嶺の花子さん」「トリセツ」</li>
+      <li>20代前半〜30代後半が知っている歌手から選んだ</li>
+      <li>音源はゲームに入れられないので 企画チームが生で歌う</li>
     </ul>
   </Pad>
 ));
@@ -73,14 +84,12 @@ const Background = slide({ path: "background" }, () => (
 const Rules = slide({ path: "rules" }, () => (
   <Pad>
     <h2>1曲ぶんの遊び方</h2>
-    <Cols ratio="3fr 1fr">
+    <Cols ratio="3fr 2fr">
       <ol class="rules">
-        <Step>
-          <li>
-            <b>盤面が出る</b>
-            <span>歌手名と16のワード 当たりは11で 曲名はまだ出ない</span>
-          </li>
-        </Step>
+        <li>
+          <b>盤面が出る</b>
+          <span>歌手名と16のワード（当たりは11語） 曲名はまだ出ない</span>
+        </li>
         <Step>
           <li>
             <b>30秒で賭ける</b>
@@ -102,7 +111,7 @@ const Rules = slide({ path: "rules" }, () => (
         <Step>
           <li>
             <b>答えを開示</b>
-            <span>当たりは賭け額×オッズ 何回歌われても1回ぶん</span>
+            <span>配当は賭け額×オッズ（何回歌われても1回ぶん）</span>
           </li>
         </Step>
       </ol>
@@ -110,7 +119,7 @@ const Rules = slide({ path: "rules" }, () => (
         class="shot-phone"
         src={singing}
         width="1170"
-        height="1425"
+        height="1130"
         alt="歌っている間の盤面。歌われた「君」と「笑顔」のカードが光っている"
       />
     </Cols>
@@ -144,19 +153,18 @@ const Demo = slide({ path: "demo" }, () => (
       <video
         src={DEMO_VIDEO}
         poster={board}
-        preload="metadata"
-        controls
+        preload="auto"
+        autoplay
         muted
         loop
         playsinline
         aria-describedby="demo-description"
       />
-      <img src={lobby} width="1170" height="1830" alt="ロビー。チームごとにメンバーが並ぶ" />
       <img
-        src={result}
+        src={lobby}
         width="1170"
-        height="1965"
-        alt="ラウンドの結果。当たったワードとチームの増減"
+        height="1475"
+        alt="ロビー。部屋番号の下にチームごとにメンバーが並ぶ"
       />
     </div>
     <p id="demo-description" hidden>
@@ -175,27 +183,30 @@ const Question = slide({ path: "question" }, () => (
   </Center>
 ));
 
-/** 端末とルームの層。コードの置き場（src/routes・src/state と、src/server/room の infra → service → usecase → workflow → domain）のとおり。 */
+/** 状態の置き場。ルーム（Durable Object）にだけ状態があり、スマホは届いた状態を atom に入れて描く。 */
 const ARCHITECTURE = `flowchart LR
   subgraph phone[みんなのスマホ]
-    route[Router] --> atom[atom] --> view[React]
+    atom[atom] --> view[React]
   end
-  subgraph room[ルーム = Durable Object]
-    infra[infra] --> service[service] --> usecase[usecase] --> workflow[workflow] --> domain[domain]
-  end
-  atom <-->|WebSocket| infra`;
+  room[ルーム<br/>Durable Object]
+  room -->|状態を配る| atom
+  view -->|操作を送る| room
+  classDef mark fill:#b35a45,stroke:#b35a45,color:#ffffff
+  class room mark`;
 
 const Architecture = slide({ path: "architecture" }, (self) => {
   drawMermaid(self);
   return () => (
     <Pad>
       <h2>状態はサーバーの1か所にだけ置く</h2>
-      <Mermaid source={ARCHITECTURE} font={36} />
+      <Mermaid source={ARCHITECTURE} font={40} />
       <ul class="under">
-        <li>スマホは届いた状態を Jotai の atom に入れる</li>
-        <li>React と PixiJS は描くだけ</li>
-        <li>ルームでは XState v6 が局面を決める</li>
-        <li>Valibot が値の形を確かめる</li>
+        <li>
+          スマホは届いた状態を <Logo src={jotaiLogo} name="Jotai" /> の atom に入れて描くだけ
+        </li>
+        <li>
+          ルームでは <Logo src={xstateLogo} name="XState" /> v6 が局面を決める
+        </li>
       </ul>
     </Pad>
   );
@@ -219,20 +230,12 @@ sequenceDiagram
   H->>R: 答えを開示
   R-->>P: 当たりと増減`;
 
-/** SEQUENCE の文（メッセージと注記）ごとの段。 */
-const SEQUENCE_PHASES = [1, 1, 2, 2, 2, 3, 3, 4, 4, 5, 5];
-
 const Sequence = slide({ path: "sequence" }, (self) => {
   drawMermaid(self);
   return () => (
     <Pad>
       <h2>1曲の流れ</h2>
-      <Mermaid source={SEQUENCE} font={37} phases={SEQUENCE_PHASES} class="sequence" />
-      {[1, 2, 3, 4, 5].map((k) => (
-        <Step n={k}>
-          <i class="phase" data-phase={String(k)} />
-        </Step>
-      ))}
+      <Mermaid source={SEQUENCE} font={37} class="sequence" />
     </Pad>
   );
 });
@@ -252,7 +255,7 @@ const Machine = slide({ path: "machine" }, () => (
     <h2>局面は状態機械で決める</h2>
     <Drawio
       xml={machine}
-      label="ルームの状態遷移。ロビーからゲーム開始で待機、曲名表示、BETスタートで受付中へ進む。受付中は制限時間が来ると自動で締切になり、答えを開示で開示に進む。開示からは次の曲で曲名表示、歌手を変えるで待機、終了で結果発表に移り、閉じると閉室になる。取り消しと中断は直前の局面に戻る。デモはロビーと曲の合間から入る、本番とは別の練習。"
+      label="ルームの状態遷移。ロビーからゲーム開始で待機、盤面を出すで盤面表示、BETスタートで受付中へ進む。受付中は制限時間が来ると人が押さずに締切になり、曲名が出る。同期開始で歌唱中、答えを開示で開示に進む。開示からは次の曲で盤面表示、歌手を変えるで待機、終了で結果発表に移り、閉じると閉室になる。取り消しと中断は灰色の点線で、盤面表示か直前の局面に戻る。デモはロビーと曲の合間から入る、本番とは別の練習。"
     />
   </Pad>
 ));
@@ -264,6 +267,10 @@ const Atoms = slide({ path: "atoms" }, () => (
       <b>0</b>
       <span>useState の数（lint で禁止）</span>
     </div>
+    <p class="point">
+      <Logo src={reactLogo} />
+      React を立ち上げずに状態のテストが書ける
+    </p>
     <Code
       source={`export const cardStack = atomFamily((wordId: string) =>
   selectAtom(chipsByWord, (all) => all[wordId] ?? [], sameChips),
@@ -274,17 +281,21 @@ const Atoms = slide({ path: "atoms" }, () => (
 
 const Router = slide({ path: "router" }, () => (
   <Pad>
-    <h2>TanStack Start を選んだ理由</h2>
+    <h2>
+      <Logo src={tanstackLogo} />
+      TanStack Start を選んだ理由
+    </h2>
     <blockquote>
       server function と
       <br />
-      Client first なルーターを使いたかった
+      client-first なルーターを使いたかった
       <br />
       会場の電波が弱いかもしれないから
     </blockquote>
     <ul class="under">
       <li>server function はルームを作る・のぞく・入るの3つだけ</li>
-      <li>トップはビルドのときに作っておく ゲームの画面は ssr: false で端末だけで動く</li>
+      <li>トップはビルドのときに作っておく</li>
+      <li>ゲームの画面は ssr: false で端末だけで動く</li>
       <li>部屋番号を打っている間に loader を先に呼ぶ（preloadRoute）</li>
     </ul>
   </Pad>
@@ -296,18 +307,35 @@ const Model = slide({ path: "model" }, () => (
     <Cols>
       <div>
         <h3>モデルベースのテスト</h3>
-        <p>@xstate/test モデルは要件定義書から書き 実装は見ない 全部の遷移を通ったかも確かめる</p>
+        <p class="pkg">
+          <Logo src={xstateLogo} />
+          <code>@xstate/test</code>
+        </p>
+        <ul>
+          <li>モデルは要件定義書から書く</li>
+          <li>実装は見ない</li>
+          <li>全部の遷移を通ったかも確かめる</li>
+        </ul>
       </div>
       <div>
         <h3>オラクル</h3>
-        <p>
-          @tanstack/oracles ランダムな操作を実装に送り 法則（残高は負にならない
-          など）が成り立つかを確かめる
+        <p class="pkg">
+          <Logo src={tanstackLogo} />
+          <code>@tanstack/oracles</code>
         </p>
+        <ul>
+          <li>ランダムな操作を実装に送る</li>
+          <li>法則が成り立つかを確かめる</li>
+          <li>法則の例は残高が負にならないこと</li>
+        </ul>
       </div>
     </Cols>
     <Step>
-      <p class="note">どの法則でも見つからない書き換え（gaps）が1つでもあれば プッシュを止める</p>
+      <p class="note">
+        コードをわざと壊しても見つからない抜け（gaps）が
+        <br />
+        1つでもあればプッシュを止める
+      </p>
     </Step>
   </Pad>
 ));
@@ -315,6 +343,10 @@ const Model = slide({ path: "model" }, () => (
 const Gaps = slide({ path: "gaps" }, () => (
   <Pad>
     <h2>機械が見つけたテストの抜け</h2>
+    <div class="big">
+      <b>21 / 24</b>
+      <span>テストの乱数が選んでいた司会の操作</span>
+    </div>
     <ul>
       <li>司会の操作は24種あるのに テストの乱数は21種からしか選んでいなかった</li>
       <li>あとから足した歌唱中の3種は一度も試していなかった</li>
@@ -322,7 +354,9 @@ const Gaps = slide({ path: "gaps" }, () => (
     </ul>
     <Step>
       <p class="note">
-        CI でだけ落ちた画面テストもあった 見えない入力を force で押し 別の歌手を選んでいた
+        CI でだけ落ちた画面テストもあった
+        <br />
+        見えないラジオボタンを force: true で押して 別の歌手を選んでいた
       </p>
     </Step>
   </Pad>
@@ -332,7 +366,10 @@ const Lint = slide({ path: "lint" }, () => (
   <Pad>
     <h2>lint の例外を人に判断させない</h2>
     <ul>
-      <li>oxlint の全カテゴリ（nursery まで）をエラーにし 独自の規則も足した</li>
+      <li>
+        <Logo src={oxcLogo} />
+        oxlint の全カテゴリ（nursery まで）をエラーにし 独自の規則も足した
+      </li>
       <li>最初は lint を外すたびに人の承認を待つ仕組みだった</li>
     </ul>
     <blockquote>人に判断させたら意味ないだろ</blockquote>
@@ -346,20 +383,28 @@ const Lock = slide({ path: "lock" }, () => (
   <Pad>
     <h2>AI は lint の設定を変えられない</h2>
     <ul>
-      <li>lint の設定は lint/config-lock.json に写しを取ってある</li>
-      <li>AI のコミットがこの写しを変えたら コミットとプッシュのフックが止める</li>
-      <li>曲名を画面に出さない規則を足したとき 写しの更新は AI ではできなかった</li>
-      <li>その1行だけ谷口の名前でコミットした</li>
+      <li>lint の設定はロックファイル（lint/config-lock.json）に控えてある</li>
+      <li>AI のコミットがロックファイルを変えたら コミットとプッシュのフックが止める</li>
+      <li>曲名を画面に出さない規則を足したとき ロックファイルの更新は AI ではできなかった</li>
+      <li>その1行だけ自分でコミットした</li>
     </ul>
+    <pre class="lint">
+      {`  "party/form-action": "error",
++ "party/song-title": "error"`}
+    </pre>
     <Step>
-      <p class="note">lint の判断は機械がする lint の設定とインフラの変更は人が承認する</p>
+      <p class="note">
+        lint の判断は機械がする
+        <br />
+        lint の設定とインフラの変更は人が承認する
+      </p>
     </Step>
   </Pad>
 ));
 
 const Docs = slide({ path: "docs" }, () => (
   <Pad>
-    <h2>文書を消して規則にする（poteto 式）</h2>
+    <h2>AI 向けの文書を消して規則にする（poteto 式）</h2>
     <Cols>
       <div>
         <h3>エージェント向けの文を見直す</h3>
@@ -382,12 +427,43 @@ const Honest = slide({ path: "honest" }, () => (
   <Pad>
     <h2>差は測れなかった</h2>
     <ul>
-      <li>全部・減らした・最小の3条件で 同じ課題を目隠しで18回解かせた</li>
-      <li>18回とも満点で 条件の間に差が出なかった</li>
-      <li>Skill は1回も開かれなかった</li>
+      <li>文書の量を3通りにして 同じ課題を6回ずつ解かせた</li>
+      <li>どの文書を読んでいるかは採点する側に伏せた</li>
+      <li>Skill（作業の手順書）は1回も開かれなかった</li>
     </ul>
-    <p class="note">文書を減らして良くなったとは言えない 消しても困らなかったとは言える</p>
-    <PotetoSource />
+    <Cols>
+      <table class="result">
+        <thead>
+          <tr>
+            <th>文書</th>
+            <th>量</th>
+            <th>点数</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>減らす前</td>
+            <td>581KB</td>
+            <td>6回とも満点</td>
+          </tr>
+          <tr>
+            <td>減らした後</td>
+            <td>125KB</td>
+            <td>6回とも満点</td>
+          </tr>
+          <tr>
+            <td>最小</td>
+            <td>73KB</td>
+            <td>6回とも満点</td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="conclusion">
+        減らして良くなったとは言えない
+        <br />
+        消しても困らなかったとは言える
+      </p>
+    </Cols>
   </Pad>
 ));
 
@@ -395,14 +471,15 @@ const Closing = slide({ path: "closing" }, () => (
   <Pad>
     <Cols ratio="3fr 2fr">
       <div>
-        <h2>まとめ</h2>
-        <p>
-          AI が間違えると型・lint・テストが止めるので
+        <h2>
+          機械が止めるので
           <br />
           AI がそのまま直せる
-        </p>
-        <p>盤面は前日の夜に決め 当日の朝 8:24 に本番に出した</p>
+        </h2>
+        <p>AI が間違えると 型・lint・テストが止める</p>
+        <p>盤面は前日の夜に決め 今朝 8:24 に本番に出した</p>
         <p class="meta">https://{SITE}/</p>
+        <p class="meta">GitHub: kotarotaniguchi0523</p>
       </div>
       <img class="qr" src={qr} width="520" height="520" alt={`${SITE} への QR コード`} />
     </Cols>

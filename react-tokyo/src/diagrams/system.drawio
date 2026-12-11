@@ -9,46 +9,46 @@
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
-        <mxCell id="phone" value="みんなの&lt;br&gt;スマホ" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ecf4ff;strokeColor=none;fontColor=#222222;fontSize=32;fontStyle=1;step=1" vertex="1" parent="1">
+        <mxCell id="phone" value="みんなの&lt;br&gt;スマホ" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ecf4ff;strokeColor=none;fontColor=#222222;fontSize=32;fontStyle=1" vertex="1" parent="1">
           <mxGeometry x="0" y="110" width="240" height="300" as="geometry" />
         </mxCell>
-        <mxCell id="cf" value="Cloudflare" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#f6821f;dashed=1;fontSize=30;fontColor=#a94f0f;align=left;verticalAlign=top;step=1" vertex="1" parent="1">
+        <mxCell id="cf" value="Cloudflare" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#f6821f;dashed=1;fontSize=30;fontColor=#a94f0f;align=left;verticalAlign=top" vertex="1" parent="1">
           <mxGeometry x="480" y="0" width="1100" height="720" as="geometry" />
         </mxCell>
-        <mxCell id="assets" value="静的アセット" style="icon=cache;html=1;fontSize=30;step=1" vertex="1" parent="cf">
+        <mxCell id="assets" value="静的アセット" style="icon=cache;html=1;fontSize=30" vertex="1" parent="cf">
           <mxGeometry x="40" y="70" width="300" height="160" as="geometry" />
         </mxCell>
-        <mxCell id="worker" value="Worker" style="icon=workers;html=1;fontSize=30;step=1" vertex="1" parent="cf">
+        <mxCell id="worker" value="Worker" style="icon=workers;html=1;fontSize=30" vertex="1" parent="cf">
           <mxGeometry x="40" y="290" width="300" height="160" as="geometry" />
         </mxCell>
-        <mxCell id="room" value="ルーム（DO）" style="icon=durable-objects;html=1;fontSize=30;strokeColor=#f6821f;step=1" vertex="1" parent="cf">
+        <mxCell id="room" value="ルーム（DO）" style="icon=durable-objects;html=1;fontSize=30;strokeColor=#f6821f" vertex="1" parent="cf">
           <mxGeometry x="400" y="290" width="300" height="160" as="geometry" />
         </mxCell>
-        <mxCell id="limit" value="Rate Limiting" style="icon=waf;html=1;fontSize=30;step=2" vertex="1" parent="cf">
+        <mxCell id="limit" value="Rate Limiting" style="icon=waf;html=1;fontSize=30;step=1" vertex="1" parent="cf">
           <mxGeometry x="40" y="520" width="300" height="160" as="geometry" />
         </mxCell>
-        <mxCell id="analytics" value="Analytics Engine" style="icon=analytics;html=1;fontSize=30;step=2" vertex="1" parent="cf">
+        <mxCell id="analytics" value="Analytics Engine" style="icon=analytics;html=1;fontSize=30;step=1" vertex="1" parent="cf">
           <mxGeometry x="400" y="520" width="300" height="160" as="geometry" />
         </mxCell>
-        <mxCell id="logs" value="Workers Logs" style="icon=logs;html=1;fontSize=30;step=2" vertex="1" parent="cf">
+        <mxCell id="logs" value="Workers Logs" style="icon=logs;html=1;fontSize=30;step=1" vertex="1" parent="cf">
           <mxGeometry x="760" y="520" width="300" height="160" as="geometry" />
         </mxCell>
-        <mxCell id="builds" value="Workers Builds" style="icon=version-management;html=1;fontSize=30;step=3" vertex="1" parent="cf">
+        <mxCell id="builds" value="Workers Builds" style="icon=version-management;html=1;fontSize=30;step=2" vertex="1" parent="cf">
           <mxGeometry x="760" y="70" width="300" height="160" as="geometry" />
         </mxCell>
-        <mxCell id="e-assets" value="画面と JS" style="endArrow=open;html=1;fontSize=30;exitX=1;exitY=0.1333;entryX=0;entryY=0.5;step=1" edge="1" parent="1" source="phone" target="assets">
+        <mxCell id="e-assets" value="画面と JS" style="endArrow=open;html=1;fontSize=30;exitX=1;exitY=0.1333;entryX=0;entryY=0.5" edge="1" parent="1" source="phone" target="assets">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="e-socket" value="WebSocket" style="endArrow=open;html=1;fontSize=30;exitX=1;exitY=0.8667;entryX=0;entryY=0.5;step=1" edge="1" parent="1" source="phone" target="worker">
+        <mxCell id="e-socket" value="WebSocket" style="endArrow=open;html=1;fontSize=30;exitX=1;exitY=0.8667;entryX=0;entryY=0.5" edge="1" parent="1" source="phone" target="worker">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="e-room" value="" style="endArrow=open;html=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;step=1" edge="1" parent="1" source="worker" target="room">
+        <mxCell id="e-room" value="" style="endArrow=open;html=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5" edge="1" parent="1" source="worker" target="room">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="e-limit" value="" style="endArrow=open;html=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;step=2" edge="1" parent="1" source="worker" target="limit">
+        <mxCell id="e-limit" value="" style="endArrow=open;html=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;step=1" edge="1" parent="1" source="worker" target="limit">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="e-analytics" value="" style="endArrow=open;html=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;step=2" edge="1" parent="1" source="worker" target="analytics">
+        <mxCell id="e-analytics" value="" style="endArrow=open;html=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;step=1" edge="1" parent="1" source="worker" target="analytics">
           <mxGeometry relative="1" as="geometry">
             <Array as="points">
               <mxPoint x="670" y="485" />
@@ -56,7 +56,7 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-logs" value="" style="endArrow=open;html=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;step=2" edge="1" parent="1" source="worker" target="logs">
+        <mxCell id="e-logs" value="" style="endArrow=open;html=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;step=1" edge="1" parent="1" source="worker" target="logs">
           <mxGeometry relative="1" as="geometry">
             <Array as="points">
               <mxPoint x="670" y="485" />
@@ -64,7 +64,7 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-deploy" value="デプロイ" style="endArrow=open;html=1;fontSize=30;exitX=0.5;exitY=1;entryX=0.5;entryY=0;step=3" edge="1" parent="1" source="builds" target="worker">
+        <mxCell id="e-deploy" value="デプロイ" style="endArrow=open;html=1;fontSize=30;exitX=0.5;exitY=1;entryX=0.5;entryY=0;step=2" edge="1" parent="1" source="builds" target="worker">
           <mxGeometry relative="1" as="geometry">
             <Array as="points">
               <mxPoint x="1390" y="260" />
@@ -73,16 +73,16 @@
             <mxPoint x="0" y="-30" as="offset" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="ai" value="AI が&lt;br&gt;Cloudflare の MCP で" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ecf4ff;strokeColor=none;fontColor=#222222;fontSize=32;step=4" vertex="1" parent="1">
+        <mxCell id="ai" value="AI が&lt;br&gt;Cloudflare の MCP で" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ecf4ff;strokeColor=none;fontColor=#222222;fontSize=32;step=3" vertex="1" parent="1">
           <mxGeometry x="0" y="490" width="380" height="120" as="geometry" />
         </mxCell>
-        <mxCell id="human" value="人は承認だけ" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ecf4ff;strokeColor=none;fontColor=#222222;fontSize=32;step=4" vertex="1" parent="1">
+        <mxCell id="human" value="人は承認だけ" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ecf4ff;strokeColor=none;fontColor=#222222;fontSize=32;step=3" vertex="1" parent="1">
           <mxGeometry x="0" y="640" width="380" height="80" as="geometry" />
         </mxCell>
-        <mxCell id="e-ai" value="作る" style="endArrow=open;html=1;fontSize=30;exitX=1;exitY=0.5;entryX=0;entryY=0.7639;step=4" edge="1" parent="1" source="ai" target="cf">
+        <mxCell id="e-ai" value="作る" style="endArrow=open;html=1;fontSize=30;exitX=1;exitY=0.5;entryX=0;entryY=0.7639;step=3" edge="1" parent="1" source="ai" target="cf">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="e-human" value="" style="endArrow=open;html=1;exitX=0.5;exitY=0;entryX=0.5;entryY=1;step=4" edge="1" parent="1" source="human" target="ai">
+        <mxCell id="e-human" value="承認" style="endArrow=open;html=1;fontSize=30;exitX=0.5;exitY=0;entryX=0.5;entryY=1;step=3" edge="1" parent="1" source="human" target="ai">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
       </root>

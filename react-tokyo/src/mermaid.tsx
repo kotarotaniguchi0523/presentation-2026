@@ -11,11 +11,6 @@ type Props = {
   source: string;
   /** 図の文字の大きさ（1920x1080 のキャンバスの px）。図は縮めずに置くので、この値がそのまま見える大きさになる。 */
   font?: number;
-  /**
-   * シーケンス図の文（メッセージと注記）ごとの段。i 番目の値が、上から i 番目の文を見せる `<Step>` の番号。
-   * 段の文は `<Step n={k} class="phase" data-phase={k}>` が出たときに濃くなる（slides.css）。
-   */
-  phases?: number[];
   class?: string;
 };
 
@@ -23,13 +18,12 @@ type Props = {
  * Mermaid の図を置く場所。中身は、スライドの `after` で `drawMermaid` が描く。
  * Pele は要素の中身を SVG に置き換えるので、記法は属性に残す。
  */
-export function Mermaid({ source, font = 34, phases, class: cls }: Props) {
+export function Mermaid({ source, font = 34, class: cls }: Props) {
   return (
     <div
       class={cls ? `diagram ${cls}` : "diagram"}
       data-mermaid={source}
       data-font={String(font)}
-      data-phases={phases?.join(",")}
     />
   );
 }
@@ -53,21 +47,9 @@ export function drawMermaid({ after, signal }: Pick<Self, "after" | "signal">): 
           zoom: false,
         });
         signal.addEventListener("abort", () => diagram.destroy());
-        markPhases(host);
       } catch (error) {
         host.textContent = `図を描けませんでした: ${String(error)}`;
       }
     }
   });
-}
-
-/** Pele は文ごとに data-id="i0", "i1", … を振る。その番号に、段の番号を data-phase で付ける。 */
-function markPhases(host: HTMLElement): void {
-  const phases = host.dataset.phases?.split(",").map(Number);
-  if (!phases) return;
-  for (const el of host.querySelectorAll<SVGElement>("[data-id^='i']")) {
-    const index = Number(el.dataset.id?.slice(1));
-    const phase = phases[index];
-    if (phase !== undefined) el.dataset.phase = String(phase);
-  }
 }
