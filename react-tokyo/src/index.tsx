@@ -7,6 +7,7 @@ import { Drawio } from "./drawio";
 import board from "./images/board-3teams.png";
 import lobby from "./images/lobby-3teams.png";
 import qr from "./images/qr-party-game.svg";
+import qrPoteto from "./images/qr-poteto.svg";
 import result from "./images/result-3teams.png";
 import singing from "./images/singing-3teams.png";
 import { drawMermaid, Mermaid } from "./mermaid";
@@ -15,6 +16,26 @@ import { drawMermaid, Mermaid } from "./mermaid";
 
 /** 本番の URL（cloudflare.config.ts の workersDev と、アカウントの workers.dev のサブドメイン）。 */
 const SITE = "party-game.r02takako.workers.dev";
+
+/** 17・18枚目の元にした @poteto さんの投稿（2026-12-03）。追跡用のクエリは外してある。 */
+const POTETO_POST = "https://x.com/poteto/status/2128595523787431957";
+
+/** 投稿の出典。画面の下に、読める URL と会場から読み取れる QR コードを並べる。 */
+const PotetoSource = () => (
+  <aside class="source">
+    <img
+      class="qr-small"
+      src={qrPoteto}
+      width="220"
+      height="220"
+      alt="@poteto さんの投稿への QR コード"
+    />
+    <p>
+      <span>出典: @poteto さんの投稿（2026-12-03）</span>
+      <a href={POTETO_POST}>{POTETO_POST.replace("https://", "")}</a>
+    </p>
+  </aside>
+);
 
 /** デモ動画。public/demo.mp4 に置くと流れる。置くまでは盤面の画面写真を出す。 */
 const DEMO_VIDEO = "./demo.mp4";
@@ -366,13 +387,13 @@ const Docs = slide({ path: "docs" }, () => (
           <li>機械で確かめられる決まりは lint・型・テストへ</li>
           <li>判断だけ短く残す</li>
         </ul>
-        <p class="meta">@poteto さんのプロンプト（2026-12-03）</p>
       </div>
       <div class="big">
         <b>-86%</b>
         <span>文書 398KB → 57KB</span>
       </div>
     </Cols>
+    <PotetoSource />
   </Pad>
 ));
 
@@ -385,6 +406,7 @@ const Honest = slide({ path: "honest" }, () => (
       <li>Skill は1回も開かれなかった</li>
     </ul>
     <p class="note">「効いた」とは言えない。「消しても困らなかった」までは言える</p>
+    <PotetoSource />
   </Pad>
 ));
 

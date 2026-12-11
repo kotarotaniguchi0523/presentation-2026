@@ -476,3 +476,34 @@ img.shot-phone {
   border: 1px solid #ddd3c9;
   border-radius: 24px;
 }
+
+/* The source of a slide: a readable URL and a QR code, pinned to the bottom of the padding box. */
+.source {
+  position: absolute;
+  left: 120px;
+  bottom: 96px;
+  display: flex;
+  align-items: center;
+  gap: 40px;
+}
+
+.source p {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  font-size: 32px;
+  line-height: 1.5;
+  color: var(--suraido-muted);
+}
+
+.source a {
+  color: var(--suraido-fg);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+img.qr-small {
+  display: block;
+  width: 220px;
+  height: 220px;
+}
