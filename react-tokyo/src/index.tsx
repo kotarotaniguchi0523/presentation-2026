@@ -5,11 +5,11 @@ import "./slides.css";
 import system from "./diagrams/system.drawio?raw";
 import { Drawio } from "./drawio";
 import board from "./images/board-3teams.png";
-import lobby from "./images/lobby-3teams.png";
+import lobby from "./images/lobby-teams.png";
 import qr from "./images/qr-party-game.svg";
 import qrPoteto from "./images/qr-poteto.svg";
-import result from "./images/result-3teams.png";
-import singing from "./images/singing-3teams.png";
+import result from "./images/result-round.png";
+import singing from "./images/singing-board.png";
 import { drawMermaid, Mermaid } from "./mermaid";
 
 // 話す言葉は Script.md にある（suraido.js 0.4.0 にはスピーカーノートがない）
@@ -107,8 +107,8 @@ const Rules = slide({ path: "rules" }, () => (
       <img
         class="shot-phone"
         src={singing}
-        width="390"
-        height="844"
+        width="1170"
+        height="1425"
         alt="歌っている間の盤面。歌われた「君」と「笑顔」のカードが光っている"
       />
     </Cols>
@@ -138,9 +138,8 @@ const Features = slide({ path: "features" }, () => (
 const Demo = slide({ path: "demo" }, () => (
   <Pad>
     <h2>できたもの</h2>
-    <Cols ratio="3fr 2fr">
+    <div class="phones demo">
       <video
-        class="demo"
         src={DEMO_VIDEO}
         poster={board}
         preload="metadata"
@@ -150,16 +149,14 @@ const Demo = slide({ path: "demo" }, () => (
         playsinline
         aria-describedby="demo-description"
       />
-      <div class="phones small">
-        <img src={lobby} width="390" height="844" alt="ロビー。チームごとにメンバーが並ぶ" />
-        <img
-          src={result}
-          width="390"
-          height="844"
-          alt="ラウンドの結果。当たったワードとチームの増減"
-        />
-      </div>
-    </Cols>
+      <img src={lobby} width="1170" height="1830" alt="ロビー。チームごとにメンバーが並ぶ" />
+      <img
+        src={result}
+        width="1170"
+        height="1965"
+        alt="ラウンドの結果。当たったワードとチームの増減"
+      />
+    </div>
     <p id="demo-description" hidden>
       音のない動画。司会者がルームを作り、参加者がそれぞれのスマホから入ってワードにチップを置く。曲のあとの結果発表で、当たりとチームの増減が出るまで。
     </p>
