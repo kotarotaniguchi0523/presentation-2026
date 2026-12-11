@@ -213,7 +213,7 @@
   color: var(--suraido-muted);
 }
 
-/* Code: one block, no highlighting, large enough to read from the back. */
+/* Code: one block, large enough to read from the back. Colors come from TanStack Highlight (src/code.tsx). */
 pre {
   margin: 0;
   padding: 36px 44px;
@@ -254,22 +254,6 @@ pre.lint {
   aspect-ratio: 1170 / 2601;
   object-fit: contain;
   background: #000000;
-}
-
-/* The phases of a room, left to right, as one row of small boxes. */
-.flow.states {
-  gap: 12px;
-  margin: 24px 0 72px;
-}
-
-.flow.states .node {
-  padding: 28px 8px;
-  font-size: 32px;
-  font-weight: 700;
-}
-
-.flow.states .node.mark {
-  color: #ffffff;
 }
 
 /* The QR code on the last slide, large enough to scan from the back of the room. */
@@ -370,6 +354,15 @@ p {
   .flow .node.mark {
     border: 4px solid Highlight;
   }
+}
+
+/*
+ * TanStack Highlight's base styles give pre.th-code 1rem of padding and the theme's white ground.
+ * Keep the white: GitHub Light's colors are made for it (on the deck's tinted ground the purple
+ * of a function name falls under 4.5:1). Keep the deck's padding, so the code is not cramped.
+ */
+.suraido-pad pre.th-code {
+  padding: 36px 44px;
 }
 
 /* <pre><code>: the block keeps the pre's look; the inner code adds nothing of its own. */

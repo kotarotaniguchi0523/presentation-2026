@@ -1,5 +1,12 @@
 import { Step, type VNode } from "suraido.js";
 
+/** Cloudflare のドキュメントにある製品アイコン（CC BY 4.0。出どころは icons/cloudflare/README.md）。 */
+const ICONS = import.meta.glob<string>("./icons/cloudflare/*.svg", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
+
 /**
  * draw.io（diagrams.net）のファイルを、スライドの SVG にする。
  *
@@ -8,7 +15,11 @@ import { Step, type VNode } from "suraido.js";
  *   align / verticalAlign（枠の名札を左上に置くため）
  * - 線（edge）: source / target、exitX / exitY / entryX / entryY、折れ点（points）、文字、dashed、
  *   startArrow / endArrow（none で矢印を描かない）
- * - 独自の `step=N`: N 段目で出す（suraido.js の `<Step n={N}>` で包む）。draw.io は知らないキーを残すので、開いても消えない
+ * - 線の文字の位置: mxGeometry の中の `<mxPoint as="offset">`（線の真ん中からのずれ。draw.io と同じ）
+ * - 独自のキー。draw.io は知らないキーを残すので、開いても消えない
+ *   - `step=N`: N 段目で出す（suraido.js の `<Step n={N}>` で包む）
+ *   - `icon=名前`: Cloudflare の構成図と同じ形の札にする。上に icons/cloudflare/名前.svg、下に太字の名前
+ *   - `subColor` / `subSize`: 2行目からの文字（状態の説明）の色と大きさ。1行目だけが名前の太字になる
  *
  * 図は縮めずに 1:1 で置く（viewBox と幅が同じ）。だから fontSize が、そのまま 1920x1080 のキャンバスでの文字の大きさになる。
  */
@@ -43,7 +54,7 @@ export function Drawio({ xml, label }: { xml: string; label: string }) {
           markerHeight="20"
           orient="auto-start-reverse"
         >
-          <path d="M0 0 L10 5 L0 10 Z" fill="#2f2c2a" />
+          <path d="M1 1 L9 5 L1 9" fill="none" stroke="#2f2c2a" stroke-width="1.6" />
         </marker>
       </defs>
       {drawn.map(({ box, rect }) => staged(box.style.step, drawBox(box, rect)))}
@@ -61,7 +72,7 @@ type Cell = {
   style: Style;
   source?: string;
   target?: string;
-  geometry: { x: number; y: number; w: number; h: number; points: Point[] };
+  geometry: { x: number; y: number; w: number; h: number; points: Point[]; offset?: Point };
 };
 type Rect = { x: number; y: number; w: number; h: number };
 type Point = { x: number; y: number };
@@ -75,6 +86,7 @@ function parse(xml: string): Cell[] {
       x: Number(p.getAttribute("x") ?? 0),
       y: Number(p.getAttribute("y") ?? 0),
     }));
+    const offset = geo?.querySelector("mxPoint[as='offset']");
     return {
       id: el.getAttribute("id") ?? "",
       kind:
@@ -88,7 +100,16 @@ function parse(xml: string): Cell[] {
       style: parseStyle(el.getAttribute("style") ?? ""),
       source: el.getAttribute("source") ?? undefined,
       target: el.getAttribute("target") ?? undefined,
-      geometry: { x: num("x"), y: num("y"), w: num("width"), h: num("height"), points },
+      geometry: {
+        x: num("x"),
+        y: num("y"),
+        w: num("width"),
+        h: num("height"),
+        points,
+        offset: offset
+          ? { x: Number(offset.getAttribute("x") ?? 0), y: Number(offset.getAttribute("y") ?? 0) }
+          : undefined,
+      },
     };
   });
 }
@@ -119,12 +140,14 @@ function staged(step: string | undefined, element: VNode) {
 
 function drawBox(box: Cell, r: Rect) {
   const s = box.style;
+  if (s.icon) return drawTile(box, r);
   const size = Number(s.fontSize ?? 32);
   const lines = textLines(box.value);
   const left = s.align === "left";
   const top = s.verticalAlign === "top";
   const tx = left ? r.x + 24 : r.x + r.w / 2;
   const ty = top ? r.y + 16 + size / 2 : r.y + r.h / 2 - ((lines.length - 1) * size * 1.25) / 2;
+  const fill = color(s.fontColor, "#2f2c2a");
   return (
     <g data-cell={box.id}>
       <rect
@@ -140,11 +163,79 @@ function drawBox(box: Cell, r: Rect) {
       />
       {text(lines, tx, ty, size, {
         anchor: left ? "start" : "middle",
-        fill: color(s.fontColor, "#2f2c2a"),
+        fill,
         bold: (Number(s.fontStyle ?? 0) & 1) === 1,
+        sub: s.subColor ? { fill: s.subColor, size: Number(s.subSize ?? size) } : undefined,
       })}
     </g>
   );
+}
+
+/**
+ * Cloudflare の構成図の札: 枠なしの淡いオレンジの面に、上にオレンジのアイコン、下に太字の名前。
+ * 名前は文字で書いてあるので、アイコンは読み上げない（aria-hidden）。
+ */
+function drawTile(box: Cell, r: Rect) {
+  const s = box.style;
+  const size = Number(s.fontSize ?? 30);
+  const lines = textLines(box.value);
+  const icon = iconOf(s.icon);
+  const iconSize = Number(s.iconSize ?? 72);
+  const gap = 16;
+  const block = iconSize + gap + lines.length * size * 1.25;
+  const top = r.y + (r.h - block) / 2;
+  const textTop = top + iconSize + gap + (size * 1.25) / 2;
+  return (
+    <g data-cell={box.id}>
+      <rect
+        x={String(r.x)}
+        y={String(r.y)}
+        width={String(r.w)}
+        height={String(r.h)}
+        rx="6"
+        fill={color(s.fillColor, "#fef4e6")}
+        stroke={color(s.strokeColor, "none")}
+        stroke-width={s.strokeWidth ?? "3"}
+      />
+      {icon && (
+        <svg
+          x={String(r.x + (r.w - iconSize) / 2)}
+          y={String(top)}
+          width={String(iconSize)}
+          height={String(iconSize)}
+          viewBox={icon.viewBox}
+          fill={color(s.iconColor, "#f6821f")}
+          aria-hidden="true"
+        >
+          {icon.paths.map((p) => (
+            <path d={p.d} fill-rule={p.rule} clip-rule={p.rule} />
+          ))}
+        </svg>
+      )}
+      {text(lines, r.x + r.w / 2, textTop, size, {
+        anchor: "middle",
+        fill: color(s.fontColor, "#222222"),
+        bold: true,
+      })}
+    </g>
+  );
+}
+
+type Icon = { viewBox: string; paths: { d: string; rule?: string }[] };
+
+/** icons/cloudflare/名前.svg を読んで、描くのに要る viewBox と path だけを取り出す。 */
+function iconOf(name: string): Icon | undefined {
+  const raw = ICONS[`./icons/cloudflare/${name}.svg`];
+  if (!raw) return undefined;
+  const doc = new DOMParser().parseFromString(raw, "image/svg+xml");
+  const root = doc.documentElement;
+  return {
+    viewBox: root.getAttribute("viewBox") ?? "0 0 48 48",
+    paths: [...root.querySelectorAll("path")].map((p) => ({
+      d: p.getAttribute("d") ?? "",
+      rule: p.getAttribute("fill-rule") ?? undefined,
+    })),
+  };
 }
 
 function drawLine(line: Cell, placed: Map<string, Rect>) {
@@ -162,9 +253,12 @@ function drawLine(line: Cell, placed: Map<string, Rect>) {
   const flat = path.length === 2 && Math.abs(start.y - end.y) < 2;
   const center = midpoint(path);
   const labelWidth = Math.max(0, ...lines.map((l) => measure(l, size)));
-  const mid = flat
-    ? { x: center.x, y: center.y - size * 0.8 }
-    : { x: center.x + labelWidth / 2 + 16, y: center.y };
+  const offset = line.geometry.offset;
+  const mid = offset
+    ? { x: center.x + offset.x, y: center.y + offset.y }
+    : flat
+      ? { x: center.x, y: center.y - size * 0.8 }
+      : { x: center.x + labelWidth / 2 + 16, y: center.y };
   return (
     <g data-cell={line.id}>
       <polyline
@@ -228,7 +322,13 @@ function text(
   x: number,
   y: number,
   size: number,
-  o: { anchor: string; fill: string; bold: boolean },
+  o: {
+    anchor: string;
+    fill: string;
+    bold: boolean;
+    /** 2行目からを細い字にするとき、その色と大きさ */
+    sub?: { fill: string; size: number };
+  },
 ) {
   return (
     <text
@@ -240,11 +340,20 @@ function text(
       fill={o.fill}
       font-weight={o.bold ? "700" : "400"}
     >
-      {lines.map((line, i) => (
-        <tspan x={String(x)} dy={i === 0 ? "0" : String(size * 1.25)}>
-          {line}
-        </tspan>
-      ))}
+      {lines.map((line, i) => {
+        const sub = i > 0 ? o.sub : undefined;
+        return (
+          <tspan
+            x={String(x)}
+            dy={i === 0 ? "0" : String(size * 1.25)}
+            fill={sub?.fill}
+            font-size={sub ? String(sub.size) : undefined}
+            font-weight={sub ? "400" : undefined}
+          >
+            {line}
+          </tspan>
+        );
+      })}
     </text>
   );
 }

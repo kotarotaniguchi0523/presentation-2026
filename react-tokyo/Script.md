@@ -50,7 +50,7 @@
 
 ## 10. 局面は状態機械で決める（飛ばせる）
 
-局面は XState v6 の機械で決めるので、AI が勝手な分岐を足しにくくなります。
+図は要件定義書の状態遷移と同じです。進めるのは司会者で、締切だけはサーバーの時計で決まります。局面は XState v6 の機械で決めるので、AI が勝手な分岐を足しにくくなります。
 
 ## 11. 端末の状態は atom に置く
 
@@ -96,36 +96,39 @@ AI 向けの文書も @poteto さんのやり方で減らしました。機械�
 
 party-game の main（f560991、12/11 08:24 JST にマージ）と、party-game を作った開発セッションに確かめた内容です。
 
-| スライド | 内容                                                                 | 出どころ                                                                                                                                                                |
-| -------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2        | 忘年会、TUBE カジノ、年代、生で歌う理由                              | 谷口さんの説明（12/11）                                                                                                                                                 |
-| 2        | 3曲、20代前半〜30代後半                                              | `docs/requirements.md`「12/11 の会」                                                                                                                                    |
-| 3        | 16のワード、30秒、チップ、オッズ×2〜×20                              | `src/data/*.json`、ロビーの初期設定、開発セッションの回答                                                                                                               |
-| 3        | 16語で当たり11、オッズは歌手のイメージで5段階                        | `docs/requirements.md`「オッズの決め方」と「12/11 の3曲の盤面」                                                                                                         |
-| 3        | 当たりは1回ぶん、答えは開示で初めて届く                              | 開発セッションの回答（`room.snapshot` の answers）                                                                                                                      |
-| 4        | 取り消し、つなぎ直し、±1秒・±5秒、答えを送らない                     | `SYNC_STEPS`、`room.snapshot`、開発セッションの回答                                                                                                                     |
-| 4        | 点数は端末で計算、歌詞と音源を置かない                               | `src/shared/payout.ts` の `settleRound` を `src/client/atoms.ts` が使う、`docs/requirements.md`「やらないこと」「著作権と利用条件」                                     |
-| 7        | 5つの層                                                              | `src/server/room/` の infra・service・usecase・workflow・domain                                                                                                         |
-| 8        | 締切+3秒のアラーム、同期は締切の局面で動く                           | `src/server/room/workflow/room-machine.ts`、開発セッションの回答                                                                                                        |
-| 9        | 無料プラン                                                           | `docs/requirements.md`「作り方と無料プラン」                                                                                                                            |
-| 9        | Worker・DO・Rate Limiting・Analytics Engine                          | `src/server.ts`、`cloudflare.config.ts`、開発セッションの回答（R2 は使っていない）                                                                                      |
-| 9        | インフラは Cloudflare の MCP で AI が作り、人は承認する              | 谷口さんの言葉（12/11）                                                                                                                                                 |
-| 10       | 局面                                                                 | `src/server/room/workflow/room-machine.ts`                                                                                                                              |
-| 11       | useState 0                                                           | `src` に `useState(` が0件。禁止は `lint/party.ts` の `state/no-react-state`                                                                                            |
-| 12       | 選んだ理由、server function 3つ、prerender、ssr: false、preloadRoute | 理由は谷口さんの言葉（12/11）。`src/server/rooms.functions.ts` の createRoom・peekRoom・joinRoom、`vite.config.ts`、`src/routes/room.$code.tsx`、`src/routes/index.tsx` |
-| 13       | モデルは要件から、全遷移                                             | `test/model/room.model.test.ts` の冒頭の説明と `assertTestCoverage`。オラクルは `test/oracles/`                                                                         |
-| 13       | gaps で止める                                                        | `.vite-hooks/pre-push`（`pnpm gaps`、抜けが0でなければ止める）                                                                                                          |
-| 14       | 24種のうち21種、歌唱中の3種                                          | コミット 20c8615 の説明（種類の番号を 0〜20 から選んでいた）                                                                                                            |
-| 14       | 抜け16件                                                             | 開発セッションの回答                                                                                                                                                    |
-| 14       | CI でだけ落ちた画面テスト                                            | コミット e3078db の説明（見えない入力を強く押し、別の歌手が選ばれていた）                                                                                               |
-| 15       | 全カテゴリ、外せるのは1行                                            | `lint/config.ts`、`lint/allowed-disables.ts`                                                                                                                            |
-| 15       | 承認をやめた、21か所                                                 | 谷口さんの言葉（12/10）、コミット beed789（PR #8）、開発セッションの回答                                                                                                |
-| 16       | 写しを AI のコミットは変えられない                                   | `scripts/check-lint-guard.ts`、`lint/config-lock.json`                                                                                                                  |
-| 16       | 曲名の規則の1行を谷口さんの名前で                                    | コミット 6c9e56d（`party/song-title` を `lint/config-lock.json` に足す）                                                                                                |
-| 17       | 398KB → 57KB（86.5%）                                                | `docs/agent-text-audit.md`（コミット 2690379）の1節                                                                                                                     |
-| 18       | 18回とも満点、Skill 0回                                              | 同じ文書の5節                                                                                                                                                           |
-| 19       | 前日の夜に盤面を決め、8:24 に本番                                    | 開発セッションの回答、マージコミット f560991（12/11 08:24 JST）                                                                                                         |
-| 19       | URL                                                                  | `cloudflare.config.ts`（workers.dev）と、Cloudflare のアカウントの workers.dev のサブドメイン                                                                           |
+| スライド | 内容                                                                 | 出どころ                                                                                                                                                                 |
+| -------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 2        | 忘年会、TUBE カジノ、年代、生で歌う理由                              | 谷口さんの説明（12/11）                                                                                                                                                  |
+| 2        | 3曲、20代前半〜30代後半                                              | `docs/requirements.md`「12/11 の会」                                                                                                                                     |
+| 3        | 16のワード、30秒、チップ、オッズ×2〜×20                              | `src/data/*.json`、ロビーの初期設定、開発セッションの回答                                                                                                                |
+| 3        | 16語で当たり11、オッズは歌手のイメージで5段階                        | `docs/requirements.md`「オッズの決め方」と「12/11 の3曲の盤面」                                                                                                          |
+| 3        | 当たりは1回ぶん、答えは開示で初めて届く                              | 開発セッションの回答（`room.snapshot` の answers）                                                                                                                       |
+| 4        | 取り消し、つなぎ直し、±1秒・±5秒、答えを送らない                     | `SYNC_STEPS`、`room.snapshot`、開発セッションの回答                                                                                                                      |
+| 4        | 点数は端末で計算、歌詞と音源を置かない                               | `src/shared/payout.ts` の `settleRound` を `src/client/atoms.ts` が使う、`docs/requirements.md`「やらないこと」「著作権と利用条件」                                      |
+| 7        | 5つの層                                                              | `src/server/room/` の infra・service・usecase・workflow・domain                                                                                                          |
+| 8        | 締切+3秒のアラーム、同期は締切の局面で動く                           | `src/server/room/workflow/room-machine.ts`、開発セッションの回答                                                                                                         |
+| 9        | 無料プラン                                                           | `docs/requirements.md`「作り方と無料プラン」                                                                                                                             |
+| 9        | Worker・DO・Rate Limiting・Analytics Engine                          | `src/server.ts`、`cloudflare.config.ts`、開発セッションの回答（R2 は使っていない）                                                                                       |
+| 9        | インフラは Cloudflare の MCP で AI が作り、人は承認する              | 谷口さんの言葉（12/11）                                                                                                                                                  |
+| 9        | アイコンと図の描き方                                                 | Cloudflare のドキュメントのアイコン（cloudflare-docs の `src/icons`、CC BY 4.0）と、Cloudflare の Reference Architecture の図。詳しくは `src/icons/cloudflare/README.md` |
+| 10       | 状態遷移の図                                                         | 要件定義書の元の文書の「ルームの状態遷移 · 9つの状態（デモを含む）」の図（`docs/requirements.md` の3行目のリンク）。並び、矢印、文字をそのまま写した                     |
+| 10       | XState v6 の機械                                                     | `src/server/room/workflow/room-machine.ts`                                                                                                                               |
+| 11       | コードの色                                                           | TanStack Highlight 1.2.12 の GitHub Light（`src/code.tsx`）                                                                                                              |
+| 11       | useState 0                                                           | `src` に `useState(` が0件。禁止は `lint/party.ts` の `state/no-react-state`                                                                                             |
+| 12       | 選んだ理由、server function 3つ、prerender、ssr: false、preloadRoute | 理由は谷口さんの言葉（12/11）。`src/server/rooms.functions.ts` の createRoom・peekRoom・joinRoom、`vite.config.ts`、`src/routes/room.$code.tsx`、`src/routes/index.tsx`  |
+| 13       | モデルは要件から、全遷移                                             | `test/model/room.model.test.ts` の冒頭の説明と `assertTestCoverage`。オラクルは `test/oracles/`                                                                          |
+| 13       | gaps で止める                                                        | `.vite-hooks/pre-push`（`pnpm gaps`、抜けが0でなければ止める）                                                                                                           |
+| 14       | 24種のうち21種、歌唱中の3種                                          | コミット 20c8615 の説明（種類の番号を 0〜20 から選んでいた）                                                                                                             |
+| 14       | 抜け16件                                                             | 開発セッションの回答                                                                                                                                                     |
+| 14       | CI でだけ落ちた画面テスト                                            | コミット e3078db の説明（見えない入力を強く押し、別の歌手が選ばれていた）                                                                                                |
+| 15       | 全カテゴリ、外せるのは1行                                            | `lint/config.ts`、`lint/allowed-disables.ts`                                                                                                                             |
+| 15       | 承認をやめた、21か所                                                 | 谷口さんの言葉（12/10）、コミット beed789（PR #8）、開発セッションの回答                                                                                                 |
+| 16       | 写しを AI のコミットは変えられない                                   | `scripts/check-lint-guard.ts`、`lint/config-lock.json`                                                                                                                   |
+| 16       | 曲名の規則の1行を谷口さんの名前で                                    | コミット 6c9e56d（`party/song-title` を `lint/config-lock.json` に足す）                                                                                                 |
+| 17       | 398KB → 57KB（86.5%）                                                | `docs/agent-text-audit.md`（コミット 2690379）の1節                                                                                                                      |
+| 18       | 18回とも満点、Skill 0回                                              | 同じ文書の5節                                                                                                                                                            |
+| 19       | 前日の夜に盤面を決め、8:24 に本番                                    | 開発セッションの回答、マージコミット f560991（12/11 08:24 JST）                                                                                                          |
+| 19       | URL                                                                  | `cloudflare.config.ts`（workers.dev）と、Cloudflare のアカウントの workers.dev のサブドメイン                                                                            |
 
 ## 確かめていないこと
 

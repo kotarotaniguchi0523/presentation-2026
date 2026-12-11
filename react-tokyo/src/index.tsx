@@ -2,7 +2,9 @@ import { Center, Cols, deck, Pad, slide, Step } from "suraido.js";
 import "suraido.js/deck.css";
 import "suraido.js/themes/olivia.css";
 import "./slides.css";
+import machine from "./diagrams/machine.drawio?raw";
 import system from "./diagrams/system.drawio?raw";
+import { Code } from "./code";
 import { Drawio } from "./drawio";
 import board from "./images/board-3teams.png";
 import lobby from "./images/lobby-teams.png";
@@ -238,7 +240,7 @@ const System = slide({ path: "system" }, () => (
     <h2>Cloudflare の無料プランで動かす</h2>
     <Drawio
       xml={system}
-      label="システム構成図。スマホは静的アセットから画面を読み、WebSocket で Worker につなぐ。Worker はルームの Durable Object へつなぎ、Rate Limiting と Analytics Engine を使う。ログは Workers Logs に集まる。GitHub の main にマージすると Workers Builds が Worker をデプロイする。インフラは AI が Cloudflare の MCP で作り、人は承認だけする。"
+      label="システム構成図。スマホは静的アセットから画面を読み、WebSocket で Worker につなぐ。Worker はルームの Durable Object へつなぎ、Rate Limiting、Analytics Engine、Workers Logs を使う。Workers Builds が Worker をデプロイする。インフラは AI が Cloudflare の MCP で作り、人は承認だけする。"
     />
   </Pad>
 ));
@@ -246,20 +248,10 @@ const System = slide({ path: "system" }, () => (
 const Machine = slide({ path: "machine" }, () => (
   <Pad>
     <h2>局面は状態機械で決める</h2>
-    <ol class="flow states">
-      <li class="node">ロビー</li>
-      <li class="node">曲待ち</li>
-      <li class="node">盤面</li>
-      <li class="node mark">受付中</li>
-      <li class="node">締切</li>
-      <li class="node">開示</li>
-      <li class="node">最終結果</li>
-    </ol>
-    <ul>
-      <li>XState v6 の機械を Durable Object の中で動かす</li>
-      <li>締切は時計で決まる。締切+3秒のアラームか、次の操作の前に締める</li>
-      <li>歌っている間は締切の局面のまま同期の時計が進む</li>
-    </ul>
+    <Drawio
+      xml={machine}
+      label="ルームの状態遷移。ロビーからゲーム開始で待機、曲名表示、BETスタートで受付中へ進む。受付中は制限時間が来ると自動で締切になり、答えを開示で開示に進む。開示からは次の曲で曲名表示、歌手を変えるで待機、終了で結果発表に移り、閉じると閉室になる。取り消しと中断は直前の局面に戻る。デモはロビーと曲の合間から入る、本番とは別の練習。"
+    />
   </Pad>
 ));
 
@@ -270,11 +262,11 @@ const Atoms = slide({ path: "atoms" }, () => (
       <b>0</b>
       <span>useState の数（lint で禁止）</span>
     </div>
-    <pre>
-      <code>{`export const cardStack = atomFamily((wordId: string) =>
+    <Code
+      source={`export const cardStack = atomFamily((wordId: string) =>
   selectAtom(chipsByWord, (all) => all[wordId] ?? [], sameChips),
-);`}</code>
-    </pre>
+);`}
+    />
   </Pad>
 ));
 
