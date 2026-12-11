@@ -142,7 +142,7 @@
             <mxPoint x="-121" y="5" as="offset" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="legend" value="赤い線は人が押さずに進む 灰色はデモと取り消しと中断" style="text;html=1;fillColor=none;strokeColor=none;fontColor=#5e5650;fontSize=30;align=left;verticalAlign=top" vertex="1" parent="1">
+        <mxCell id="legend" value="赤い線は人が押さずに進む遷移 灰色はデモ・取り消し・中断" style="text;html=1;fillColor=none;strokeColor=none;fontColor=#5e5650;fontSize=30;align=left;verticalAlign=top" vertex="1" parent="1">
           <mxGeometry x="12" y="650" width="900" height="50" as="geometry" />
         </mxCell>
       </root>

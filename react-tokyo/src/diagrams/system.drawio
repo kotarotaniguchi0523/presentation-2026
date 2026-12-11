@@ -73,16 +73,16 @@
             <mxPoint x="0" y="-30" as="offset" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="ai" value="AI が&lt;br&gt;Cloudflare の MCP で" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ecf4ff;strokeColor=none;fontColor=#222222;fontSize=32;step=3" vertex="1" parent="1">
+        <mxCell id="ai" value="AI&lt;br&gt;（Cloudflare の MCP）" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ecf4ff;strokeColor=none;fontColor=#222222;fontSize=32;step=3" vertex="1" parent="1">
           <mxGeometry x="0" y="490" width="380" height="120" as="geometry" />
         </mxCell>
-        <mxCell id="human" value="人は承認だけ" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ecf4ff;strokeColor=none;fontColor=#222222;fontSize=32;step=3" vertex="1" parent="1">
+        <mxCell id="human" value="人" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ecf4ff;strokeColor=none;fontColor=#222222;fontSize=32;step=3" vertex="1" parent="1">
           <mxGeometry x="0" y="640" width="380" height="80" as="geometry" />
         </mxCell>
         <mxCell id="e-ai" value="作る" style="endArrow=open;html=1;fontSize=30;exitX=1;exitY=0.5;entryX=0;entryY=0.7639;step=3" edge="1" parent="1" source="ai" target="cf">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="e-human" value="承認" style="endArrow=open;html=1;fontSize=30;exitX=0.5;exitY=0;entryX=0.5;entryY=1;step=3" edge="1" parent="1" source="human" target="ai">
+        <mxCell id="e-human" value="承認だけ" style="endArrow=open;html=1;fontSize=30;exitX=0.5;exitY=0;entryX=0.5;entryY=1;step=3" edge="1" parent="1" source="human" target="ai">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
       </root>

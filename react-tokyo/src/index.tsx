@@ -77,7 +77,11 @@ const Cover = slide({ path: "cover" }, () => (
         <br />
         アプリを作った話
       </h1>
-      <p class="sub">AI の手直しを機械で減らした話</p>
+      <p class="sub">
+        AI が書いたコードの手直しを
+        <br />
+        機械で減らす仕組み
+      </p>
       <p class="lead">谷口昂太郎</p>
     </div>
   </Pad>
@@ -98,17 +102,17 @@ const Background = slide({ path: "background" }, () => (
 
 const Rules = slide({ path: "rules" }, () => (
   <Pad>
-    <h2>1曲ぶんの遊び方</h2>
+    <h2>1曲の遊び方</h2>
     <Cols ratio="3fr 2fr">
       <ol class="rules">
         <li>
           <b>盤面が出る</b>
-          <span>歌手名と16のワード（当たりは11語） 曲名はまだ出ない</span>
+          <span>歌手名と16のワード（うち11が当たり） 曲名はまだ出ない</span>
         </li>
         <Step>
           <li>
             <b>30秒で賭ける</b>
-            <span>オッズは歌手のイメージで×2〜×20の5段階</span>
+            <span>オッズは歌手のイメージに応じた×2〜×20の5段階</span>
           </li>
         </Step>
         <Step>
@@ -148,7 +152,7 @@ const Features = slide({ path: "features" }, () => (
       <ul>
         <li>4桁の部屋番号で入る インストールは要らない</li>
         <li>司会は1人 誰でも代われる</li>
-        <li>取り消すと1つ前の局面に戻る</li>
+        <li>司会が取り消すと1つ前の局面に戻る</li>
         <li>つなぎ直すと同じ局面に戻る</li>
       </ul>
       <ul>
@@ -217,7 +221,7 @@ const Architecture = slide({ path: "architecture" }, (self) => {
       <Mermaid source={ARCHITECTURE} font={40} />
       <ul class="under">
         <li>
-          スマホは届いた状態を <Logo src={jotaiLogo} name="Jotai" /> の atom に入れて描くだけ
+          スマホは届いた状態を <Logo src={jotaiLogo} name="Jotai" /> の atom に入れ 画面を描くだけ
         </li>
         <li>
           ルームでは <Logo src={xstateLogo} name="XState" /> v6 が局面を決める
@@ -239,7 +243,7 @@ sequenceDiagram
   P->>R: チップを置く
   R-->>P: 全チームの賭け
   Note over R: 締切+3秒のアラーム
-  R-->>P: 締め切りと曲名
+  R-->>P: 締切と曲名
   H->>R: 同期開始
   R-->>P: 歌われたワードを光らせる
   H->>R: 答えを開示
@@ -322,7 +326,7 @@ const Atoms = slide({ path: "atoms" }, () => (
     </div>
     <p class="point">
       <Logo src={reactLogo} />
-      React を立ち上げずに状態のテストが書ける
+      React のコンポーネントを描画せずに状態のテストが書ける
     </p>
     <Code
       source={`export const cardStack = atomFamily((wordId: string) =>
@@ -346,8 +350,8 @@ const Router = slide({ path: "router" }, () => (
       会場の電波が弱いかもしれないから
     </blockquote>
     <ul class="under">
-      <li>server function はルームを作る・のぞく・入るの3つだけ</li>
-      <li>トップはビルドのときに作っておく</li>
+      <li>server function はルームの作成・確認・参加の3つだけ</li>
+      <li>トップ画面はビルドのときに作っておく</li>
       <li>ゲームの画面は ssr: false で端末だけで動く</li>
       <li>部屋番号を打っている間に loader を先に呼ぶ（preloadRoute）</li>
     </ul>
@@ -378,14 +382,13 @@ const Model = slide({ path: "model" }, () => (
         </p>
         <ul>
           <li>ランダムな操作を実装に送る</li>
-          <li>法則が成り立つかを確かめる</li>
-          <li>法則の例は残高が負にならないこと</li>
+          <li>「残高が負にならない」などの法則を確かめる</li>
         </ul>
       </div>
     </Cols>
     <Step>
       <p class="note">
-        コードをわざと壊しても見つからない抜け（gaps）が
+        コードをわざと壊してもテストが落ちない箇所（gaps）が
         <br />
         1つでもあればプッシュを止める
       </p>
@@ -398,11 +401,11 @@ const Gaps = slide({ path: "gaps" }, () => (
     <h2>機械が見つけたテストの抜け</h2>
     <div class="big">
       <b>21 / 24</b>
-      <span>テストの乱数が選んでいた司会の操作</span>
+      <span>ランダムテストが試していた司会の操作</span>
     </div>
     <ul>
       <li>あとから足した歌唱中の3種は一度も試していなかった</li>
-      <li>プッシュの前の検査が抜けを16件見つけて止めた</li>
+      <li>プッシュ前の検査が抜けを16件見つけて止めた</li>
     </ul>
     <Step>
       <p class="note">
@@ -422,11 +425,11 @@ const Lint = slide({ path: "lint" }, () => (
         <Logo src={oxcLogo} />
         oxlint の全カテゴリ（nursery まで）をエラーにし 独自の規則も足した
       </li>
-      <li>最初は lint を外すたびに人の承認を待つ仕組みだった</li>
+      <li>最初は lint を無効にするたびに人の承認を待つ仕組みだった</li>
     </ul>
     <blockquote>人に判断させたら意味ないだろ</blockquote>
     <ul>
-      <li>外していた21か所をコードで書き換え 外してよい行は1つだけにした</li>
+      <li>無効にしていた21か所はコードを直してなくし 例外は1行だけにした</li>
     </ul>
   </Pad>
 ));
@@ -436,7 +439,7 @@ const Lock = slide({ path: "lock" }, () => (
     <h2>AI は lint の設定を変えられない</h2>
     <ul>
       <li>lint の設定はロックファイル（lint/config-lock.json）に控えてある</li>
-      <li>AI のコミットがロックファイルを変えたら コミットとプッシュのフックが止める</li>
+      <li>AI がロックファイルを変えると コミットとプッシュのフックが止める</li>
       <li>曲名を画面に出さない規則を足したとき ロックファイルの更新は AI ではできなかった</li>
       <li>その1行だけ自分でコミットした</li>
     </ul>
@@ -461,7 +464,7 @@ const Docs = slide({ path: "docs" }, (self) => {
       <h2>AI 向けの文書を消して規則にする（poteto 式）</h2>
       <Cols>
         <div>
-          <h3>エージェント向けの文を見直す</h3>
+          <h3>エージェント向けの文書を見直す</h3>
           <ul>
             <li>コードの言い換えは消す</li>
             <li>機械で確かめられる決まりは lint・型・テストへ</li>
@@ -485,7 +488,7 @@ const Honest = slide({ path: "honest" }, () => (
     <h2>差は測れなかった</h2>
     <ul class="lead">
       <li>要件定義書を含めた文書の量を3通りにして 同じ課題を6回ずつ解かせた</li>
-      <li>どの文書を読んでいるかは採点する側に伏せた</li>
+      <li>どの条件で解いたかは採点する側に伏せた</li>
       <li>Skill（作業の手順書）は1回も開かれなかった</li>
     </ul>
     <Cols>
@@ -493,7 +496,7 @@ const Honest = slide({ path: "honest" }, () => (
         <thead>
           <tr>
             <th scope="col">条件</th>
-            <th scope="col">渡した量</th>
+            <th scope="col">文書の総量</th>
             <th scope="col">点数</th>
           </tr>
         </thead>
