@@ -63,9 +63,9 @@ const Background = slide({ path: "background" }, () => (
     <h2>忘年会で TUBE カジノをやりたかった</h2>
     <ul>
       <li>元ネタは「水曜日のダウンタウン」の TUBE カジノ</li>
-      <li>歌手には使いがちな歌詞がある。TUBE なら湘南・夏・海</li>
-      <li>曲は青と夏・高嶺の花子さん・トリセツ。20代前半〜30代後半が知っている歌手から選んだ</li>
-      <li>音源は個人利用でもゲームに入れられないので、企画チームが生で歌う</li>
+      <li>歌手には使いがちな歌詞がある TUBE なら湘南・夏・海</li>
+      <li>曲は青と夏・高嶺の花子さん・トリセツ 20代前半〜30代後半が知っている歌手から選んだ</li>
+      <li>音源は個人利用でもゲームに入れられないので 企画チームが生で歌う</li>
     </ul>
   </Pad>
 ));
@@ -78,7 +78,7 @@ const Rules = slide({ path: "rules" }, () => (
         <Step>
           <li>
             <b>盤面が出る</b>
-            <span>歌手名と16のワード。当たりは11で、曲名はまだ出ない</span>
+            <span>歌手名と16のワード 当たりは11で 曲名はまだ出ない</span>
           </li>
         </Step>
         <Step>
@@ -102,7 +102,7 @@ const Rules = slide({ path: "rules" }, () => (
         <Step>
           <li>
             <b>答えを開示</b>
-            <span>当たりは賭け額×オッズ。何回歌われても1回ぶん</span>
+            <span>当たりは賭け額×オッズ 何回歌われても1回ぶん</span>
           </li>
         </Step>
       </ol>
@@ -122,8 +122,8 @@ const Features = slide({ path: "features" }, () => (
     <h2>余興のわりに機能は多い</h2>
     <Cols>
       <ul>
-        <li>4桁の部屋番号で入る。インストールは要らない</li>
-        <li>司会は1人。誰でも代われる</li>
+        <li>4桁の部屋番号で入る インストールは要らない</li>
+        <li>司会は1人 誰でも代われる</li>
         <li>取り消すと1つ前の局面に戻る</li>
         <li>つなぎ直すと同じ局面に戻る</li>
       </ul>
@@ -192,8 +192,10 @@ const Architecture = slide({ path: "architecture" }, (self) => {
       <h2>状態はサーバーの1か所にだけ置く</h2>
       <Mermaid source={ARCHITECTURE} font={36} />
       <ul class="under">
-        <li>スマホは届いた状態を Jotai の atom に入れ、React と PixiJS は描くだけ</li>
-        <li>ルームでは XState v6 が局面を決め、Valibot が値の形を確かめる</li>
+        <li>スマホは届いた状態を Jotai の atom に入れる</li>
+        <li>React と PixiJS は描くだけ</li>
+        <li>ルームでは XState v6 が局面を決める</li>
+        <li>Valibot が値の形を確かめる</li>
       </ul>
     </Pad>
   );
@@ -276,13 +278,13 @@ const Router = slide({ path: "router" }, () => (
     <blockquote>
       server function と
       <br />
-      クライアントファーストなルーターを使いたかった
+      Client first なルーターを使いたかった
       <br />
       会場の電波が弱いかもしれないから
     </blockquote>
     <ul class="under">
       <li>server function はルームを作る・のぞく・入るの3つだけ</li>
-      <li>トップはビルドのときに作っておく。ゲームの画面は ssr: false で端末だけで動く</li>
+      <li>トップはビルドのときに作っておく ゲームの画面は ssr: false で端末だけで動く</li>
       <li>部屋番号を打っている間に loader を先に呼ぶ（preloadRoute）</li>
     </ul>
   </Pad>
@@ -294,19 +296,18 @@ const Model = slide({ path: "model" }, () => (
     <Cols>
       <div>
         <h3>モデルベースのテスト</h3>
-        <p>
-          @xstate/test。モデルは要件定義書から書き、実装は見ない。全部の遷移を通ったかも確かめる
-        </p>
+        <p>@xstate/test モデルは要件定義書から書き 実装は見ない 全部の遷移を通ったかも確かめる</p>
       </div>
       <div>
         <h3>オラクル</h3>
         <p>
-          @tanstack/oracles。ランダムな操作を実装に送り、法則（残高は負にならない、など）が成り立つかを確かめる
+          @tanstack/oracles ランダムな操作を実装に送り 法則（残高は負にならない
+          など）が成り立つかを確かめる
         </p>
       </div>
     </Cols>
     <Step>
-      <p class="note">どの法則でも見つからない書き換え（gaps）が1つでもあれば、プッシュを止める</p>
+      <p class="note">どの法則でも見つからない書き換え（gaps）が1つでもあれば プッシュを止める</p>
     </Step>
   </Pad>
 ));
@@ -315,13 +316,13 @@ const Gaps = slide({ path: "gaps" }, () => (
   <Pad>
     <h2>機械が見つけたテストの抜け</h2>
     <ul>
-      <li>司会の操作は24種あるのに、テストの乱数は21種からしか選んでいなかった</li>
+      <li>司会の操作は24種あるのに テストの乱数は21種からしか選んでいなかった</li>
       <li>あとから足した歌唱中の3種は一度も試していなかった</li>
       <li>プッシュの前の検査が抜けを16件見つけて止めた</li>
     </ul>
     <Step>
       <p class="note">
-        CI でだけ落ちた画面テストもあった。見えない入力を force で押し、別の歌手を選んでいた
+        CI でだけ落ちた画面テストもあった 見えない入力を force で押し 別の歌手を選んでいた
       </p>
     </Step>
   </Pad>
@@ -331,12 +332,12 @@ const Lint = slide({ path: "lint" }, () => (
   <Pad>
     <h2>lint の例外を人に判断させない</h2>
     <ul>
-      <li>oxlint の全カテゴリ（nursery まで）をエラーにし、独自の規則も足した</li>
+      <li>oxlint の全カテゴリ（nursery まで）をエラーにし 独自の規則も足した</li>
       <li>最初は lint を外すたびに人の承認を待つ仕組みだった</li>
     </ul>
     <blockquote>人に判断させたら意味ないだろ</blockquote>
     <ul>
-      <li>外していた21か所をコードで書き換え、外してよい行は1つだけにした</li>
+      <li>外していた21か所をコードで書き換え 外してよい行は1つだけにした</li>
     </ul>
   </Pad>
 ));
@@ -346,12 +347,12 @@ const Lock = slide({ path: "lock" }, () => (
     <h2>AI は lint の設定を変えられない</h2>
     <ul>
       <li>lint の設定は lint/config-lock.json に写しを取ってある</li>
-      <li>AI のコミットがこの写しを変えたら、コミットとプッシュのフックが止める</li>
-      <li>曲名を画面に出さない規則を足したとき、写しの更新は AI ではできなかった</li>
+      <li>AI のコミットがこの写しを変えたら コミットとプッシュのフックが止める</li>
+      <li>曲名を画面に出さない規則を足したとき 写しの更新は AI ではできなかった</li>
       <li>その1行だけ谷口の名前でコミットした</li>
     </ul>
     <Step>
-      <p class="note">lint の判断は機械がする。lint の設定とインフラの変更は人が承認する</p>
+      <p class="note">lint の判断は機械がする lint の設定とインフラの変更は人が承認する</p>
     </Step>
   </Pad>
 ));
@@ -381,11 +382,11 @@ const Honest = slide({ path: "honest" }, () => (
   <Pad>
     <h2>差は測れなかった</h2>
     <ul>
-      <li>全部・減らした・最小の3条件で、同じ課題を目隠しで18回解かせた</li>
-      <li>18回とも満点で、条件の間に差が出なかった</li>
+      <li>全部・減らした・最小の3条件で 同じ課題を目隠しで18回解かせた</li>
+      <li>18回とも満点で 条件の間に差が出なかった</li>
       <li>Skill は1回も開かれなかった</li>
     </ul>
-    <p class="note">文書を減らして良くなったとは言えない。消しても困らなかったとは言える</p>
+    <p class="note">文書を減らして良くなったとは言えない 消しても困らなかったとは言える</p>
     <PotetoSource />
   </Pad>
 ));
@@ -396,11 +397,11 @@ const Closing = slide({ path: "closing" }, () => (
       <div>
         <h2>まとめ</h2>
         <p>
-          AI が間違えると型・lint・テストが止めるので、
+          AI が間違えると型・lint・テストが止めるので
           <br />
           AI がそのまま直せる
         </p>
-        <p>盤面は前日の夜に決め、当日の朝 8:24 に本番に出した</p>
+        <p>盤面は前日の夜に決め 当日の朝 8:24 に本番に出した</p>
         <p class="meta">https://{SITE}/</p>
       </div>
       <img class="qr" src={qr} width="520" height="520" alt={`${SITE} への QR コード`} />

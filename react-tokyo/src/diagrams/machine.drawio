@@ -132,7 +132,7 @@
             <mxPoint x="-121" y="5" as="offset" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="legend" value="実線はふつうの進み方、点線は取り消しと中断" style="text;html=1;fillColor=none;strokeColor=none;fontColor=#5e5650;fontSize=30;align=left;verticalAlign=top" vertex="1" parent="1">
+        <mxCell id="legend" value="実線はふつうの進み方 点線は取り消しと中断" style="text;html=1;fillColor=none;strokeColor=none;fontColor=#5e5650;fontSize=30;align=left;verticalAlign=top" vertex="1" parent="1">
           <mxGeometry x="12" y="650" width="660" height="50" as="geometry" />
         </mxCell>
       </root>
