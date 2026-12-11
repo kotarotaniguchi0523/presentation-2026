@@ -13,7 +13,7 @@ Vite+（`vp` / `tsrs` / `tsdown`）モノレポ構成で、既存のプレゼン
 │   ├── theme/                  # 黒地テーマ（minorun-dark）
 │   ├── tools/                  # スライド計測・コントラスト検査スクリプト
 │   └── deck.pdf                # エクスポート済み PDF
-├── react-tokyo/                # React Tokyo LT（5分）のデッキ。party-game の話（suraido.js、Pages 公開対象外）
+├── react-tokyo/                # React Tokyo LT（5分）のデッキ。party-game の話（suraido.js、Pages の /react-tokyo/ に公開）
 ├── agent/                      # GitHub-native Generative Slide Agent
 │   ├── cloudflare.config.ts    # Cloudflare cf CLI 設定（staging / production モード分離 + Workers AI）
 │   ├── src/                    # protocol, slides(ingenui×suraido.js+compare), session(SQLite DO Hibernation), worker(Hono+oRPC+Workers AI), ui(Solid 2.0+@ui-sdk/solid+TanStack Router/Query+Moonshine WASM)
@@ -23,7 +23,7 @@ Vite+（`vp` / `tsrs` / `tsdown`）モノレポ構成で、既存のプレゼン
 │   └── docs/research/          # Phase 0 一次資料調査・gh-aw PoC 分析
 ├── .github/workflows/
 │   ├── lint.yml                # jactionlint + betterleaks + vp check + build + test
-│   ├── pages.yml               # slides/ の GitHub Pages ビルド & デプロイ
+│   ├── pages.yml               # slides/（/deck/）と react-tokyo/（/react-tokyo/）の GitHub Pages ビルド & デプロイ
 │   ├── shared/claude-interactive.md  # gh-aw BehaviorDefinedEngine (behaviors.durable)
 │   ├── agent.md / agent.lock.yml     # gh-aw 宣言的エージェント Workflow
 ├── .vite-hooks/                # Vite+ Git Hooks（pre-commit で自動 vp check --fix + jactionlint）

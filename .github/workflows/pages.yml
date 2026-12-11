@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "slides/**"
+      - "react-tokyo/**"
       - "package.json"
       - "pnpm-workspace.yaml"
       - "pnpm-lock.yaml"
@@ -36,8 +37,12 @@ jobs:
 
       - run: vp run build:slides
 
+      # React Tokyo の LT は前のスライドとは別の /react-tokyo/ に置く
+      - run: vp run build:react-tokyo
+
       # スライドを PDF に焼く（ランナーに Chrome が入っている）
       - run: vp run pdf:slides
+      - run: vp run pdf:react-tokyo
 
       - name: Assemble the site
         run: |
@@ -45,6 +50,9 @@ jobs:
           cp -r slides/dist/. _site/deck/
           cp slides/site/index.html _site/index.html
           cp slides/deck.pdf _site/deck.pdf
+          mkdir -p _site/react-tokyo
+          cp -r react-tokyo/dist/. _site/react-tokyo/
+          cp react-tokyo/deck.pdf _site/react-tokyo.pdf
 
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
