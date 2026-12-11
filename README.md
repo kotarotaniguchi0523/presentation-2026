@@ -2,6 +2,15 @@
 
 Vite+（`vp` / `tsrs` / `tsdown`）モノレポ構成で、既存のプレゼンテーションスライド（`slides/`）と GitHub-native Generative Slide Agent（`agent/`）を管理するリポジトリです。
 
+## 公開中のスライド
+
+| スライド                               | 開く                                                                 | PDF                                                                     |
+| -------------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| React Tokyo LT（5分、party-game の話） | https://kotarotaniguchi0523.github.io/presentation-2026/react-tokyo/ | https://kotarotaniguchi0523.github.io/presentation-2026/react-tokyo.pdf |
+| 前の登壇スライド（`slides/`）          | https://kotarotaniguchi0523.github.io/presentation-2026/deck/        | https://kotarotaniguchi0523.github.io/presentation-2026/deck.pdf        |
+
+どちらも main にマージすると GitHub Pages（`.github/workflows/pages.yml`）が配置し直します。
+
 ## ワークスペース構成
 
 ```text
