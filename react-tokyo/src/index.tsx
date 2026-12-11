@@ -58,12 +58,12 @@ const Cover = slide({ path: "cover" }, () => (
 
 const Background = slide({ path: "background" }, () => (
   <Pad>
-    <h2>忘年会で TUBE カジノがやりたかった</h2>
+    <h2>忘年会で TUBE カジノをやりたかった</h2>
     <ul>
       <li>元ネタは「水曜日のダウンタウン」の TUBE カジノ</li>
-      <li>歌手ごとに使いがちな歌詞がある。TUBE なら湘南・夏・海</li>
-      <li>曲は青と夏・高嶺の花子さん・トリセツ。20代前半〜30代後半が知っている歌手から</li>
-      <li>音源をゲームに入れるのは個人利用でも許されない。だから企画チームが生で歌う</li>
+      <li>歌手には使いがちな歌詞がある。TUBE なら湘南・夏・海</li>
+      <li>曲は青と夏・高嶺の花子さん・トリセツ。20代前半〜30代後半が知っている歌手から選んだ</li>
+      <li>音源は個人利用でもゲームに入れられないので、企画チームが生で歌う</li>
     </ul>
   </Pad>
 ));
@@ -76,7 +76,7 @@ const Rules = slide({ path: "rules" }, () => (
         <Step>
           <li>
             <b>盤面が出る</b>
-            <span>歌手名と16のワード。当たりは11で曲名はまだ出ない</span>
+            <span>歌手名と16のワード。当たりは11で、曲名はまだ出ない</span>
           </li>
         </Step>
         <Step>
@@ -122,14 +122,14 @@ const Features = slide({ path: "features" }, () => (
       <ul>
         <li>4桁の部屋番号で入る。インストールは要らない</li>
         <li>司会は1人。誰でも代われる</li>
-        <li>取り消しで1つ前の局面に戻せる</li>
+        <li>取り消すと1つ前の局面に戻る</li>
         <li>つなぎ直すと同じ局面に戻る</li>
       </ul>
       <ul>
-        <li>歌のずれは±1秒・±5秒で直す</li>
-        <li>答えは開示まで端末に渡さない</li>
-        <li>弱い Wi-Fi でも点数は端末で計算</li>
-        <li>歌詞の全文と音源はどこにも持たない</li>
+        <li>歌とのずれは±1秒・±5秒で直す</li>
+        <li>答えは開示まで端末に送らない</li>
+        <li>点数は端末で計算する</li>
+        <li>歌詞の全文と音源はどこにも置かない</li>
       </ul>
     </Cols>
   </Pad>
@@ -161,7 +161,7 @@ const Demo = slide({ path: "demo" }, () => (
       </div>
     </Cols>
     <p id="demo-description" hidden>
-      音のない動画。司会者がルームを作り、参加者が各自のスマホから入り、ワードにチップを積み、曲のあとに結果発表で当たりとチームの増減が出るまで。
+      音のない動画。司会者がルームを作り、参加者がそれぞれのスマホから入ってワードにチップを置く。曲のあとの結果発表で、当たりとチームの増減が出るまで。
     </p>
   </Pad>
 ));
@@ -169,9 +169,9 @@ const Demo = slide({ path: "demo" }, () => (
 const Question = slide({ path: "question" }, () => (
   <Center class="crosshead">
     <h2>
-      コードはほぼ AI が書く。
+      AI が書いたコードの
       <br />
-      手直しを少なくするには？
+      手直しを減らすには？
     </h2>
   </Center>
 ));
@@ -190,11 +190,11 @@ const Architecture = slide({ path: "architecture" }, (self) => {
   drawMermaid(self);
   return () => (
     <Pad>
-      <h2>正しい状態はサーバーの1か所にだけ置く</h2>
+      <h2>状態はサーバーの1か所にだけ置く</h2>
       <Mermaid source={ARCHITECTURE} font={36} />
       <ul class="under">
-        <li>スマホでは Router と Jotai の atom が状態を持ち、React と PixiJS は描くだけ</li>
-        <li>ルームでは workflow の XState v6 が局面を決め、Valibot が形を確かめる</li>
+        <li>スマホは届いた状態を Jotai の atom に入れ、React と PixiJS は描くだけ</li>
+        <li>ルームでは XState v6 が局面を決め、Valibot が値の形を確かめる</li>
       </ul>
     </Pad>
   );
@@ -238,17 +238,17 @@ const Sequence = slide({ path: "sequence" }, (self) => {
 
 const System = slide({ path: "system" }, () => (
   <Pad>
-    <h2>システム構成: Cloudflare の無料プランで動く</h2>
+    <h2>Cloudflare の無料プランで動かす</h2>
     <Drawio
       xml={system}
-      label="システム構成図。スマホは静的アセットから画面を読み、WebSocket で Worker につなぐ。Worker はルームの Durable Object へつなぎ、Rate Limiting と Analytics Engine を使う。ログは Workers Logs に集まる。GitHub の main にマージすると Workers Builds が Worker をデプロイする。"
+      label="システム構成図。スマホは静的アセットから画面を読み、WebSocket で Worker につなぐ。Worker はルームの Durable Object へつなぎ、Rate Limiting と Analytics Engine を使う。ログは Workers Logs に集まる。GitHub の main にマージすると Workers Builds が Worker をデプロイする。インフラは AI が Cloudflare の MCP で作り、人は承認だけする。"
     />
   </Pad>
 ));
 
 const Machine = slide({ path: "machine" }, () => (
   <Pad>
-    <h2>サーバー: 局面は状態機械で決める</h2>
+    <h2>局面は状態機械で決める</h2>
     <ol class="flow states">
       <li class="node">ロビー</li>
       <li class="node">曲待ち</li>
@@ -261,49 +261,14 @@ const Machine = slide({ path: "machine" }, () => (
     <ul>
       <li>XState v6 の機械を Durable Object の中で動かす</li>
       <li>締切は時計で決まる。締切+3秒のアラームか、次の操作の前に締める</li>
-      <li>歌っている間は締切の局面の中で同期の時計が進む</li>
-    </ul>
-  </Pad>
-));
-
-const Model = slide({ path: "model" }, () => (
-  <Pad>
-    <h2>要件から書いたモデルと本物を突き合わせる</h2>
-    <Cols>
-      <div>
-        <h3>モデルベースのテスト</h3>
-        <p>
-          @xstate/test。モデルは要件定義書から書き、実装は見ない。全部の遷移を通ったかも確かめる
-        </p>
-      </div>
-      <div>
-        <h3>オラクル</h3>
-        <p>
-          @tanstack/oracles。ランダムな操作の履歴を本物に流し、法則（残高は負にならない、など）を確かめる
-        </p>
-      </div>
-    </Cols>
-    <Step>
-      <p class="note">どの法則も気づかない書き換え（gaps）が1つでもあれば、プッシュを止める</p>
-    </Step>
-  </Pad>
-));
-
-const Mutation = slide({ path: "mutation" }, () => (
-  <Pad>
-    <h2>テストのテスト: わざとコードを壊す</h2>
-    <ul>
-      <li>@mizchi/mutator が差分のコードを少しずつ書き換える</li>
-      <li>書き換えても全テストが通ればテストに穴がある</li>
-      <li>プッシュの前に流し、生き残りが1つでもあれば止める</li>
-      <li>動きが同じ書き換えは理由を書いて受け入れる（82件）</li>
+      <li>歌っている間は締切の局面のまま同期の時計が進む</li>
     </ul>
   </Pad>
 ));
 
 const Atoms = slide({ path: "atoms" }, () => (
   <Pad>
-    <h2>端末: 状態は atom に置き React は描くだけ</h2>
+    <h2>端末の状態は atom に置く</h2>
     <div class="big">
       <b>0</b>
       <span>useState の数（lint で禁止）</span>
@@ -328,57 +293,77 @@ const Router = slide({ path: "router" }, () => (
     </blockquote>
     <ul class="under">
       <li>server function はルームを作る・のぞく・入るの3つだけ</li>
-      <li>トップはビルド時に事前生成。ゲームの画面は ssr: false で端末だけで動く</li>
-      <li>部屋番号を打っている間に、先に loader を流す（preloadRoute）</li>
+      <li>トップはビルドのときに作っておく。ゲームの画面は ssr: false で端末だけで動く</li>
+      <li>部屋番号を打っている間に loader を先に呼ぶ（preloadRoute）</li>
     </ul>
   </Pad>
 ));
 
-const E2e = slide({ path: "e2e" }, () => (
+const Model = slide({ path: "model" }, () => (
   <Pad>
-    <h2>Playwright: 何台ものスマホで遊ぶ</h2>
-    <table>
-      <caption class="visually-hidden">Playwright のテストの種類と数</caption>
-      <thead>
-        <tr>
-          <th scope="col">種類</th>
-          <th scope="col">中身</th>
-          <th scope="col">テスト</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr>
-          <th scope="row">流れ</th>
-          <td>司会、参加、賭け、つなぎ直し</td>
-          <td>14</td>
-        </tr>
-        <tr>
-          <th scope="row">演出</th>
-          <td>コインが降る、こぼれる</td>
-          <td>4</td>
-        </tr>
-        <tr>
-          <th scope="row">見た目</th>
-          <td>画面の写真を比べる（30枚）</td>
-          <td>6</td>
-        </tr>
-      </tbody>
-    </table>
+    <h2>要件から書いたモデルで実装を確かめる</h2>
+    <Cols>
+      <div>
+        <h3>モデルベースのテスト</h3>
+        <p>
+          @xstate/test。モデルは要件定義書から書き、実装は見ない。全部の遷移を通ったかも確かめる
+        </p>
+      </div>
+      <div>
+        <h3>オラクル</h3>
+        <p>
+          @tanstack/oracles。ランダムな操作を実装に送り、法則（残高は負にならない、など）が成り立つかを確かめる
+        </p>
+      </div>
+    </Cols>
+    <Step>
+      <p class="note">どの法則でも見つからない書き換え（gaps）が1つでもあれば、プッシュを止める</p>
+    </Step>
+  </Pad>
+));
+
+const Gaps = slide({ path: "gaps" }, () => (
+  <Pad>
+    <h2>機械が見つけたテストの抜け</h2>
+    <ul>
+      <li>司会の操作は24種あるのに、テストの乱数は21種からしか選んでいなかった</li>
+      <li>あとから足した歌唱中の3種は一度も試していなかった</li>
+      <li>プッシュの前の検査が抜けを16件見つけて止めた</li>
+    </ul>
+    <Step>
+      <p class="note">
+        CI でだけ落ちた画面テストもあった。見えない入力を force で押し、別の歌手を選んでいた
+      </p>
+    </Step>
   </Pad>
 ));
 
 const Lint = slide({ path: "lint" }, () => (
   <Pad>
-    <h2>lint はガチガチ。外すのも禁止</h2>
+    <h2>lint の例外を人に判断させない</h2>
     <ul>
-      <li>oxlint の全カテゴリ（nursery まで）をエラーに。独自の規則も足す</li>
-      <li>外してよい行は1つだけ。設定を緩めたら、フックが止める</li>
+      <li>oxlint の全カテゴリ（nursery まで）をエラーにし、独自の規則も足した</li>
+      <li>最初は lint を外すたびに人の承認を待つ仕組みだった</li>
     </ul>
-    <pre class="lint">
-      <code>{`[state/no-react-state] src/components/X.tsx で react の useState を読み込んだ。
-なぜ: 端末の状態は Jotai の atom に集め、テストを atom のファイルで書く。
-代わりに: atom を足し、useAtomValue と useSetAtom で読む。`}</code>
-    </pre>
+    <blockquote>人に判断させたら意味ないだろ</blockquote>
+    <ul>
+      <li>外していた21か所をコードで書き換え、外してよい行は1つだけにした</li>
+    </ul>
+  </Pad>
+));
+
+const Lock = slide({ path: "lock" }, () => (
+  <Pad>
+    <h2>AI は lint の設定を変えられない</h2>
+    <ul>
+      <li>lint の設定は lint/config-lock.json に写しを取ってある</li>
+      <li>AI のコミットがこの写しを変えたら、コミットとプッシュのフックが止める</li>
+      <li>曲名を画面に出さない規則を足したとき、写しの更新は AI ではできなかった</li>
+      <li>その1行だけ谷口の名前でコミットした</li>
+    </ul>
+    <Step>
+      <p class="note">lint の判断は機械がする。lint の設定とインフラの変更は人が承認する</p>
+    </Step>
   </Pad>
 ));
 
@@ -387,7 +372,7 @@ const Docs = slide({ path: "docs" }, () => (
     <h2>文書を消して規則にする（poteto 式）</h2>
     <Cols>
       <div>
-        <h3>エージェント向けの文を棚卸し</h3>
+        <h3>エージェント向けの文を見直す</h3>
         <ul>
           <li>コードの言い換えは消す</li>
           <li>機械で確かめられる決まりは lint・型・テストへ</li>
@@ -405,13 +390,13 @@ const Docs = slide({ path: "docs" }, () => (
 
 const Honest = slide({ path: "honest" }, () => (
   <Pad>
-    <h2>実情: 差は測れなかった</h2>
+    <h2>差は測れなかった</h2>
     <ul>
       <li>全部・減らした・最小の3条件で、同じ課題を目隠しで18回解かせた</li>
-      <li>18回とも満点。採点表が天井に張りついた</li>
+      <li>18回とも満点で、条件の間に差が出なかった</li>
       <li>Skill は1回も開かれなかった</li>
     </ul>
-    <p class="note">「効いた」とは言えない。「消しても困らなかった」までは言える</p>
+    <p class="note">文書を減らして良くなったとは言えない。消しても困らなかったとは言える</p>
     <PotetoSource />
   </Pad>
 ));
@@ -420,8 +405,13 @@ const Closing = slide({ path: "closing" }, () => (
   <Pad>
     <Cols ratio="3fr 2fr">
       <div>
-        <h2>気づける仕組みが手直しを減らす</h2>
-        <p>型、lint、テストが止めるので、AI が自分で直す</p>
+        <h2>まとめ</h2>
+        <p>
+          AI が間違えると型・lint・テストが止めるので、
+          <br />
+          AI がそのまま直せる
+        </p>
+        <p>盤面は前日の夜に決め、当日の朝 8:24 に本番に出した</p>
         <p class="meta">https://{SITE}/</p>
       </div>
       <img class="qr" src={qr} width="520" height="520" alt={`${SITE} への QR コード`} />
@@ -440,12 +430,12 @@ deck([
   Sequence,
   System,
   Machine,
-  Model,
-  Mutation,
   Atoms,
   Router,
-  E2e,
+  Model,
+  Gaps,
   Lint,
+  Lock,
   Docs,
   Honest,
   Closing,
