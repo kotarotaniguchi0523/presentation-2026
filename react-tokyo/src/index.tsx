@@ -14,6 +14,8 @@ import reactLogo from "./images/logos/react.svg";
 import tanstackLogo from "./images/logos/tanstack.svg";
 import xstateMark from "./images/logos/xstate-mark.svg";
 import xstateLogo from "./images/logos/xstate.svg";
+import analyticsIcon from "./icons/cloudflare/analytics.svg";
+import logsIcon from "./icons/cloudflare/logs.svg";
 import qr from "./images/qr-party-game.svg";
 import singing from "./images/singing-board.png";
 import { drawMermaid, Mermaid } from "./mermaid";
@@ -24,14 +26,14 @@ import { drawTweets, preloadTweets, Tweet } from "./tweet";
 /** 本番の URL（cloudflare.config.ts の workersDev と、アカウントの workers.dev のサブドメイン）。 */
 const SITE = "party-game.r02takako.workers.dev";
 
-/** 17枚目の元にした @poteto さんの投稿（2026-12-03）。追跡用のクエリは外してある。 */
+/** 18枚目の元にした @poteto さんの投稿（2026-12-03）。追跡用のクエリは外してある。 */
 const POTETO_POST = "https://x.com/poteto/status/2128595523787431957";
 
 /** 投稿の ID（POTETO_POST の status/ のあと）。 */
 const POTETO_POST_ID = "2128595523787431957";
 
 /**
- * 投稿の札。17枚目は X の公式の埋め込みで投稿を見せ、会場の電波がなくて埋め込みが読めないときだけ、
+ * 投稿の札。18枚目は X の公式の埋め込みで投稿を見せ、会場の電波がなくて埋め込みが読めないときだけ、
  * この札が代わりに残る。札を押すと投稿が開く。
  */
 const PotetoSource = () => (
@@ -51,6 +53,14 @@ const PotetoSource = () => (
  */
 const Logo = ({ src, name = "" }: { src: string; name?: string }) => (
   <img class={name ? "logo word" : "logo"} src={src} alt={name} />
+);
+
+/**
+ * Cloudflare の製品アイコン（src/icons/cloudflare/、CC BY 4.0）。構成図と同じオレンジで塗る。
+ * 名前は横に文字で書くので、読み上げには出さない。
+ */
+const ProductIcon = ({ src }: { src: string }) => (
+  <span class="product-icon" style={`--icon: url("${src}")`} aria-hidden="true" />
 );
 
 /** デモ動画。public/demo.mp4 に置くと流れる。置くまでは盤面の画面写真を出す。 */
@@ -252,6 +262,44 @@ const System = slide({ path: "system" }, () => (
       xml={system}
       label="システム構成図。スマホは静的アセットから画面を読み、WebSocket で Worker につなぐ。Worker はルームの Durable Object へつなぎ、Rate Limiting、Analytics Engine、Workers Logs を使う。Workers Builds が Worker をデプロイする。インフラは AI が Cloudflare の MCP で作り、人は承認だけする。"
     />
+  </Pad>
+));
+
+const Observe = slide({ path: "observe" }, () => (
+  <Pad>
+    <h2>数は Analytics Engine に 中身は Workers Logs に</h2>
+    <Cols>
+      <div>
+        <h3>
+          <ProductIcon src={analyticsIcon} />
+          Workers Analytics Engine
+        </h3>
+        <ul>
+          <li>画面のエラーとルームへの接続を数える</li>
+          <li>1件1点で 間引かずに書く</li>
+          <li>エラーの数 ÷ 接続の数で割合を出す</li>
+          <li>部屋番号と端末の名前は書かない</li>
+        </ul>
+      </div>
+      <div>
+        <h3>
+          <ProductIcon src={logsIcon} />
+          Workers Logs
+        </h3>
+        <ul>
+          <li>エラーの文とスタックを読む</li>
+          <li>同じ原因は1分に3行まで書く</li>
+          <li>画面が使えなくなったときだけ メールが来る</li>
+        </ul>
+      </div>
+    </Cols>
+    <Step>
+      <p class="note">
+        100台が同じエラーを出しても Logs は1分に3行
+        <br />
+        無料枠を超えても捨てられるだけで 払いは起きない
+      </p>
+    </Step>
   </Pad>
 ));
 
@@ -507,6 +555,7 @@ deck([
   Architecture,
   Sequence,
   System,
+  Observe,
   Machine,
   Atoms,
   Router,

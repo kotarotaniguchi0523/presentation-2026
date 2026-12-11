@@ -466,7 +466,7 @@ img.shot-phone {
 }
 
 /*
- * The post on slide 17: X's own embed, scaled up to fill its column (the embed is at most 550px
+ * The post on slide 18: X's own embed, scaled up to fill its column (the embed is at most 550px
  * wide) but no taller than the room under the heading; tweet.tsx measures it. Until the embed
  * loads, and when the venue has no network, the card below stands in.
  */
@@ -575,4 +575,15 @@ img.logo.word {
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
+}
+
+/* A Cloudflare product icon before its name, painted in the orange of the architecture diagram. */
+.product-icon {
+  display: inline-block;
+  width: 1.2em;
+  height: 1.2em;
+  margin-right: 0.35em;
+  vertical-align: -0.25em;
+  background: #f6821f;
+  mask: var(--icon) center / contain no-repeat;
 }

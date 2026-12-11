@@ -47,7 +47,7 @@ function loadWidgets(): Promise<Widgets> {
 
 /**
  * デッキを開いたときに widgets.js を先に読んでおく。
- * 17枚目に来てから読むと、札から埋め込みに変わるまでの間が長くなる。
+ * 18枚目に来てから読むと、札から埋め込みに変わるまでの間が長くなる。
  */
 export function preloadTweets(): void {
   loadWidgets().catch(() => {

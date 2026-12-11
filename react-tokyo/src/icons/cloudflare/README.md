@@ -5,6 +5,7 @@
 - 出どころ: <https://github.com/cloudflare/cloudflare-docs/tree/be6b99486f2366d33d2185f54be8af0ad98e1197/src/icons>（2026-12-11 に取得）
 - ライセンス: CC BY 4.0（同じフォルダの LICENSE）。© Cloudflare, Inc.
 - 変えたこと: なし。色は描くときに付ける（`src/drawio.tsx` が Cloudflare の構成図と同じオレンジ #f6821f で塗る）
+- 10枚目では `analytics.svg` と `logs.svg` を見出しの前に置く（`src/index.tsx` の `ProductIcon` が同じオレンジで塗る）
 
 | ファイル                 | 図での役         | 選んだ理由                                                                  |
 | ------------------------ | ---------------- | --------------------------------------------------------------------------- |
