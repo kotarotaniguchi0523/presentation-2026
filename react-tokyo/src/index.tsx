@@ -16,6 +16,7 @@ import xstateLogo from "./images/logos/xstate.svg";
 import qr from "./images/qr-party-game.svg";
 import singing from "./images/singing-board.png";
 import { drawMermaid, Mermaid } from "./mermaid";
+import { drawTweets, Tweet } from "./tweet";
 
 // 話す言葉は Script.md にある（suraido.js 0.4.0 にはスピーカーノートがない）
 
@@ -25,9 +26,12 @@ const SITE = "party-game.r02takako.workers.dev";
 /** 17枚目の元にした @poteto さんの投稿（2026-12-03）。追跡用のクエリは外してある。 */
 const POTETO_POST = "https://x.com/poteto/status/2128595523787431957";
 
+/** 投稿の ID（POTETO_POST の status/ のあと）。 */
+const POTETO_POST_ID = "2128595523787431957";
+
 /**
- * 投稿の出典。X の埋め込みは会場の電波に頼るので使わず、投稿のプレビューの札をスライドの中に描く。
- * 札を押すと投稿が開く。
+ * 投稿の札。17枚目は X の公式の埋め込みで投稿を見せ、会場の電波がなくて埋め込みが読めないときだけ、
+ * この札が代わりに残る。札を押すと投稿が開く。
  */
 const PotetoSource = () => (
   <a class="post-card" href={POTETO_POST}>
@@ -402,26 +406,31 @@ const Lock = slide({ path: "lock" }, () => (
   </Pad>
 ));
 
-const Docs = slide({ path: "docs" }, () => (
-  <Pad>
-    <h2>AI 向けの文書を消して規則にする（poteto 式）</h2>
-    <Cols>
-      <div>
-        <h3>エージェント向けの文を見直す</h3>
-        <ul>
-          <li>コードの言い換えは消す</li>
-          <li>機械で確かめられる決まりは lint・型・テストへ</li>
-          <li>判断だけ短く残す</li>
-        </ul>
-      </div>
-      <div class="big">
-        <b>-86%</b>
-        <span>文書 398KB → 57KB</span>
-      </div>
-    </Cols>
-    <PotetoSource />
-  </Pad>
-));
+const Docs = slide({ path: "docs" }, (self) => {
+  drawTweets(self);
+  return () => (
+    <Pad>
+      <h2>AI 向けの文書を消して規則にする（poteto 式）</h2>
+      <Cols>
+        <div>
+          <h3>エージェント向けの文を見直す</h3>
+          <ul>
+            <li>コードの言い換えは消す</li>
+            <li>機械で確かめられる決まりは lint・型・テストへ</li>
+            <li>判断だけ短く残す</li>
+          </ul>
+          <div class="big stack">
+            <b>-86%</b>
+            <span>文書 398KB → 57KB</span>
+          </div>
+        </div>
+        <Tweet id={POTETO_POST_ID}>
+          <PotetoSource />
+        </Tweet>
+      </Cols>
+    </Pad>
+  );
+});
 
 const Honest = slide({ path: "honest" }, () => (
   <Pad>
