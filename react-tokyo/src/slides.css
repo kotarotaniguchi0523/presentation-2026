@@ -221,24 +221,6 @@
   color: var(--suraido-muted);
 }
 
-/* Code: one block, large enough to read from the back. Colors come from TanStack Highlight (src/code.tsx). */
-pre {
-  margin: 0;
-  padding: 36px 44px;
-  font-size: 28px;
-  line-height: 1.5;
-  background: color-mix(in oklab, var(--suraido-fg) 6%, transparent);
-  border-radius: 16px;
-  white-space: pre;
-}
-
-pre.lint {
-  margin-top: 48px;
-  font-size: 32px;
-  white-space: pre-wrap;
-  border-left: 8px solid var(--suraido-accent);
-}
-
 /*
  * The demo: the video and the lobby, side by side and as tall as the slide allows. The video
  * plays by itself on a loop, with no sound and no controls, so the slide needs no click. Until

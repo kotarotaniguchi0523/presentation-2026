@@ -10,7 +10,6 @@
     "pdf": "vp exec suraido export dist --pdf"
   },
   "dependencies": {
-    "@tanstack/highlight": "^1.2.12",
     "pele": "^1.13.0",
     "suraido.js": "^0.4.0"
   },

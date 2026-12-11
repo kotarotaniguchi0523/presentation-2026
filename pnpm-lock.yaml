@@ -317,9 +317,6 @@ importers:
 
   react-tokyo:
     dependencies:
-      '@tanstack/highlight':
-        specifier: ^1.2.12
-        version: 1.2.12
       pele:
         specifier: ^1.13.0
         version: 1.13.0
@@ -1798,10 +1795,6 @@ packages:
   '@suraido/cli@0.1.0':
     resolution: {integrity: sha512-0G2HCodJlFs0HHaizlgteSA5WVq12pxpBB4zgOgiY3UjVFgQmTtDzE2fPAGPCx3xD5IcwXxZFamgetm9Jwdvvw==}
     hasBin: true
-
-  '@tanstack/highlight@1.2.12':
-    resolution: {integrity: sha512-5QTL7DhqmzcVFVZhQmdrZyywI2L6hy0MX/lU1BJJarDrs7lARJnmt10MkZ9qHiPri8FSiHOtfjRSGnHOd6xnpw==}
-    engines: {node: '>=18'}
 
   '@tanstack/history@1.162.5':
     resolution: {integrity: sha512-w1+YvwmTkwt5n8yUqEH3IWZ9DsmorCZW/EQ3KYHnqEgIkOZpH54NvW6/Epq3Dzb8H0ifIeYX8PExvrNLIH5FIA==}
@@ -4585,8 +4578,6 @@ snapshots:
       - react-native-b4a
       - supports-color
       - utf-8-validate
-
-  '@tanstack/highlight@1.2.12': {}
 
   '@tanstack/history@1.162.5': {}
 
