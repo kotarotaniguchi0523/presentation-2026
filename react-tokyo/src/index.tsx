@@ -2,15 +2,12 @@ import { Center, Cols, deck, Pad, slide, Step } from "suraido.js";
 import "suraido.js/deck.css";
 import "suraido.js/themes/olivia.css";
 import "./slides.css";
-import machine from "./diagrams/machine.drawio?raw";
 import system from "./diagrams/system.drawio?raw";
-import { Code } from "./code";
 import { Drawio } from "./drawio";
 import board from "./images/board-3teams.png";
 import lobby from "./images/lobby-teams.png";
 import jotaiLogo from "./images/logos/jotai.svg";
 import oxcLogo from "./images/logos/oxc.svg";
-import reactLogo from "./images/logos/react.svg";
 import tanstackLogo from "./images/logos/tanstack.svg";
 import xstateMark from "./images/logos/xstate-mark.svg";
 import xstateLogo from "./images/logos/xstate.svg";
@@ -26,14 +23,14 @@ import { drawTweets, preloadTweets, Tweet } from "./tweet";
 /** 本番の URL（cloudflare.config.ts の workersDev と、アカウントの workers.dev のサブドメイン）。 */
 const SITE = "party-game.r02takako.workers.dev";
 
-/** 18枚目の元にした @poteto さんの投稿（2026-12-03）。追跡用のクエリは外してある。 */
+/** 15枚目の元にした @poteto さんの投稿（2026-12-03）。追跡用のクエリは外してある。 */
 const POTETO_POST = "https://x.com/poteto/status/2128595523787431957";
 
 /** 投稿の ID（POTETO_POST の status/ のあと）。 */
 const POTETO_POST_ID = "2128595523787431957";
 
 /**
- * 投稿の札。18枚目は X の公式の埋め込みで投稿を見せ、会場の電波がなくて埋め込みが読めないときだけ、
+ * 投稿の札。15枚目は X の公式の埋め込みで投稿を見せ、会場の電波がなくて埋め込みが読めないときだけ、
  * この札が代わりに残る。札を押すと投稿が開く。
  */
 const PotetoSource = () => (
@@ -145,26 +142,6 @@ const Rules = slide({ path: "rules" }, () => (
   </Pad>
 ));
 
-const Features = slide({ path: "features" }, () => (
-  <Pad>
-    <h2>余興のわりに機能は多い</h2>
-    <Cols>
-      <ul>
-        <li>4桁の部屋番号で入る インストールは要らない</li>
-        <li>司会は1人 誰でも代われる</li>
-        <li>司会が取り消すと1つ前の局面に戻る</li>
-        <li>つなぎ直すと同じ局面に戻る</li>
-      </ul>
-      <ul>
-        <li>歌とのずれは±1秒・±5秒で直す</li>
-        <li>答えは開示まで端末に送らない</li>
-        <li>点数は端末で計算する</li>
-        <li>歌詞の全文と音源はどこにも置かない</li>
-      </ul>
-    </Cols>
-  </Pad>
-));
-
 const Demo = slide({ path: "demo" }, () => (
   <Pad>
     <h2>できたもの</h2>
@@ -231,34 +208,6 @@ const Architecture = slide({ path: "architecture" }, (self) => {
   );
 });
 
-/** 1曲の流れ。要件定義書の「1ラウンドの流れ」と、usecase/commands.ts・room.snapshot のとおり。 */
-const SEQUENCE = `%%{init: {"sequence": {"mirrorActors": false, "messageMargin": 22}}}%%
-sequenceDiagram
-  participant H as 司会
-  participant R as ルーム
-  participant P as みんなのスマホ
-  H->>R: 盤面を出す
-  R-->>P: 歌手名と16のワード
-  H->>R: BETスタート
-  P->>R: チップを置く
-  R-->>P: 全チームの賭け
-  Note over R: 締切+3秒のアラーム
-  R-->>P: 締切と曲名
-  H->>R: 同期開始
-  R-->>P: 歌われたワードを光らせる
-  H->>R: 答えを開示
-  R-->>P: 当たりと増減`;
-
-const Sequence = slide({ path: "sequence" }, (self) => {
-  drawMermaid(self);
-  return () => (
-    <Pad>
-      <h2>1曲の流れ</h2>
-      <Mermaid source={SEQUENCE} font={37} class="sequence" />
-    </Pad>
-  );
-});
-
 const System = slide({ path: "system" }, () => (
   <Pad>
     <h2>Cloudflare の無料プランで動かす</h2>
@@ -307,35 +256,6 @@ const Observe = slide({ path: "observe" }, () => (
   </Pad>
 ));
 
-const Machine = slide({ path: "machine" }, () => (
-  <Pad>
-    <h2>局面は状態機械で決める</h2>
-    <Drawio
-      xml={machine}
-      label="ルームの状態遷移。ロビーからゲーム開始で待機、盤面を出すで盤面表示、BETスタートで受付中へ進む。受付中は制限時間が来ると人が押さずに締切になり、曲名が出る。同期開始で歌唱中、答えを開示で開示に進む。開示からは次の曲で盤面表示、歌手を変えるで待機、終了で結果発表に移り、閉じると閉室になる。取り消しと中断は灰色の点線で、盤面表示か直前の局面に戻る。デモはロビーと曲の合間から入る、本番とは別の練習。"
-    />
-  </Pad>
-));
-
-const Atoms = slide({ path: "atoms" }, () => (
-  <Pad>
-    <h2>端末の状態は atom に置く</h2>
-    <div class="big">
-      <b>0</b>
-      <span>useState の数（lint で禁止）</span>
-    </div>
-    <p class="point">
-      <Logo src={reactLogo} />
-      React のコンポーネントを描画せずに状態のテストが書ける
-    </p>
-    <Code
-      source={`export const cardStack = atomFamily((wordId: string) =>
-  selectAtom(chipsByWord, (all) => all[wordId] ?? [], sameChips),
-);`}
-    />
-  </Pad>
-));
-
 const Router = slide({ path: "router" }, () => (
   <Pad>
     <h2>
@@ -358,39 +278,68 @@ const Router = slide({ path: "router" }, () => (
   </Pad>
 ));
 
-const Model = slide({ path: "model" }, () => (
+const Checks = slide({ path: "checks" }, () => (
   <Pad>
-    <h2>要件から書いたモデルで実装を確かめる</h2>
-    <Cols>
-      <div>
-        <h3>モデルベースのテスト</h3>
-        <p class="pkg">
-          <Logo src={xstateMark} />
-          <code>@xstate/test</code>
-        </p>
-        <ul>
-          <li>モデルは要件定義書から書く</li>
-          <li>実装は見ない</li>
-          <li>全部の遷移を通ったかも確かめる</li>
-        </ul>
-      </div>
-      <div>
-        <h3>オラクル</h3>
-        <p class="pkg">
-          <Logo src={tanstackLogo} />
-          <code>@tanstack/oracles</code>
-        </p>
-        <ul>
-          <li>ランダムな操作を実装に送る</li>
-          <li>「残高が負にならない」などの法則を確かめる</li>
-        </ul>
-      </div>
-    </Cols>
+    <h2>4つの検査は見るものが違う</h2>
+    <table class="checks">
+      <thead>
+        <tr>
+          <th scope="col">検査</th>
+          <th scope="col">正しさの元</th>
+          <th scope="col">見つけるもの</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row">
+            <Logo src={xstateMark} />
+            XState のモデル
+          </th>
+          <td>要件から描いた状態機械</td>
+          <td>通っていない遷移と画面の食い違い</td>
+        </tr>
+        <tr>
+          <th scope="row">
+            <Logo src={tanstackLogo} />
+            オラクル
+          </th>
+          <td>要件から書いた純粋な関数</td>
+          <td>法則の破れと弱い法則</td>
+        </tr>
+        <tr>
+          <th scope="row">mutator</th>
+          <td>今あるテスト</td>
+          <td>コードの変化に気づかないテスト</td>
+        </tr>
+        <tr>
+          <th scope="row">Tear</th>
+          <td>守るべき決まり</td>
+          <td>届く順と同時の操作で起きるバグ</td>
+        </tr>
+      </tbody>
+    </table>
+  </Pad>
+));
+
+const Mutator = slide({ path: "mutator" }, () => (
+  <Pad>
+    <h2>mutator は変えた行だけを壊して試す</h2>
+    <p class="pkg">
+      <code>@mizchi/mutator</code>
+    </p>
+    <ul>
+      <li>変えた行を少しずつ壊し そのたびにテストを流す</li>
+      <li>テストが通ったら その変化に気づかないテストが残っている</li>
+    </ul>
+    <div class="big stack">
+      <b>43.9% → 51.6%</b>
+      <span>壊したコードにテストが気づいた割合（入れた日 → テストを足したあと）</span>
+    </div>
     <Step>
       <p class="note">
-        コードをわざと壊してもテストが落ちない箇所（gaps）が
+        全体で回すと CI が8分半かかった
         <br />
-        1つでもあればプッシュを止める
+        コミット前に45秒 プッシュ前に240秒だけ回す
       </p>
     </Step>
   </Pad>
@@ -398,7 +347,7 @@ const Model = slide({ path: "model" }, () => (
 
 const Gaps = slide({ path: "gaps" }, () => (
   <Pad>
-    <h2>機械が見つけたテストの抜け</h2>
+    <h2>オラクルの検査が見つけたテストの抜け</h2>
     <div class="big">
       <b>21 / 24</b>
       <span>ランダムテストが試していた司会の操作</span>
@@ -417,43 +366,46 @@ const Gaps = slide({ path: "gaps" }, () => (
   </Pad>
 ));
 
-const Lint = slide({ path: "lint" }, () => (
+const Tear = slide({ path: "tear" }, () => (
   <Pad>
-    <h2>lint の例外を人に判断させない</h2>
+    <h2>Tear は届く順を変えて競合を探す</h2>
+    <p class="pkg">
+      <code>@anomaly/tear</code>
+      OpenCode の開発者が作った
+    </p>
     <ul>
-      <li>
-        <Logo src={oxcLogo} />
-        oxlint の全カテゴリ（nursery まで）をエラーにし 独自の規則も足した
-      </li>
-      <li>最初は lint を無効にするたびに人の承認を待つ仕組みだった</li>
+      <li>本物のルームと端末3台を偽の WebSocket でつなぐ</li>
+      <li>届く順 切断 つなぎ直し 時計を Tear が選ぶ</li>
+      <li>同じ番に2つの操作を起こす</li>
     </ul>
-    <blockquote>人に判断させたら意味ないだろ</blockquote>
-    <ul>
-      <li>無効にしていた21か所はコードを直してなくし 例外は1行だけにした</li>
-    </ul>
+    <div class="big">
+      <b>15 / 400</b>
+      <span>手持ちのチップが 0 より下になった回</span>
+    </div>
+    <Step>
+      <p class="note">
+        同じチームの2台が同時に賭けると起きた
+        <br />
+        手持ちを 0 で止めて直し 直す前に落ちるテストも足した
+      </p>
+    </Step>
   </Pad>
 ));
 
-const Lock = slide({ path: "lock" }, () => (
+const Lint = slide({ path: "lint" }, () => (
   <Pad>
-    <h2>AI は lint の設定を変えられない</h2>
+    <h2>lint の判断は機械に 設定の変更は人に</h2>
     <ul>
-      <li>lint の設定はロックファイル（lint/config-lock.json）に控えてある</li>
-      <li>AI がロックファイルを変えると コミットとプッシュのフックが止める</li>
-      <li>曲名を画面に出さない規則を足したとき ロックファイルの更新は AI ではできなかった</li>
-      <li>その1行だけ自分でコミットした</li>
+      <li>
+        <Logo src={oxcLogo} />
+        oxlint の全カテゴリをエラーにし 独自の規則も足した
+      </li>
+      <li>lint を無効にしていた21か所はコードを直してなくした</li>
     </ul>
-    <pre class="lint">
-      {`  "party/form-action": "error",
-+ "party/song-title": "error"`}
-    </pre>
-    <Step>
-      <p class="note">
-        lint の判断は機械がする
-        <br />
-        lint の設定とインフラの変更は人が承認する
-      </p>
-    </Step>
+    <blockquote>人に判断させたら意味ないだろ</blockquote>
+    <ul>
+      <li>lint の設定はロックファイルに控え AI のコミットでは変えられない</li>
+    </ul>
   </Pad>
 ));
 
@@ -479,51 +431,101 @@ const Docs = slide({ path: "docs" }, (self) => {
           <PotetoSource />
         </Tweet>
       </Cols>
+      <Step>
+        <p class="note">
+          同じ課題を18回解かせても点は同じ
+          <br />
+          減らしても困らなかった
+        </p>
+      </Step>
     </Pad>
   );
 });
 
-const Honest = slide({ path: "honest" }, () => (
+const Measure = slide({ path: "measure" }, () => (
   <Pad>
-    <h2>差は測れなかった</h2>
-    <ul class="lead">
-      <li>要件定義書を含めた文書の量を3通りにして 同じ課題を6回ずつ解かせた</li>
-      <li>どの条件で解いたかは採点する側に伏せた</li>
-      <li>Skill（作業の手順書）は1回も開かれなかった</li>
+    <h2>Chrome DevTools MCP で本番を測って直す</h2>
+    <table class="perf">
+      <thead>
+        <tr>
+          <th scope="col">項目</th>
+          <th scope="col">今</th>
+          <th scope="col">直したあと</th>
+          <th scope="col">状態</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row">トップの表示（LCP）</th>
+          <td>3.0秒</td>
+          <td>
+            <b>1.6秒（−47%）</b>
+          </td>
+          <td>検証済み</td>
+        </tr>
+        <tr>
+          <th scope="row">カードが光るたびの通信量</th>
+          <td>44KB</td>
+          <td>
+            <b>約1KB（−97%）</b>
+          </td>
+          <td>見込み</td>
+        </tr>
+        <tr>
+          <th scope="row">メモリリーク</th>
+          <td>10分で +760KB</td>
+          <td>
+            <b>0</b>
+          </td>
+          <td>見込み</td>
+        </tr>
+      </tbody>
+    </table>
+    <Step>
+      <ul>
+        <li>Claude 5つと Codex で同時に測り 見つけた所を直している</li>
+        <li>LCP は initScript で preload を差し込み 本番を変えずに確かめた</li>
+        <li>6台の同時接続と10分の連続プレイを自動で回し 通信量とリークを見つけた</li>
+      </ul>
+      <p class="note">Fast 3G と CPU 4倍の遅さで計測 見込みは実測をもとにした試算で 本番に出す前</p>
+    </Step>
+  </Pad>
+));
+
+const BuildReport = slide({ path: "build-report" }, () => (
+  <Pad>
+    <h2>Rolldown の Build Report で JS の中身を見る</h2>
+    <ul>
+      <li>ビルドの中身と時間を Markdown と JSON に書き出す</li>
+      <li>コーディングエージェントが読む前提で作られている</li>
+      <li>最初に読む JS は react-dom 45% react-aria 13% TanStack Router 13%</li>
+      <li>エラー画面が参加フォームごと最初の JS に入っていた</li>
     </ul>
-    <Cols>
-      <table class="result">
-        <thead>
-          <tr>
-            <th scope="col">条件</th>
-            <th scope="col">文書の総量</th>
-            <th scope="col">点数</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <th scope="row">減らす前</th>
-            <td>581KB</td>
-            <td>6回とも満点</td>
-          </tr>
-          <tr>
-            <th scope="row">減らした後</th>
-            <td>125KB</td>
-            <td>6回とも満点</td>
-          </tr>
-          <tr>
-            <th scope="row">最小</th>
-            <td>73KB</td>
-            <td>6回とも満点</td>
-          </tr>
-        </tbody>
-      </table>
-      <p class="conclusion">
-        減らして良くなったとは言えない
-        <br />
-        消しても困らなかったとは言える
-      </p>
-    </Cols>
+    <div class="big stack">
+      <b>147KB → 137KB</b>
+      <span>エラー画面を分けたあとの最初の JS（gzip）</span>
+    </div>
+  </Pad>
+));
+
+const PerfKit = slide({ path: "perf-kit" }, () => (
+  <Pad>
+    <h2>perf-kit で残す変更を数字で決める</h2>
+    <p class="pkg">
+      <code>@rolldown/perf-kit</code>
+    </p>
+    <ul>
+      <li>最初の計測を基準にして 毎回それと比べる</li>
+      <li>ぶれより速くなった変更だけを残す</li>
+      <li>画面の見た目が変わったら その計測は数えない</li>
+    </ul>
+    <div class="big stack">
+      <b>1.77秒 → 1.07秒</b>
+      <span>トップの LCP（手元の計測）</span>
+    </div>
+    <Step>
+      <p class="note">この変更と React Compiler の Oxc 版は まだマージしていない</p>
+    </Step>
   </Pad>
 ));
 
@@ -532,12 +534,12 @@ const Closing = slide({ path: "closing" }, () => (
     <Cols ratio="3fr 2fr">
       <div>
         <h2>
-          機械が止めるので
+          機械が止めて 機械が測るので
           <br />
           AI がそのまま直せる
         </h2>
         <p>AI の間違いは 型・lint・テストで見つかる</p>
-        <p>盤面は前日の夜に決め 今朝 8:24 に本番に出した</p>
+        <p>遅いところは 計測の道具が数字で示す</p>
         <p class="meta">https://{SITE}/</p>
         <p class="meta">GitHub: kotarotaniguchi0523</p>
       </div>
@@ -552,21 +554,20 @@ deck([
   Cover,
   Background,
   Rules,
-  Features,
   Demo,
   Question,
   Architecture,
-  Sequence,
   System,
   Observe,
-  Machine,
-  Atoms,
   Router,
-  Model,
+  Checks,
+  Mutator,
   Gaps,
+  Tear,
   Lint,
-  Lock,
   Docs,
-  Honest,
+  Measure,
+  BuildReport,
+  PerfKit,
   Closing,
 ]);

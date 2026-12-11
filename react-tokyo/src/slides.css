@@ -587,3 +587,17 @@ img.logo.word {
   background: #f6821f;
   mask: var(--icon) center / contain no-repeat;
 }
+
+/* Tables of words (the four checks, the measurements): the last column is text, so it starts on the left. */
+:is(table.checks, table.perf) :is(th, td):last-child {
+  text-align: start;
+}
+
+table.checks {
+  font-size: 34px;
+}
+
+table.perf {
+  width: auto;
+  margin-bottom: 80px;
+}
