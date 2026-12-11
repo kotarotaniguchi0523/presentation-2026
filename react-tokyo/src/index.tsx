@@ -12,11 +12,12 @@ import jotaiLogo from "./images/logos/jotai.svg";
 import oxcLogo from "./images/logos/oxc.svg";
 import reactLogo from "./images/logos/react.svg";
 import tanstackLogo from "./images/logos/tanstack.svg";
+import xstateMark from "./images/logos/xstate-mark.svg";
 import xstateLogo from "./images/logos/xstate.svg";
 import qr from "./images/qr-party-game.svg";
 import singing from "./images/singing-board.png";
 import { drawMermaid, Mermaid } from "./mermaid";
-import { drawTweets, Tweet } from "./tweet";
+import { drawTweets, preloadTweets, Tweet } from "./tweet";
 
 // 話す言葉は Script.md にある（suraido.js 0.4.0 にはスピーカーノートがない）
 
@@ -123,7 +124,7 @@ const Rules = slide({ path: "rules" }, () => (
         class="shot-phone"
         src={singing}
         width="1170"
-        height="1130"
+        height="1412"
         alt="歌っている間の盤面。歌われた「君」と「笑顔」のカードが光っている"
       />
     </Cols>
@@ -312,7 +313,7 @@ const Model = slide({ path: "model" }, () => (
       <div>
         <h3>モデルベースのテスト</h3>
         <p class="pkg">
-          <Logo src={xstateLogo} />
+          <Logo src={xstateMark} />
           <code>@xstate/test</code>
         </p>
         <ul>
@@ -352,7 +353,6 @@ const Gaps = slide({ path: "gaps" }, () => (
       <span>テストの乱数が選んでいた司会の操作</span>
     </div>
     <ul>
-      <li>司会の操作は24種あるのに テストの乱数は21種からしか選んでいなかった</li>
       <li>あとから足した歌唱中の3種は一度も試していなかった</li>
       <li>プッシュの前の検査が抜けを16件見つけて止めた</li>
     </ul>
@@ -421,7 +421,7 @@ const Docs = slide({ path: "docs" }, (self) => {
           </ul>
           <div class="big stack">
             <b>-86%</b>
-            <span>文書 398KB → 57KB</span>
+            <span>設計と運用の文書 398KB → 57KB</span>
           </div>
         </div>
         <Tweet id={POTETO_POST_ID}>
@@ -435,8 +435,8 @@ const Docs = slide({ path: "docs" }, (self) => {
 const Honest = slide({ path: "honest" }, () => (
   <Pad>
     <h2>差は測れなかった</h2>
-    <ul>
-      <li>文書の量を3通りにして 同じ課題を6回ずつ解かせた</li>
+    <ul class="lead">
+      <li>要件定義書を含めた文書の量を3通りにして 同じ課題を6回ずつ解かせた</li>
       <li>どの文書を読んでいるかは採点する側に伏せた</li>
       <li>Skill（作業の手順書）は1回も開かれなかった</li>
     </ul>
@@ -444,24 +444,24 @@ const Honest = slide({ path: "honest" }, () => (
       <table class="result">
         <thead>
           <tr>
-            <th>文書</th>
-            <th>量</th>
-            <th>点数</th>
+            <th scope="col">条件</th>
+            <th scope="col">渡した量</th>
+            <th scope="col">点数</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td>減らす前</td>
+            <th scope="row">減らす前</th>
             <td>581KB</td>
             <td>6回とも満点</td>
           </tr>
           <tr>
-            <td>減らした後</td>
+            <th scope="row">減らした後</th>
             <td>125KB</td>
             <td>6回とも満点</td>
           </tr>
           <tr>
-            <td>最小</td>
+            <th scope="row">最小</th>
             <td>73KB</td>
             <td>6回とも満点</td>
           </tr>
@@ -485,7 +485,7 @@ const Closing = slide({ path: "closing" }, () => (
           <br />
           AI がそのまま直せる
         </h2>
-        <p>AI が間違えると 型・lint・テストが止める</p>
+        <p>AI の間違いは 型・lint・テストで見つかる</p>
         <p>盤面は前日の夜に決め 今朝 8:24 に本番に出した</p>
         <p class="meta">https://{SITE}/</p>
         <p class="meta">GitHub: kotarotaniguchi0523</p>
@@ -494,6 +494,8 @@ const Closing = slide({ path: "closing" }, () => (
     </Cols>
   </Pad>
 ));
+
+preloadTweets();
 
 deck([
   Cover,

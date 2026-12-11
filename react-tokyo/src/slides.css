@@ -112,6 +112,7 @@
 }
 
 .big b {
+  white-space: nowrap;
   font-size: 200px;
   line-height: 1;
   letter-spacing: -0.04em;
@@ -466,21 +467,21 @@ img.shot-phone {
 
 /*
  * The post on slide 17: X's own embed, scaled up to fill its column (the embed is at most 550px
- * wide). Until the embed loads, and when the venue has no network, the card below stands in.
+ * wide) but no taller than the room under the heading; tweet.tsx measures it. Until the embed
+ * loads, and when the venue has no network, the card below stands in.
  */
 .tweet {
   display: flex;
   justify-content: center;
-  zoom: 1.4;
 }
 
 /* The stand-in for the embed: who posted, when, and the link. The whole card links to the post. */
 .post-card {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  width: 540px;
-  padding: 20px 26px;
+  gap: 16px;
+  width: 780px;
+  padding: 28px 36px;
   background: #ffffff;
   border: 1px solid #ddd3c9;
   border-radius: 24px;
@@ -492,7 +493,7 @@ img.shot-phone {
   display: flex;
   align-items: baseline;
   gap: 20px;
-  font-size: 24px;
+  font-size: 34px;
 }
 
 .post-head span {
@@ -500,7 +501,8 @@ img.shot-phone {
 }
 
 .post-link {
-  font-size: 22px;
+  font-size: 30px;
+  overflow-wrap: anywhere;
   color: var(--suraido-muted);
   text-decoration: underline;
   text-underline-offset: 0.2em;
@@ -525,9 +527,13 @@ img.shot-phone {
 }
 
 /* The three conditions of the audit: short rows, numbers lined up. */
+/* The bullets above the results keep the 72px gap to the table and the box beside it. */
+ul.lead {
+  margin-bottom: 72px;
+}
+
 table.result {
   width: auto;
-  margin-top: 72px;
 }
 
 table.result :is(th, td):nth-child(2) {
@@ -539,7 +545,7 @@ table.result :is(th, td):nth-child(2) {
 .conclusion {
   align-self: center;
   justify-self: start;
-  margin: 72px 0 0;
+  margin: 0;
   padding: 24px 36px;
   font-size: 44px;
   font-weight: 700;
