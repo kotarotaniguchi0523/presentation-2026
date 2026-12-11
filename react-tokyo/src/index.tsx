@@ -495,7 +495,7 @@ const Measure = slide({ path: "measure" }, () => (
       <p class="note">
         1.6秒は 本番の画面に先読みを差し込んで確かめた値
         <br />
-        直したあとの DOM は 本番に出す前のコードで測った値
+        直したあとの DOM は 12/11 にマージした直しを手元で測った値
       </p>
     </Step>
   </Pad>
