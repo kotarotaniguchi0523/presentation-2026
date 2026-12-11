@@ -2,7 +2,7 @@
 
 `src/index.tsx` の19枚に対応する、話す言葉です。suraido.js 0.4.0 にはスピーカーノートがないので、原稿はこのファイルに置いています。
 
-話す量は全部で約1,400字です。1分に約330字の速さで4分少しになり、残りは動画と間に使えます。時間が足りないときは、見出しに「飛ばせる」と書いた3枚（12・14・15）を一言で流してください。3枚で約120字、20秒ほど浮きます。
+話す量は全部で約1,400字です。1分に約330字の速さで4分少しになり、残りは動画と間に使えます。時間が足りないときは、見出しに「飛ばせる」と書いた2枚（12・15）を一言で流してください。2枚で約90字、15秒ほど浮きます。
 
 デモ動画は `react-tokyo/public/demo.mp4` に置くと5枚目で流れます（置くまでは盤面の画面写真が出ます）。音のない動画を想定していて、スライドには画面読み上げ向けに動画の流れの説明を付けています。動画の中身が変わったら `src/index.tsx` の `demo-description` も合わせて直してください。
 
@@ -62,9 +62,9 @@
 
 端末の状態は全部 Jotai の atom です。useState はゼロで、lint で禁止しています。React を立ち上げずに状態のテストが書けます。
 
-## 14. TanStack Router で端末を先に使う（飛ばせる）
+## 14. TanStack Start を選んだ理由
 
-ゲーム画面は ssr: false で、部屋番号を打っている間に先に読み込みます。
+TanStack Start を選んだのは、server function と、クライアントファーストなルーターを使いたかったからです。会場の電波が弱いかもしれないので、トップは事前に作っておき、ゲームの画面は端末だけで動かします。
 
 ## 15. Playwright: 何台ものスマホで遊ぶ（飛ばせる）
 
@@ -94,30 +94,30 @@ AI 向けの文書も減らしました。@poteto さんのやり方で、機械
 
 party-game の main（f560991、12/11 08:24 JST にマージ）と、party-game を作った開発セッションに確かめた内容です。
 
-| スライド | 内容                                             | 出どころ                                                                                                                            |
-| -------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
-| 2        | 忘年会、TUBE カジノ、年代、生で歌う理由          | 谷口さんの説明（12/11）                                                                                                             |
-| 3        | 16のワード、30秒、チップ、オッズ×2〜×20          | `src/data/*.json`、ロビーの初期設定、開発セッションの回答                                                                           |
-| 3        | 16語で当たり11、オッズは歌手のイメージで5段階    | party-game の `docs/requirements.md`「オッズの決め方」と「12/11 の3曲の盤面」                                                       |
-| 3        | 当たりは1回ぶん、答えは開示で初めて届く          | 開発セッションの回答（`room.snapshot` の answers）                                                                                  |
-| 4        | 取り消し、つなぎ直し、±1秒・±5秒、答えを渡さない | `SYNC_STEPS`、`room.snapshot`、開発セッションの回答                                                                                 |
-| 4        | 点数は端末で計算、歌詞と音源を持たない           | `src/shared/payout.ts` の `settleRound` を `src/client/atoms.ts` が使う、`docs/requirements.md`「やらないこと」「著作権と利用条件」 |
-| 2        | 3曲、20代前半〜30代後半                          | `docs/requirements.md`「12/11 の会」                                                                                                |
-| 9        | 無料プラン                                       | `docs/requirements.md`「作り方と無料プラン」                                                                                        |
-| 7        | 5つの層                                          | `src/server/room/` の infra・service・usecase・workflow・domain                                                                     |
-| 8        | 締切+3秒のアラーム、同期は締切の局面で動く       | `src/server/room/workflow/room-machine.ts`、開発セッションの回答                                                                    |
-| 9        | Worker・DO・Rate Limiting・Analytics Engine      | `src/server.ts`、`cloudflare.config.ts`、開発セッションの回答（R2 は使っていない）                                                  |
-| 10       | 局面                                             | `src/server/room/workflow/room-machine.ts`                                                                                          |
-| 11       | モデルは要件から、全遷移                         | `test/model/room.model.test.ts` の冒頭の説明と `assertTestCoverage`。オラクルは `test/oracles/`                                     |
-| 11       | gaps で止める                                    | `.vite-hooks/pre-push`（`pnpm gaps`、抜けが0でなければ止める）                                                                      |
-| 12       | 生き残りで止める、82件                           | `.vite-hooks/pre-push`（`--fail-on-survived`）、`mutator.accepted.json` の件数                                                      |
-| 13       | useState 0                                       | `src` に `useState(` が0件。禁止は `lint/party.ts` の `state/no-react-state`                                                        |
-| 14       | prerender、ssr: false、loader、preloadRoute      | `vite.config.ts`、`src/routes/room.$code.tsx`、`src/routes/index.tsx`                                                               |
-| 15       | 14 / 4 / 6、30枚                                 | `e2e/flows`、`e2e/effects`、`e2e/vrt` の `test(` の数、`e2e/__screenshots__/ci` のファイル数                                        |
-| 16       | 全カテゴリ、外せるのは1行                        | `lint/config.ts`、`lint/allowed-disables.ts`                                                                                        |
-| 17       | 398KB → 57KB（86.5%）                            | `docs/agent-text-audit.md`（コミット 2690379）の1節                                                                                 |
-| 18       | 18回とも満点、Skill 0回                          | 同じ文書の5節                                                                                                                       |
-| 19       | URL                                              | `cloudflare.config.ts`（workers.dev）と、Cloudflare のアカウントの workers.dev のサブドメイン                                       |
+| スライド | 内容                                                                 | 出どころ                                                                                                                                                                |
+| -------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2        | 忘年会、TUBE カジノ、年代、生で歌う理由                              | 谷口さんの説明（12/11）                                                                                                                                                 |
+| 3        | 16のワード、30秒、チップ、オッズ×2〜×20                              | `src/data/*.json`、ロビーの初期設定、開発セッションの回答                                                                                                               |
+| 3        | 16語で当たり11、オッズは歌手のイメージで5段階                        | party-game の `docs/requirements.md`「オッズの決め方」と「12/11 の3曲の盤面」                                                                                           |
+| 3        | 当たりは1回ぶん、答えは開示で初めて届く                              | 開発セッションの回答（`room.snapshot` の answers）                                                                                                                      |
+| 4        | 取り消し、つなぎ直し、±1秒・±5秒、答えを渡さない                     | `SYNC_STEPS`、`room.snapshot`、開発セッションの回答                                                                                                                     |
+| 4        | 点数は端末で計算、歌詞と音源を持たない                               | `src/shared/payout.ts` の `settleRound` を `src/client/atoms.ts` が使う、`docs/requirements.md`「やらないこと」「著作権と利用条件」                                     |
+| 2        | 3曲、20代前半〜30代後半                                              | `docs/requirements.md`「12/11 の会」                                                                                                                                    |
+| 9        | 無料プラン                                                           | `docs/requirements.md`「作り方と無料プラン」                                                                                                                            |
+| 7        | 5つの層                                                              | `src/server/room/` の infra・service・usecase・workflow・domain                                                                                                         |
+| 8        | 締切+3秒のアラーム、同期は締切の局面で動く                           | `src/server/room/workflow/room-machine.ts`、開発セッションの回答                                                                                                        |
+| 9        | Worker・DO・Rate Limiting・Analytics Engine                          | `src/server.ts`、`cloudflare.config.ts`、開発セッションの回答（R2 は使っていない）                                                                                      |
+| 10       | 局面                                                                 | `src/server/room/workflow/room-machine.ts`                                                                                                                              |
+| 11       | モデルは要件から、全遷移                                             | `test/model/room.model.test.ts` の冒頭の説明と `assertTestCoverage`。オラクルは `test/oracles/`                                                                         |
+| 11       | gaps で止める                                                        | `.vite-hooks/pre-push`（`pnpm gaps`、抜けが0でなければ止める）                                                                                                          |
+| 12       | 生き残りで止める、82件                                               | `.vite-hooks/pre-push`（`--fail-on-survived`）、`mutator.accepted.json` の件数                                                                                          |
+| 13       | useState 0                                                           | `src` に `useState(` が0件。禁止は `lint/party.ts` の `state/no-react-state`                                                                                            |
+| 14       | 選んだ理由、server function 3つ、prerender、ssr: false、preloadRoute | 理由は谷口さんの言葉（12/11）。`src/server/rooms.functions.ts` の createRoom・peekRoom・joinRoom、`vite.config.ts`、`src/routes/room.$code.tsx`、`src/routes/index.tsx` |
+| 15       | 14 / 4 / 6、30枚                                                     | `e2e/flows`、`e2e/effects`、`e2e/vrt` の `test(` の数、`e2e/__screenshots__/ci` のファイル数                                                                            |
+| 16       | 全カテゴリ、外せるのは1行                                            | `lint/config.ts`、`lint/allowed-disables.ts`                                                                                                                            |
+| 17       | 398KB → 57KB（86.5%）                                                | `docs/agent-text-audit.md`（コミット 2690379）の1節                                                                                                                     |
+| 18       | 18回とも満点、Skill 0回                                              | 同じ文書の5節                                                                                                                                                           |
+| 19       | URL                                                                  | `cloudflare.config.ts`（workers.dev）と、Cloudflare のアカウントの workers.dev のサブドメイン                                                                           |
 
 ## 確かめていないこと
 

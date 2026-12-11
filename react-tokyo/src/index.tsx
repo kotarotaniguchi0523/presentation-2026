@@ -318,11 +318,17 @@ const Atoms = slide({ path: "atoms" }, () => (
 
 const Router = slide({ path: "router" }, () => (
   <Pad>
-    <h2>TanStack Router で端末を先に使う</h2>
-    <ul>
-      <li>トップはビルド時に事前生成（prerender）</li>
-      <li>ゲームの画面は ssr: false。PixiJS と WebSocket は端末でしか動かない</li>
-      <li>loader も端末で動き、localStorage の参加証を読む</li>
+    <h2>TanStack Start を選んだ理由</h2>
+    <blockquote>
+      server function と
+      <br />
+      クライアントファーストなルーターを使いたかった
+      <br />
+      会場の電波が弱いかもしれないから
+    </blockquote>
+    <ul class="under">
+      <li>server function はルームを作る・のぞく・入るの3つだけ</li>
+      <li>トップはビルド時に事前生成。ゲームの画面は ssr: false で端末だけで動く</li>
       <li>部屋番号を打っている間に、先に loader を流す（preloadRoute）</li>
     </ul>
   </Pad>
