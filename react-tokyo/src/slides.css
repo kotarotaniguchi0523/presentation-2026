@@ -1,0 +1,594 @@
+/*
+ * Every suraido.js style lives inside an @layer, so a plain selector here always wins.
+ * For colors and sizes, override the --suraido-* variables instead — they reach everything.
+ */
+
+/*
+ * A slide body is a bare <section> with height: 100% and no positioning context, so an
+ * absolutely placed illustration or box would escape it. One rule here gives every slide
+ * a box to be placed inside.
+ */
+.suraido-pad {
+  position: relative;
+}
+
+/*
+ * Type. Pinned rather than left to system-ui, so the same file renders the same way on the
+ * presenting laptop and on the venue's machine. Noto Sans JP is a variable font on Windows
+ * (weights 100–900 for real); macOS falls to Hiragino, then to whatever the OS calls a UI font.
+ * The rule behind these choices is in .agents/skills/slide-design (書体).
+ */
+:root {
+  /* the scale the skill names: 96 / 64 / 40 / 32 */
+  --suraido-h1: 96px;
+  --suraido-h2: 64px;
+  --suraido-h3: 40px;
+  --suraido-font:
+    "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", "Yu Gothic", "Meiryo", system-ui, sans-serif;
+  --suraido-font-mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+}
+
+.lead {
+  color: var(--suraido-muted);
+}
+
+/* Cover: title, then who is talking. Everything else stays out of the way. */
+.cover h1 {
+  font-size: 96px;
+  line-height: 1.24;
+  letter-spacing: -0.01em;
+  margin-bottom: 0.3em;
+}
+
+.cover h2 {
+  font-size: 72px;
+}
+
+.cover .lead {
+  font-size: 36px;
+}
+
+/*
+ * The cover photo fills the whole slide, padding included. It is a background, not an <img>,
+ * because it is decoration: the title over it stays real text. The picture is dark on the
+ * left; a gradient deepens that side so the title reads at full contrast, and fades out
+ * before the people at the table. The flat colour under both keeps the title readable if
+ * the picture has not loaded.
+ */
+.cover-photo {
+  background:
+    linear-gradient(90deg, rgb(9 14 30 / 0.94) 0, rgb(9 14 30 / 0.86) 36%, rgb(9 14 30 / 0) 58%),
+    url("./images/cover-izakaya.jpg") right center / cover no-repeat,
+    rgb(9 14 30);
+}
+
+.cover-photo h1 {
+  font-size: 80px;
+  color: #fff;
+}
+
+.cover-photo .kicker,
+.cover-photo .lead {
+  color: #e9e3dc;
+}
+
+/* The talk in one line, under the title. */
+.cover-photo .sub {
+  margin: 24px 0 0;
+  font-size: 40px;
+  color: #ffffff;
+}
+
+.kicker {
+  margin: 0 0 28px;
+  font-size: 30px;
+  letter-spacing: 0.12em;
+  color: var(--suraido-muted);
+}
+
+.meta {
+  margin-top: 28px;
+  font-size: 30px;
+  color: var(--suraido-muted);
+}
+
+/* A section divider: one line, centred, nothing else. */
+.crosshead {
+  text-align: center;
+  align-items: center;
+}
+
+.crosshead h2 {
+  font-size: 72px;
+  line-height: 1.3;
+}
+
+/* Two numbers, side by side. The one slide that is allowed to shout. */
+.big {
+  display: flex;
+  align-items: baseline;
+  gap: 48px;
+  margin-top: 32px;
+}
+
+.big b {
+  white-space: nowrap;
+  font-size: 200px;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  color: var(--suraido-accent);
+}
+
+.big span {
+  font-size: 48px;
+  color: var(--suraido-muted);
+}
+
+/* Tables: no fill, hairlines only. The first column carries the label. */
+
+/* A row of boxes joined by arrows: the shape of a thing, not a list of names. */
+.flow {
+  display: flex;
+  align-items: stretch;
+  margin: 8px 0 0;
+}
+
+.flow .node {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 22px 16px;
+  text-align: center;
+  border: 1px solid #ddd3c9;
+  border-radius: 14px;
+}
+
+.flow .node b {
+  font-size: 36px;
+  line-height: 1.25;
+}
+
+.flow .node span {
+  margin-top: 8px;
+  font-size: 30px;
+  color: var(--suraido-muted);
+}
+
+.flow .arrow {
+  display: flex;
+  align-items: center;
+  padding: 0 16px;
+  font-size: 32px;
+  color: var(--suraido-muted);
+}
+
+.flow .node.mark {
+  background: var(--suraido-accent);
+  border-color: var(--suraido-accent);
+}
+
+.flow .node.mark b {
+  color: #ffffff;
+}
+.note {
+  margin-top: 84px;
+  color: var(--suraido-muted);
+}
+
+/* A phone-sized mock of the app. Every label stays at 30px so it reads from the back. */
+
+/* On the accent fill, the second line is white too: muted grey on salmon does not read. */
+.flow .node.mark span {
+  color: #ffffff;
+}
+
+/* The architecture row: the wire in the middle is narrower than the two ends. */
+.flow.arch {
+  margin-top: 72px;
+}
+
+.flow.arch .node {
+  padding: 40px 24px;
+}
+
+.flow.arch .node.thin {
+  flex: 0.8;
+}
+
+/* Three phone screenshots side by side, as large as the slide allows. */
+.phones {
+  display: flex;
+  justify-content: center;
+  gap: 72px;
+}
+
+.phones figure {
+  margin: 0;
+  text-align: center;
+}
+
+.phones img {
+  display: block;
+  height: 640px;
+  border: 1px solid #ddd3c9;
+  border-radius: 24px;
+}
+
+.phones figcaption {
+  margin-top: 16px;
+  font-size: 30px;
+  color: var(--suraido-muted);
+}
+
+/*
+ * The demo: the video and the lobby, side by side and as tall as the slide allows. The video
+ * plays by itself on a loop, with no sound and no controls, so the slide needs no click. Until
+ * public/demo.mp4 exists the poster (a board screenshot) stands in, at the phone's shape.
+ */
+.phones.demo {
+  gap: 48px;
+  margin-top: 8px;
+}
+
+.phones.demo video,
+.phones.demo img {
+  display: block;
+  height: 760px;
+  width: auto;
+  border: 1px solid #ddd3c9;
+  border-radius: 24px;
+}
+
+.phones.demo video {
+  aspect-ratio: 1170 / 2601;
+  object-fit: contain;
+  background: #000000;
+}
+
+/* The QR code on the last slide, large enough to scan from the back of the room. */
+img.qr {
+  display: block;
+  width: 520px;
+  height: 520px;
+  margin: 0 auto;
+}
+
+/* Tables: no fill, hairlines only (as in slides/). The row header carries the label. */
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0;
+  font-size: 32px;
+}
+
+thead th {
+  color: var(--suraido-muted);
+  font-size: 30px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-align: start;
+  padding: 0 0.7em 0.55em;
+  border-bottom: 1px solid #ddd3c9;
+}
+
+tbody th,
+td {
+  padding: 0.5em 0.7em;
+  line-height: 1.4;
+  text-align: start;
+  vertical-align: top;
+  border-bottom: 1px solid #ebe2d9;
+}
+
+tbody th {
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+tr:last-child :is(th, td) {
+  border-bottom: none;
+}
+
+/* The count column: figures line up on their last digit. */
+:is(th, td):last-child {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+/* An ordered list drawn as the .flow row: the order is in the markup, not in bullets. */
+ol.flow {
+  padding: 0;
+  list-style: none;
+}
+
+/* Line breaks (Modern Web Guidance: text-wrap). Headings balance; body text avoids a lone
+   last word. Scoped to the elements that hold text, not to *, because both cost layout time. */
+h1,
+h2,
+h3,
+thead th {
+  text-wrap: balance;
+}
+
+li,
+p {
+  text-wrap: pretty;
+}
+
+/* Text for screen readers only: the video's description, the table's caption. */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+/* Reduced motion: drop the sideways push between slides and keep the browser's cross-fade,
+   which changes opacity only. Step reveals are already a fade, so they stay. */
+@media (prefers-reduced-motion: reduce) {
+  html[data-suraido-dir]::view-transition-old(root),
+  html[data-suraido-dir]::view-transition-new(root) {
+    animation-name: none;
+  }
+}
+
+/* Forced colors (Windows High Contrast) drop the accent fill, so the highlighted box would
+   look like the others. A thick system-colored border keeps it marked. */
+@media (forced-colors: active) {
+  .flow .node.mark {
+    border: 4px solid Highlight;
+  }
+}
+
+/*
+ * TanStack Highlight's base styles give pre.th-code 1rem of padding and the theme's white ground.
+ * Keep the white: GitHub Light's colors are made for it (on the deck's tinted ground the purple
+ * of a function name falls under 4.5:1). Keep the deck's padding, so the code is not cramped.
+ */
+.suraido-pad pre.th-code {
+  padding: 36px 44px;
+}
+
+/* <pre><code>: the block keeps the pre's look; the inner code adds nothing of its own. */
+pre code {
+  padding: 0;
+  font-size: 1em;
+  background: none;
+}
+
+/* The five steps of one song. Each comes in on its own click; the number is the order. */
+ol.rules {
+  margin-top: 40px;
+  padding: 0;
+  list-style: none;
+  counter-reset: rule;
+}
+
+ol.rules li {
+  display: grid;
+  grid-template-columns: 80px 1fr;
+  column-gap: 24px;
+  margin: 0 0 28px;
+  counter-increment: rule;
+}
+
+ol.rules li::before {
+  content: counter(rule);
+  grid-row: span 2;
+  font-size: 56px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--suraido-accent);
+}
+
+ol.rules b {
+  font-size: 44px;
+  line-height: 1.2;
+}
+
+ol.rules span {
+  font-size: 32px;
+  color: var(--suraido-muted);
+}
+
+/*
+ * Mermaid diagrams, drawn by Pele. Its colours come from these variables, so the diagram
+ * matches the theme instead of carrying a palette of its own.
+ */
+.diagram {
+  /* the slide colour, not transparent: an edge label sits on a patch of it, so the line does not run through the words */
+  --pele-bg: var(--suraido-bg);
+  --pele-fg: #2f2c2a;
+  --pele-line: #2f2c2a;
+  --pele-muted: #736a62;
+  --pele-surface: #efe8e0;
+  --pele-surface-alt: #f7f1ea;
+  --pele-border: #ddd3c9;
+  --pele-accent: #b35a45;
+  --pele-font: "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", system-ui, sans-serif;
+  margin-top: 32px;
+}
+
+.diagram svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+
+/* The draw.io diagram, at 1:1 so its font sizes are the real ones. */
+svg.drawio {
+  display: block;
+  margin: 24px auto 0;
+  overflow: visible;
+  font-family: var(--suraido-font);
+}
+
+/* Two lines under a diagram: what the picture means, in words. */
+ul.under {
+  margin-top: 72px;
+}
+
+/* The board during a song, beside the rules: cut to the 16 cards so their words read, as wide as its column. */
+img.shot-phone {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 760px;
+  object-fit: contain;
+  margin: 24px 0 0 auto;
+  border: 1px solid #ddd3c9;
+  border-radius: 24px;
+}
+
+/*
+ * The post on slide 18: X's own embed, scaled up to fill its column (the embed is at most 550px
+ * wide) but no taller than the room under the heading; tweet.tsx measures it. Until the embed
+ * loads, and when the venue has no network, the card below stands in.
+ */
+.tweet {
+  display: flex;
+  justify-content: center;
+}
+
+/* The stand-in for the embed: who posted, when, and the link. The whole card links to the post. */
+.post-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 780px;
+  padding: 28px 36px;
+  background: #ffffff;
+  border: 1px solid #ddd3c9;
+  border-radius: 24px;
+  color: var(--suraido-fg);
+  text-decoration: none;
+}
+
+.post-head {
+  display: flex;
+  align-items: baseline;
+  gap: 20px;
+  font-size: 34px;
+}
+
+.post-head span {
+  color: var(--suraido-muted);
+}
+
+.post-link {
+  font-size: 30px;
+  overflow-wrap: anywhere;
+  color: var(--suraido-muted);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+/* The one line a slide is about, in the accent colour. */
+.point {
+  margin: 56px 0 72px;
+  font-size: 48px;
+  font-weight: 700;
+  color: var(--suraido-accent);
+}
+
+/* A package name standing on its own above its bullets. */
+.pkg {
+  margin: 0 0 12px;
+  font-size: 36px;
+}
+
+.pkg code {
+  font-family: var(--suraido-font-mono);
+}
+
+/* The three conditions of the audit: short rows, numbers lined up. */
+/* The bullets above the results keep the 72px gap to the table and the box beside it. */
+ul.lead {
+  margin-bottom: 72px;
+}
+
+table.result {
+  width: auto;
+}
+
+table.result :is(th, td):nth-child(2) {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The conclusion of a slide, boxed in the accent colour. */
+.conclusion {
+  align-self: center;
+  justify-self: start;
+  margin: 0;
+  padding: 24px 36px;
+  font-size: 44px;
+  font-weight: 700;
+  line-height: 1.4;
+  border-left: 12px solid var(--suraido-accent);
+  background: color-mix(in oklab, var(--suraido-accent) 10%, transparent);
+}
+
+/* A library's logo, just before its name, as tall as the letters. */
+img.logo {
+  display: inline-block;
+  height: 1em;
+  width: auto;
+  margin-right: 0.3em;
+  vertical-align: -0.14em;
+}
+
+/* A logo that carries the name stands in for the word, so it sits on the baseline without a gap after it. */
+img.logo.word {
+  height: 0.95em;
+  margin: 0 0.15em;
+  vertical-align: -0.1em;
+}
+
+/* The big number stacked over its label, under a list. */
+.big.stack {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+/* A Cloudflare product icon before its name, painted in the orange of the architecture diagram. */
+.product-icon {
+  display: inline-block;
+  width: 1.2em;
+  height: 1.2em;
+  margin-right: 0.35em;
+  vertical-align: -0.25em;
+  background: #f6821f;
+  mask: var(--icon) center / contain no-repeat;
+}
+
+/* Tables of words (the four checks, the measurements): the last column is text, so it starts on the left. */
+:is(table.checks, table.perf) :is(th, td):last-child {
+  text-align: start;
+}
+
+table.checks {
+  font-size: 34px;
+}
+
+table.perf {
+  width: auto;
+  margin-bottom: 72px;
+}
+
+table.perf td {
+  vertical-align: top;
+  white-space: nowrap;
+}
+
+table.perf td b {
+  font-size: 1.3em;
+}

@@ -1,0 +1,22 @@
+{
+  "name": "@presentation-2026/react-tokyo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vp build",
+    "preview": "vp preview",
+    "typecheck": "vp check --no-fmt --no-lint",
+    "pdf": "vp exec suraido export dist --pdf"
+  },
+  "dependencies": {
+    "pele": "^1.13.0",
+    "suraido.js": "^0.4.0"
+  },
+  "devDependencies": {
+    "@suraido/cli": "0.1.0",
+    "@types/node": "^24.0.0",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

@@ -251,6 +251,16 @@ vp run test:agent        Generative Slide Agent test suite
 | `slide-design`      | 白地 olivia のバランス、配色、表・コード・箱         |
 | `slide-design-dark` | 黒地に切り替えたときだけ読む差分                     |
 
+`.agents/skills/modern-web-guidance/` is Chrome's [Modern Web Guidance](https://developer.chrome.com/docs/modern-web-guidance)
+skill, installed with `npx skills add GoogleChrome/modern-web-guidance --skill modern-web-guidance -a universal`
+and pinned in `skills-lock.json` (restore it with `npx skills install`). Read it before writing a deck's HTML,
+CSS or client-side JS. It searches and retrieves guides through `npx -y modern-web-guidance@latest`; pass
+`--telemetry=false` or set `DISABLE_TELEMETRY=1` to keep usage reports off. Where it disagrees with
+`slide-design` on units (it prefers `rem` for font sizes), the deck keeps `px`: a slide is a fixed
+1920x1080 canvas that is scaled as a whole, so browser font-size settings do not apply to it.
+
+**Browser support:** this project's Baseline target is Baseline Widely available.
+
 `.claude/skills/agent-deploy/` is the one Claude Code skill for `agent/`: preflight → merge → deploy → smoke
 check through `tools/agent-deploy.mjs`, the only sanctioned way to put code on a live Worker.
 `.claude/settings.json` runs `tools/claude-guard.mjs` before every Bash call and file edit. It blocks

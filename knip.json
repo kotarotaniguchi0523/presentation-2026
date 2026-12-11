@@ -29,6 +29,10 @@
       "project": ["src/**/*.{ts,tsx}", "runner/**/*.ts", "tools/**/*.ts", "tests/**/*.{ts,tsx}"],
       "ignoreDependencies": ["@cloudflare/workers-types"]
     },
+    "react-tokyo": {
+      "project": ["src/**/*.{ts,tsx}"],
+      "ignoreDependencies": ["vite"]
+    },
     "infra": {
       "entry": ["alchemy.run.ts"],
       "project": ["*.ts", "tests/**/*.ts"]
