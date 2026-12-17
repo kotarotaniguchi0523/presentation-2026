@@ -114,7 +114,9 @@ export function ConversationWorkspacePage() {
 
   const configQuery = useQuery(() => ctx().orpc.config.get.queryOptions());
   const [quickScope, setQuickScope] = createSignal<"slide" | "deck">("slide");
-  const [quickProvider, setQuickProvider] = createSignal<"workers-ai" | "gemini">("workers-ai");
+  const [quickProvider, setQuickProvider] = createSignal<"workers-ai" | "gemini" | "claude">(
+    "workers-ai",
+  );
 
   // A run is live once it is attached; "dispatching" without one is a dispatch still being made.
   const isRunning = createMemo(() => {
@@ -298,7 +300,10 @@ export function ConversationWorkspacePage() {
         typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `msg-${Date.now()}`,
       viewContext,
       scope: layout ? "slide" : quickScope(),
-      provider: configQuery.data.quickEdit.geminiModel ? quickProvider() : undefined,
+      provider:
+        configQuery.data.quickEdit.geminiModel || configQuery.data.quickEdit.claudeModel
+          ? quickProvider()
+          : undefined,
     });
   };
 
@@ -529,22 +534,35 @@ export function ConversationWorkspacePage() {
                 </SegmentedControlItem>
               </SegmentedControl>
               <Loading fallback={null}>
-                <Show when={configQuery.data.quickEdit.geminiModel}>
+                <Show
+                  when={
+                    configQuery.data.quickEdit.geminiModel || configQuery.data.quickEdit.claudeModel
+                  }
+                >
                   <SegmentedControl
                     class="segmented"
                     aria-label="クイック修正のモデル"
                     value={quickProvider()}
                     onValueChange={(next) => {
-                      if (next === "workers-ai" || next === "gemini") setQuickProvider(next);
+                      if (next === "workers-ai" || next === "gemini" || next === "claude") {
+                        setQuickProvider(next);
+                      }
                     }}
                   >
                     <SegmentedControlIndicator class="segmented-indicator" />
                     <SegmentedControlItem class="segmented-item" value="workers-ai">
                       Workers AI
                     </SegmentedControlItem>
-                    <SegmentedControlItem class="segmented-item" value="gemini">
-                      Gemini
-                    </SegmentedControlItem>
+                    <Show when={configQuery.data.quickEdit.geminiModel}>
+                      <SegmentedControlItem class="segmented-item" value="gemini">
+                        Gemini
+                      </SegmentedControlItem>
+                    </Show>
+                    <Show when={configQuery.data.quickEdit.claudeModel}>
+                      <SegmentedControlItem class="segmented-item" value="claude">
+                        Claude
+                      </SegmentedControlItem>
+                    </Show>
                   </SegmentedControl>
                 </Show>
               </Loading>

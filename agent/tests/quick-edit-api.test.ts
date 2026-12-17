@@ -117,6 +117,7 @@ describe("conversations.quickEdit", () => {
     expect((await h.client.config.get()).quickEdit).toEqual({
       workersAiModel: "@cf/zai-org/glm-4.7-flash",
       geminiModel: null,
+      claudeModel: null,
     });
     const res = await h.client.conversations.quickEdit({
       issueNumber: 12,
@@ -162,6 +163,7 @@ describe("conversations.quickEdit", () => {
     expect((await h.client.config.get()).quickEdit).toEqual({
       workersAiModel: "@cf/google/gemma-4-26b-a4b-it",
       geminiModel: "gemini-4-neon",
+      claudeModel: null,
     });
     const res = await h.client.conversations.quickEdit({
       issueNumber: 12,
@@ -189,6 +191,79 @@ describe("conversations.quickEdit", () => {
       provider: "gemini",
     });
     expect(requests.at(-1)!.url).toContain("models/gemini-4-hydrogen:streamGenerateContent");
+  });
+
+  it("uses Claude only when its federated credential is bound and the request asks for it", async () => {
+    const { ai, calls } = fakeAi(() => sse(FIXED_SLIDE));
+    const plain = await harnessWithDeck({ AI: ai });
+    expect((await plain.client.config.get()).quickEdit.claudeModel).toBeNull();
+    await expect(
+      plain.client.conversations.quickEdit({
+        issueNumber: 12,
+        prompt: "p",
+        messageId: "q-1",
+        viewContext: VIEW_SLIDE_2,
+        provider: "claude",
+      }),
+    ).rejects.toMatchObject({
+      status: 400,
+      message: "Claude is not configured on this Worker",
+      data: { error: "claude_not_configured" },
+    });
+    expect(plain.conversation(12).getState()!.status).toBe("idle");
+
+    const requests: Request[] = [];
+    const event = (type: string, data: Record<string, unknown>) =>
+      `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+    const CLAUDE = {
+      async fetch(input: RequestInfo | URL, init?: RequestInit) {
+        requests.push(new Request(input, init));
+        return new Response(
+          [
+            event("message_start", {
+              message: {
+                id: "msg_1",
+                type: "message",
+                role: "assistant",
+                model: "claude-sonnet-5-5",
+                content: [],
+                stop_reason: null,
+                usage: { input_tokens: 1, output_tokens: 0 },
+              },
+            }),
+            event("content_block_start", { index: 0, content_block: { type: "text", text: "" } }),
+            event("content_block_delta", {
+              index: 0,
+              delta: { type: "text_delta", text: FIXED_SLIDE },
+            }),
+            event("content_block_stop", { index: 0 }),
+            event("message_delta", {
+              delta: { stop_reason: "end_turn" },
+              usage: { output_tokens: 1 },
+            }),
+            event("message_stop", {}),
+          ].join(""),
+          { headers: { "Content-Type": "text/event-stream" } },
+        );
+      },
+    };
+    const h = await harnessWithDeck({ AI: ai, CLAUDE });
+    expect((await h.client.config.get()).quickEdit).toEqual({
+      workersAiModel: "@cf/google/gemma-4-26b-a4b-it",
+      geminiModel: null,
+      claudeModel: "claude-sonnet-5-5",
+    });
+    const res = await h.client.conversations.quickEdit({
+      issueNumber: 12,
+      prompt: "速くして",
+      messageId: "q-1",
+      viewContext: VIEW_SLIDE_2,
+      provider: "claude",
+    });
+    expect(res).toMatchObject({ applied: true });
+    expect(res.summary).toContain("— Claude claude-sonnet-5-5・");
+    expect(requests.map((r) => r.url)).toEqual(["https://api.anthropic.com/v1/messages"]);
+    expect(calls).toEqual([]);
   });
 
   it("needs the Workers AI binding for the default provider", async () => {

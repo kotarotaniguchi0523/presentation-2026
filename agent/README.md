@@ -6,8 +6,8 @@ GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts）を�
 
 - [`docs/research/upstream-findings.md`](./docs/research/upstream-findings.md) — Phase 0 一次資料調査、固定バージョン、API 検証結果、コスト・制約まとめ
 - [`docs/research/gh-aw-bidirectional-poc.md`](./docs/research/gh-aw-bidirectional-poc.md) — `gh-aw` 標準ハーネス × Claude Code 双方向ストリーミング × Durable Engine のソースコード実読分析と上流拡張提案（Claude Code 時代の調査。現行は Pi）
-- [`docs/research/pi-migration.md`](./docs/research/pi-migration.md) — Claude Code → Pi（`gh-aw` v1.4.8 × `@earendil-works/pi-coding-agent` 1.6.1 × Claude Sonnet 5）移行の互換性確認・検証結果・未検証事項
-- [`docs/research/gemini-federated-credentials.md`](./docs/research/gemini-federated-credentials.md) — クイック修正の Gemini 長期鍵を Cloudflare Workers Federated Credentials（GCP）で減らせるかの調査と段階移行案
+- [`docs/research/pi-migration.md`](./docs/research/pi-migration.md) — Claude Code → Pi（`gh-aw` v1.4.8 × `@earendil-works/pi-coding-agent` 1.6.1 × Claude Sonnet 5.5）移行の互換性確認・検証結果・未検証事項
+- [`docs/research/claude-federated-credentials.md`](./docs/research/claude-federated-credentials.md) — クイック修正の Claude を、鍵を置かずに Cloudflare の federated credential（Anthropic Workload Identity Federation）で呼ぶ設定と検証
 
 ## 構成
 
@@ -42,7 +42,7 @@ GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts）を�
 
 - **Agent-ready ヘッドレス UI（`@ui-sdk/solid` × `@ui-sdk/core`）**: フォーム・チェックボックス群・タブ・ツールバー・トグル・確認ダイアログ・ボタンを Vercel Labs UI SDK の Solid 2.0 コンポーネントで構成し、`agent-bridge.ts` の `createAgent()` + `registerTools()`（WebMCP）でエージェントが `snapshot()` / `act()` から直接操作可能。送信・停止・確定保存には `data-agent-confirm` を付与し、未承認操作を拒否します。
 - **型安全 RPC + キャッシュ連携**: Hono 上の `/rpc/*` に oRPC `RPCHandler` をマウント（Access JWT ミドルウェアはボディを読まず、応答は `c.newResponse(response.body, response)` で返却し `Body Already Used` を防止）。フロントエンドは **Solid 2.0 + TanStack Solid Router + TanStack Solid Query + `@orpc/tanstack-query`** でルートプリロード・URL Search Params バリデーション・キャッシュ無効化を一貫管理します。
-- **エージェント本体（Pi、RPC モード）**: AWF サンドボックス内の Bridge が `pi --mode rpc`（`@earendil-works/pi-coding-agent` 1.6.1、モデル `anthropic/claude-sonnet-5`）を起動し、指示は `prompt`（`streamingBehavior: "followUp"`）、中断は `abort` として送り、`message_update` の `text_delta` だけをブラウザへ流します（thinking・ツール引数は流しません）。Pi の stdin を閉じると応答の途中でも破棄されるため、終了要求は応答が `agent_settled` になってから stdin を閉じます。Relay から届いたものを RPC コマンドとしてそのまま渡すことはなく、`/` で始まる指示は先頭に空白を付けて Pi の拡張コマンドとして実行されないようにします。
+- **エージェント本体（Pi、RPC モード）**: AWF サンドボックス内の Bridge が `pi --mode rpc`（`@earendil-works/pi-coding-agent` 1.6.1、モデル `anthropic/claude-sonnet-5-5`）を起動し、指示は `prompt`（`streamingBehavior: "followUp"`）、中断は `abort` として送り、`message_update` の `text_delta` だけをブラウザへ流します（thinking・ツール引数は流しません）。Pi の stdin を閉じると応答の途中でも破棄されるため、終了要求は応答が `agent_settled` になってから stdin を閉じます。Relay から届いたものを RPC コマンドとしてそのまま渡すことはなく、`/` で始まる指示は先頭に空白を付けて Pi の拡張コマンドとして実行されないようにします。
   - 読み取り専用の境界: `--tools read,grep,find,ls,codemode,tool_search,mcp__github__*,mcp__safeoutputs__*` に絞り（bash・edit・write は無効）、拡張・スキル・テンプレート・コンテキストファイルの探索を切り、`--no-approve` で起動します。さらに `.github/workflows/pi-slide-agent/slide-agent-guard.ts` が、codemode スクリプトからの入れ子呼び出しを含むすべてのツール呼び出しを許可リストで止め、RPC の `bash` コマンドも拒否します。MCP（GitHub・safe outputs）は `GH_AW_PI_CONFIG={"mcp":{"exposure":"codemode"}}` で codemode からだけ呼べます。
   - モデルの鍵: `ANTHROPIC_API_KEY` は AWF の api-proxy だけが持ち（gh-aw の `--exclude-env`）、Pi は `awf-proxy` というプレースホルダで api-proxy（`http://api-proxy:10001`）に話し、`/v1/messages` を呼びます。Bridge は Pi の子プロセスの環境からも `ANTHROPIC_API_KEY` などを外します。
   - Gemini に戻すとき: gh-aw v1.4.8 は Gemini でも Pi を api-proxy のルートに向けますが、Pi の Gemini クライアントは版を足さないため `/models/...` が 404 になります。ガード拡張は `session_start` で、モデルが Gemini で版が無いときだけ同じプロキシに `/v1beta` を補います（Claude では何もしません）。
@@ -82,12 +82,15 @@ GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts）を�
 
 ### 設定
 
-| 名前                     | 種類                                           | 既定                            | 内容                                                                                      |
-| ------------------------ | ---------------------------------------------- | ------------------------------- | ----------------------------------------------------------------------------------------- |
-| `AI`                     | AI binding                                     | （設定済み）                    | Workers AI。未接続なら Workers AI のクイック修正は `workers_ai_unavailable`               |
-| `FAST_PATH_MODEL`        | Variable                                       | `@cf/google/gemma-4-26b-a4b-it` | クイック修正に使う Workers AI モデル                                                      |
-| `GEMINI_API_KEY`         | **Secret**（任意、設定ファイルには宣言しない） | 未設定（Gemini 無効）           | オーナー自身の Gemini API キー。設定すると画面にモデル切替（Workers AI / Gemini）が出ます |
-| `FAST_PATH_GEMINI_MODEL` | Variable                                       | `gemini-4-neon`                 | Gemini のモデル。Gemini 3 以降（thinking level 対応）を指定してください                   |
+| 名前                                                   | 種類                                           | 既定                            | 内容                                                                                                                                            |
+| ------------------------------------------------------ | ---------------------------------------------- | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AI`                                                   | AI binding                                     | （設定済み）                    | Workers AI。未接続なら Workers AI のクイック修正は `workers_ai_unavailable`                                                                     |
+| `FAST_PATH_MODEL`                                      | Variable                                       | `@cf/google/gemma-4-26b-a4b-it` | クイック修正に使う Workers AI モデル                                                                                                            |
+| `GEMINI_API_KEY`                                       | **Secret**（任意、設定ファイルには宣言しない） | 未設定（Gemini 無効）           | オーナー自身の Gemini API キー。設定すると画面にモデル切替（Workers AI / Gemini）が出ます                                                       |
+| `FAST_PATH_GEMINI_MODEL`                               | Variable                                       | `gemini-4-neon`                 | Gemini のモデル。Gemini 3 以降（thinking level 対応）を指定してください                                                                         |
+| `CLAUDE`                                               | Federated credential binding（任意）           | 未宣言（Claude 無効）           | Anthropic の federated credential。下の `CLAUDE_*` があるときだけ宣言され、画面のモデル切替に Claude が出ます                                   |
+| `CLAUDE_ORGANIZATION_ID` / `CLAUDE_FEDERATION_RULE_ID` | デプロイ時の環境変数（`.env.<mode>`）          | 未設定                          | Anthropic の組織 ID と federation rule（`fdrl_…`）。両方あると `CLAUDE` を宣言します。任意で `CLAUDE_WORKSPACE_ID`・`CLAUDE_SERVICE_ACCOUNT_ID` |
+| `FAST_PATH_CLAUDE_MODEL`                               | Variable                                       | `claude-sonnet-5-5`             | Claude のモデル                                                                                                                                 |
 
 ```bash
 vp exec cf workers secrets update GEMINI_API_KEY --mode production   # または Dashboard の Settings > Variables and Secrets
@@ -96,6 +99,8 @@ vp exec cf workers secrets update GEMINI_API_KEY --mode production   # または
 `GEMINI_API_KEY` を `cloudflare.config.ts` に `bindings.secret()` で宣言しないのは、そうすると `secrets.required` になり、キーを設定していない Worker の `cf deploy` が失敗するためです（Gemini を使わないオーナーのデプロイを壊さないため）。Worker の型（`WorkerEnv`）では任意の値として扱います。宣言していないので、ローカル開発の `.dev.vars` からは読み込まれません。
 
 Gemini は公式 SDK `@google/genai` の **fetch のみを使う web ビルド**（`@google/genai/web`）を初回利用時に動的 import して呼びます（Node 専用の `google-auth-library` / `ws` / `protobufjs` は読み込みません。Worker バンドルでは別チャンク約 1 MB）。AI Gateway の BYOK は使わず、キーは Worker Secret だけに置きます。`gemini-4-neon` は有料枠専用（入力 $3 / 出力 $15 per 1M tokens）で既定の thinking が high のため、クイック修正では `thinkingLevel: "LOW"` を指定します。SDK の動作確認は Node 上で fetch をスタブしたテスト（ストリーミング・API キーのヘッダー・リクエスト本文）までで、workerd 上での実行と、その読み込みが Free プランの CPU 時間に与える影響は未検証です。
+
+Claude は Cloudflare の federated credential binding（`provider: "anthropic"`、2026-12-16 からベータ）で呼びます。Worker の OIDC トークンを Cloudflare が Anthropic Workload Identity Federation で短期トークンに替え、Worker の外で付けるので、API キーは Worker にもダッシュボードにも置きません。公式 SDK `@anthropic-ai/sdk` を初回利用時に動的 import し、`fetch` を binding に渡します（`apiKey` はプレースホルダで、binding が取り除きます）。クイック修正では `claude-sonnet-5-5` を `effort: "low"` で呼び、安全分類器が断ったときは Anthropic が選ぶモデルで続ける server-side fallback（`fallbacks: "default"`）を有効にしています。Anthropic 側の設定（issuer・service account・federation rule）と注意点は [`docs/research/claude-federated-credentials.md`](./docs/research/claude-federated-credentials.md) にあります。
 
 ### モデル選定（Workers Free プラン）
 
@@ -187,8 +192,8 @@ Cloudflare Access のポリシーなど、確かめられないものは最後�
 `cloudflare.config.ts` は変数を**デプロイしたマシンの環境変数**から読みます。空のまま `cf deploy` すると、ダッシュボードで入れた値も空で上書きされます（Cloudflare は設定ファイルを正とするため）。値は `agent/.env.production`（staging は `agent/.env.staging`。`.env.*` は git 管理外）か環境変数で渡してください。
 
 - 必須の変数: `GITHUB_CENTRAL_REPO_ID`, `GITHUB_CENTRAL_OWNER`, `GITHUB_CENTRAL_REPO`, `ALLOWED_TARGET_REPOS`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`
-- 任意の変数: `FAST_PATH_MODEL` / `FAST_PATH_GEMINI_MODEL`、および `GITHUB_WORKFLOW_REF` と `OIDC_AUDIENCE`（既定値あり）
-- GitHub Actions secret（人が設定する）: `ANTHROPIC_API_KEY` だけ。本体の Pi（Claude Sonnet 5、AWF の api-proxy 経由）も、safe outputs の前の脅威検出（`detection-engine: claude`）もこのキーで動きます。`COPILOT_GITHUB_TOKEN` や `GH_AW_*` は gh-aw の任意の代替で、要りません
+- 任意の変数: `FAST_PATH_MODEL` / `FAST_PATH_GEMINI_MODEL` / `FAST_PATH_CLAUDE_MODEL`、Claude を使うときの `CLAUDE_ORGANIZATION_ID` / `CLAUDE_FEDERATION_RULE_ID`（任意で `CLAUDE_WORKSPACE_ID` / `CLAUDE_SERVICE_ACCOUNT_ID`）、および `GITHUB_WORKFLOW_REF` と `OIDC_AUDIENCE`（既定値あり）
+- GitHub Actions secret（人が設定する）: `ANTHROPIC_API_KEY` だけ。本体の Pi（Claude Sonnet 5.5、AWF の api-proxy 経由）も、safe outputs の前の脅威検出（`detection-engine: claude`）もこのキーで動きます。`COPILOT_GITHUB_TOKEN` や `GH_AW_*` は gh-aw の任意の代替で、要りません
   - 鍵を受け取るジョブ: agent（api-proxy 用。サンドボックスには入りません）、detection、activation（gh-aw の「鍵が空でないか」の確認だけ。Claude Code 時代と同じで、lock を後加工しないと外せません）
 - Secret（ダッシュボードか `vp exec cf workers secrets update <名前> --worker <worker>` で、人が設定する）:
   - `GITHUB_TOKEN`
@@ -231,4 +236,4 @@ Build command は `pnpm exec vp check && pnpm exec vp test run`、Deploy command
 ## 実機デプロイ前に確認が必要な事項
 
 - ワークフローは `gh-aw` `v1.4.8` の `gh aw compile --strict` でコンパイルしています（共有エンジン定義 `shared/pi-interactive.md` の `behaviors.harness-script`。`engine.durable` は使いません）。`agent-deploy check` はインストール済みの `gh aw` が lock の版（v1.4.8）と同じときだけ lock を比べます。Worker と `agent.lock.yml` は同じコミットからデプロイしてください（新しいワークフローは Worker の `/ws/runner/:issueNumber/session` を、新しい Worker は新しい Relay の保存を前提にします）。手順は上の「デプロイ（agent-deploy）」のとおりです。
-- 実 GitHub-hosted Runner 上での Docker AWF マウント（`/tmp/gh-aw/relay:/tmp/gh-aw/relay:rw`）の UID/GID 権限、実 Claude Sonnet 5（AWF api-proxy 経由）への `abort` 後の同一セッション再指示は、実 GitHub Actions 環境での統合テストで確認してください（ローカルでは偽の Anthropic API・偽の Gemini と実 Pi 1.6.1 で確認済み。詳細は [`docs/research/pi-migration.md`](./docs/research/pi-migration.md)）。
+- 実 GitHub-hosted Runner 上での Docker AWF マウント（`/tmp/gh-aw/relay:/tmp/gh-aw/relay:rw`）の UID/GID 権限、実 Claude Sonnet 5.5（AWF api-proxy 経由）への `abort` 後の同一セッション再指示は、実 GitHub Actions 環境での統合テストで確認してください（ローカルでは偽の Anthropic API・偽の Gemini と実 Pi 1.6.1 で確認済み。詳細は [`docs/research/pi-migration.md`](./docs/research/pi-migration.md)）。

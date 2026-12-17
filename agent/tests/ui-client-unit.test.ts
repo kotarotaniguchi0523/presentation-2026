@@ -282,6 +282,9 @@ describe("RPC error wording on the page", () => {
     expect(describeRpcError(rpcError({ error: "gemini_not_configured" }), "x")).toBe(
       "Gemini は設定されていません（Worker のシークレット GEMINI_API_KEY が必要です）。",
     );
+    expect(describeRpcError(rpcError({ error: "claude_not_configured" }), "x")).toBe(
+      "Claude は設定されていません（Worker に Anthropic の federated credential が必要です）。",
+    );
     expect(describeRpcError(rpcError({ error: "workers_ai_unavailable" }), "x")).toBe(
       "この Worker では Workers AI を使えません。継続実行を使ってください。",
     );

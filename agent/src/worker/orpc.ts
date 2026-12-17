@@ -19,10 +19,13 @@ import type { AccessIdentity } from "./auth";
 import { buildHtmlExport } from "./export-viewer";
 import { withCurrentDeck } from "./fast-path/deck-sync";
 import {
+  DEFAULT_CLAUDE_MODEL,
   DEFAULT_GEMINI_MODEL,
   DEFAULT_WORKERS_AI_MODEL,
+  createClaudeProvider,
   createGeminiProvider,
   createWorkersAiProvider,
+  type ClaudeCredential,
   type FastPathProvider,
 } from "./fast-path/providers";
 import { runQuickEdit, type QuickEditFailure } from "./fast-path/quick-edit";
@@ -52,6 +55,13 @@ export interface WorkerEnv {
    * there would make every deploy require it); unset leaves Gemini off.
    */
   GEMINI_API_KEY?: string;
+  /** Claude model for quick edits when CLAUDE is bound (default: DEFAULT_CLAUDE_MODEL). */
+  FAST_PATH_CLAUDE_MODEL?: string;
+  /**
+   * The Anthropic federated credential binding, declared in cloudflare.config.ts only when the
+   * Anthropic federation rule's IDs are set at deploy; unbound leaves Claude off.
+   */
+  CLAUDE?: ClaudeCredential;
 }
 
 export interface OrpcContext {
@@ -86,7 +96,7 @@ const QuickEditInputSchema = v.object({
   messageId: NonEmptyIdSchema,
   viewContext: v.optional(ViewContextSchema),
   scope: v.optional(v.picklist(["slide", "deck"])),
-  provider: v.optional(v.picklist(["workers-ai", "gemini"])),
+  provider: v.optional(v.picklist(["workers-ai", "gemini", "claude"])),
 });
 
 const NextSuggestionsInputSchema = v.object({
@@ -298,8 +308,17 @@ export const QUICK_EDIT_ERROR_STATUS: Record<
 
 function fastPathProvider(
   env: WorkerEnv,
-  requested: "workers-ai" | "gemini" | undefined,
+  requested: "workers-ai" | "gemini" | "claude" | undefined,
 ): FastPathProvider {
+  if (requested === "claude") {
+    if (!env.CLAUDE) {
+      throw new ORPCError("BAD_REQUEST", {
+        message: "Claude is not configured on this Worker",
+        data: { error: "claude_not_configured" },
+      });
+    }
+    return createClaudeProvider(env.CLAUDE, env.FAST_PATH_CLAUDE_MODEL || DEFAULT_CLAUDE_MODEL);
+  }
   if (requested === "gemini") {
     if (!env.GEMINI_API_KEY) {
       throw new ORPCError("BAD_REQUEST", {
@@ -336,6 +355,9 @@ export const appRouter = {
           workersAiModel: context.env.FAST_PATH_MODEL || DEFAULT_WORKERS_AI_MODEL,
           geminiModel: context.env.GEMINI_API_KEY
             ? context.env.FAST_PATH_GEMINI_MODEL || DEFAULT_GEMINI_MODEL
+            : null,
+          claudeModel: context.env.CLAUDE
+            ? context.env.FAST_PATH_CLAUDE_MODEL || DEFAULT_CLAUDE_MODEL
             : null,
         },
       };
