@@ -20,9 +20,9 @@
         "src/slides/preview-entry.ts",
         "src/slides/export-viewer.ts",
         "runner/relay-cli.ts",
-        "runner/claude-bridge-cli.ts",
+        "runner/pi-bridge-cli.ts",
         "runner/session-restore-cli.ts",
-        "runner/mock-claude.ts",
+        "runner/mock-pi.ts",
         "tools/fast-path-eval.config.ts",
         "tools/fast-path-eval.ts"
       ],

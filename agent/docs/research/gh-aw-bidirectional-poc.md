@@ -1,5 +1,7 @@
 # Phase 0 技術調査: gh-aw 標準ハーネス × Claude Code 双方向ストリーミング × Durable Engine
 
+> Claude Code 時代の調査です。双方向ブリッジの構成は Pi（`pi --mode rpc`）に引き継ぎました: [`pi-migration.md`](./pi-migration.md)
+
 - 調査日: 2026-11-28 (JST)
 - 対象上流バージョン: `github/gh-aw` `v1.4.1`（prerelease, 2026-11-28 公開、`gh aw compile --strict` 実測検証済み。なお直近の非 prerelease 安定版 `v1.2.2` は `engine.behaviors` 未対応であることを実測確認）
 - 参照した上流ファイル:

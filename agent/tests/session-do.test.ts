@@ -857,8 +857,8 @@ describe("Run lifecycle: dispatch reservation, finalizing, reconcile, stale save
       .filter((m) => m.event?.event.status === "finalizing")
       .map((m) => [m.event?.runId, m.event?.event.detail]);
     expect(finalizing).toEqual([
-      [501, "Claude Code exited with code 3; waiting for the workflow to finish"],
-      [502, "Claude Code exited with code 0; waiting for the workflow to finish"],
+      [501, "Pi exited with code 3; waiting for the workflow to finish"],
+      [502, "Pi exited with code 0; waiting for the workflow to finish"],
     ]);
   });
 
@@ -1454,7 +1454,7 @@ describe("Browser commands", () => {
       { type: "do.close", commandId: "x-2" },
     ]);
 
-    // Once Claude has exited the run only waits for its checkpoint upload; there is nothing to end
+    // Once Pi has exited the run only waits for its checkpoint upload; there is nothing to end
     coord.handleWebSocketMessage(
       runner,
       JSON.stringify({

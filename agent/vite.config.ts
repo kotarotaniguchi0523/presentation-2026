@@ -20,7 +20,7 @@ export default defineConfig(({ mode }) => ({
   pack: {
     entry: {
       "relay-cli": "runner/relay-cli.ts",
-      "claude-bridge-cli": "runner/claude-bridge-cli.ts",
+      "pi-bridge-cli": "runner/pi-bridge-cli.ts",
       "session-restore-cli": "runner/session-restore-cli.ts",
     },
     outDir: "dist/runner",

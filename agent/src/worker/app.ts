@@ -4,6 +4,7 @@ import * as v from "valibot";
 import {
   PositiveNumericStringSchema,
   SESSION_BYTES_HEADER,
+  SESSION_FORMAT_HEADER,
   SESSION_SHA256_HEADER,
 } from "../protocol";
 import {
@@ -222,7 +223,7 @@ export function createWorkerApp(deps: WorkerDependencies = {}) {
     });
   });
 
-  // The runner's Claude Code session checkpoint (restore, save, drop), under the runner socket's
+  // The runner's Pi session checkpoint (restore, save, drop), under the runner socket's
   // path so it shares that route's place in front of Access. The body is streamed through to the
   // conversation DO untouched: on Workers Free the Worker has 10 ms of CPU, so it never reads,
   // hashes or decompresses it, and the DO checks the run is still the active one.
@@ -237,7 +238,7 @@ export function createWorkerApp(deps: WorkerDependencies = {}) {
       [RUNNER_RUN_ID_HEADER]: String(claims.runId),
       [RUNNER_ATTEMPT_HEADER]: String(claims.attempt),
     };
-    for (const name of [SESSION_SHA256_HEADER, SESSION_BYTES_HEADER]) {
+    for (const name of [SESSION_SHA256_HEADER, SESSION_BYTES_HEADER, SESSION_FORMAT_HEADER]) {
       const value = c.req.header(name);
       if (value !== undefined) headers[name] = value;
     }

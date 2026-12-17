@@ -72,7 +72,7 @@ const CONVERSATION_LABEL = "generative-agent";
 
 /**
  * The `aw_context` input gh-aw reserves for the caller. It only describes who dispatched the run:
- * the Claude session is restored from the conversation's DO, not from an earlier run's artifact.
+ * the Pi session is restored from the conversation's DO, not from an earlier run's artifact.
  */
 export function buildAwContextPayload(params: { issueNumber: number }): string {
   return JSON.stringify({

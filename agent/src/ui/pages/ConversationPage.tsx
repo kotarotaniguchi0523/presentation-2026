@@ -137,7 +137,7 @@ export function ConversationWorkspacePage() {
   );
 
   // A run without a connected runner may have ended on GitHub's side (crash, cancel, or the
-  // workflow's closing jobs after Claude exits), and a dispatch whose Worker died leaves a reservation
+  // workflow's closing jobs after Pi exits), and a dispatch whose Worker died leaves a reservation
   // that the DO undoes when next read. Poll reconcile until the DO settles either; the resulting
   // state arrives over the WebSocket. Finalizing ends within seconds, so it is polled faster.
   useQuery(() => {
@@ -372,11 +372,7 @@ export function ConversationWorkspacePage() {
                 <article class={`msg msg-${m.role}`}>
                   <div class="msg-meta">
                     <strong>
-                      {m.role === "user"
-                        ? "あなた"
-                        : m.role === "assistant"
-                          ? "Claude"
-                          : "システム"}
+                      {m.role === "user" ? "あなた" : m.role === "assistant" ? "Pi" : "システム"}
                     </strong>
                     <Show when={m.ackStage}>
                       {(stage) => (
@@ -446,16 +442,16 @@ export function ConversationWorkspacePage() {
                 <Button
                   class="btn-warn btn-sm"
                   onClick={() => live.sendInterrupt()}
-                  data-agent-confirm="実行中の Claude Code へ SIGINT 中断を送信します"
+                  data-agent-confirm="実行中の Pi へ中断（abort）を送信します"
                 >
-                  中断 (SIGINT)
+                  中断
                 </Button>
               </Show>
               <Show when={canEndRun()}>
                 <Button
                   class="btn-ghost btn-sm"
                   disabled={endRequestedRun() === live.state()?.activeRun?.runId}
-                  data-agent-confirm="実行中の Claude Code を今の応答の後で終了させ、セッションを保存します"
+                  data-agent-confirm="実行中の Pi を今の応答の後で終了させ、セッションを保存します"
                   onClick={() => {
                     if (live.sendClose()) {
                       setEndRequestedRun(live.state()?.activeRun?.runId ?? null);
@@ -576,7 +572,7 @@ export function ConversationWorkspacePage() {
                   </span>
                   <Button
                     class="btn-warn btn-sm"
-                    data-agent-confirm="実ブラウザで検出したレイアウト崩れの修正を依頼します（待機中はクイック修正、実行中は Claude Code へ）"
+                    data-agent-confirm="実ブラウザで検出したレイアウト崩れの修正を依頼します（待機中はクイック修正、実行中は Pi へ）"
                     onClick={() => {
                       const fix =
                         "検出されたレイアウト警告（はみ出し・文字サイズ・コントラスト・画像エラー）を解消するようスライドを調整してください。";

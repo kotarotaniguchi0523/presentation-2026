@@ -5,14 +5,17 @@ GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts）を�
 ## ドキュメント・一次調査資料
 
 - [`docs/research/upstream-findings.md`](./docs/research/upstream-findings.md) — Phase 0 一次資料調査、固定バージョン、API 検証結果、コスト・制約まとめ
-- [`docs/research/gh-aw-bidirectional-poc.md`](./docs/research/gh-aw-bidirectional-poc.md) — `gh-aw` 標準ハーネス × Claude Code 双方向ストリーミング × Durable Engine のソースコード実読分析と上流拡張提案
+- [`docs/research/gh-aw-bidirectional-poc.md`](./docs/research/gh-aw-bidirectional-poc.md) — `gh-aw` 標準ハーネス × Claude Code 双方向ストリーミング × Durable Engine のソースコード実読分析と上流拡張提案（Claude Code 時代の調査。現行は Pi）
+- [`docs/research/pi-migration.md`](./docs/research/pi-migration.md) — Claude Code → Pi（`gh-aw` v1.4.8 × `@earendil-works/pi-coding-agent` 1.6.1 × Gemini 4 Neon）移行の互換性確認・検証結果・未検証事項
+- [`docs/research/gemini-federated-credentials.md`](./docs/research/gemini-federated-credentials.md) — クイック修正の Gemini 長期鍵を Cloudflare Workers Federated Credentials（GCP）で減らせるかの調査と段階移行案
 
 ## 構成
 
 ```text
 .
 ├── .github/workflows/
-│   ├── shared/claude-interactive.md  # BehaviorDefinedEngine (harness-script + MCP Gateway)
+│   ├── shared/pi-interactive.md      # BehaviorDefinedEngine (harness-script + MCP Gateway + gh-aw の Pi セットアップ)
+│   ├── pi-slide-agent/               # Pi のガード拡張（読み取り専用境界・/v1beta 補正・メーター。workflows 権限のないトークンでは変更不可）
 │   ├── agent.md                      # gh-aw 宣言的 Workflow 定義（voidzero-dev/setup-vp + vp pack）
 │   └── agent.lock.yml                # gh aw compile --strict で生成（手修正しない）
 ├── docs/research/                    # Phase 0 調査・技術検証資料
@@ -27,7 +30,7 @@ GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts）を�
 │       └── pages/                    # / (新規会話), /conversations/$issueNumber (チャット×プレビュー), /compare (プロンプト/JSX比較)
 ├── tools/export-viewer-plugin.ts     # エクスポート用ビューアを単独ビルドし /export-viewer.json として出力する Vite プラグイン
 ├── tools/fast-path-eval.ts           # クイック修正モデルの比較スクリプト（実 API・手動実行専用、CI では動かない）
-├── runner/                           # ホスト側 Trusted OIDC Relay・AWF 内 Claude Bridge・ローカル検証用シミュレータ
+├── runner/                           # ホスト側 Trusted OIDC Relay・AWF 内 Pi Bridge（pi --mode rpc）・ローカル検証用 Pi シミュレータ
 ├── skills/slide-authoring/SKILL.md   # スライド制作スキル
 ├── tests/                            # 単体・SQLite統合・JWTセキュリティ・oRPC・実プロセスE2E・実Chrome UIテスト
 ├── cloudflare.config.ts              # Cloudflare cf CLI 型付き設定（staging / production モード分離 + Workers AI + enable_request_signal）
@@ -39,15 +42,19 @@ GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts）を�
 
 - **Agent-ready ヘッドレス UI（`@ui-sdk/solid` × `@ui-sdk/core`）**: フォーム・チェックボックス群・タブ・ツールバー・トグル・確認ダイアログ・ボタンを Vercel Labs UI SDK の Solid 2.0 コンポーネントで構成し、`agent-bridge.ts` の `createAgent()` + `registerTools()`（WebMCP）でエージェントが `snapshot()` / `act()` から直接操作可能。送信・停止・確定保存には `data-agent-confirm` を付与し、未承認操作を拒否します。
 - **型安全 RPC + キャッシュ連携**: Hono 上の `/rpc/*` に oRPC `RPCHandler` をマウント（Access JWT ミドルウェアはボディを読まず、応答は `c.newResponse(response.body, response)` で返却し `Body Already Used` を防止）。フロントエンドは **Solid 2.0 + TanStack Solid Router + TanStack Solid Query + `@orpc/tanstack-query`** でルートプリロード・URL Search Params バリデーション・キャッシュ無効化を一貫管理します。
-- **セッションの保存と再開（gh-aw `engine.durable` は使わない）**: Claude Code のセッション（`CLAUDE_CONFIG_DIR=/tmp/gh-aw/agent/claude-session/claude` の `session.json` と、そのセッション ID を名前に含む `projects/`・`tasks/`・`todos/` 配下）は、会話ごとの SQLite Durable Object に gzip アーカイブとして 1 MiB の BLOB 行で保存します（上限 8 MiB、展開後 64 MiB）。
-  - 保存: Claude が終了すると、AWF サンドボックス外のホスト Relay が `/tmp/gh-aw` を gh-aw の secret redaction が書き換える前に読み取ります（lstat、シンボリックリンク拒否、`O_NOFOLLOW`、通常ファイルのみ、パス許可リスト、認証情報の形をしたもの（Anthropic API キー、GitHub トークン、JWT、PEM 秘密鍵）の検査。Relay には workflow の secret を渡しません）。それを OIDC 付きで `PUT /ws/runner/:issueNumber/session` し、Worker（本文を読まずに DO へ流すだけ）経由で DO がその Run の**保留中**世代として書き終えた後、`runner.complete` を送ります。Claude が指示を一度も受け取らなかった Run は保存しません（`sessionSaved: "none"`）。
+- **エージェント本体（Pi、RPC モード）**: AWF サンドボックス内の Bridge が `pi --mode rpc`（`@earendil-works/pi-coding-agent` 1.6.1、モデル `google/gemini-4-neon`）を起動し、指示は `prompt`（`streamingBehavior: "followUp"`）、中断は `abort` として送り、`message_update` の `text_delta` だけをブラウザへ流します（thinking・ツール引数は流しません）。Pi の stdin を閉じると応答の途中でも破棄されるため、終了要求は応答が `agent_settled` になってから stdin を閉じます。Relay から届いたものを RPC コマンドとしてそのまま渡すことはなく、`/` で始まる指示は先頭に空白を付けて Pi の拡張コマンドとして実行されないようにします。
+  - 読み取り専用の境界: `--tools read,grep,find,ls,codemode,tool_search,mcp__github__*,mcp__safeoutputs__*` に絞り（bash・edit・write は無効）、拡張・スキル・テンプレート・コンテキストファイルの探索を切り、`--no-approve` で起動します。さらに `.github/workflows/pi-slide-agent/slide-agent-guard.ts` が、codemode スクリプトからの入れ子呼び出しを含むすべてのツール呼び出しを許可リストで止め、RPC の `bash` コマンドも拒否します。MCP（GitHub・safe outputs）は `GH_AW_PI_CONFIG={"mcp":{"exposure":"codemode"}}` で codemode からだけ呼べます。
+  - Gemini の鍵: `GEMINI_API_KEY` は AWF の api-proxy だけが持ち（gh-aw の `--exclude-env`）、Pi は `awf-proxy` というプレースホルダで api-proxy に話します。gh-aw v1.4.8 は Pi のモデル設定を api-proxy のルート（`http://api-proxy:10003`）にしますが、Pi の Gemini クライアントは版を足さないため `/models/...` が 404 になります。ガード拡張が `session_start` で、版の無いときだけ同じプロキシに `/v1beta` を補います（gh-aw/AWF が直したら外す回避策）。
+- **セッションの保存と再開（gh-aw `engine.durable` は使わない）**: Pi のセッション（`GH_AW_PI_SESSION_DIR=/tmp/gh-aw/agent/pi-session` の `session.json` と、Pi のセッションディレクトリ `sessions/` の `<時刻>_<ID>.jsonl` 1 本）は、会話ごとの SQLite Durable Object に gzip アーカイブ（形式 `pi-session-v1`、ヘッダー `X-Session-Format`）として 1 MiB の BLOB 行で保存します（上限 8 MiB、展開後 64 MiB）。新規は Bridge が UUID を決めて `--session-id` で、再開はファイルを `--session <path>` で開き（ID 指定は作業ディレクトリが違うと黙って新規になるため）、`get_state` の ID が一致しなければ指示を送らずに Run を失敗させます。
+  - 移行前のチェックポイント: Claude Code 時代のもの（形式なし）は Pi では再開できないため、DO は返さず（204）、Worker は次の Run に「セッションを復元できなかった」注記と現在のデッキを渡します。次に保存されたセッションで置き換わり、保存されなくても 90 日で消えます。
+  - 保存: Pi が終了すると、AWF サンドボックス外のホスト Relay が `/tmp/gh-aw` を gh-aw の secret redaction が書き換える前に読み取ります（lstat、シンボリックリンク拒否、`O_NOFOLLOW`、通常ファイルのみ、パス許可リスト、認証情報の形をしたもの（Google API キー、Anthropic API キー、GitHub トークン、JWT、PEM 秘密鍵）。Relay には workflow の secret を渡しません）。それを OIDC 付きで `PUT /ws/runner/:issueNumber/session` し、Worker（本文を読まずに DO へ流すだけ）経由で DO がその Run の**保留中**世代として書き終えた後、`runner.complete` を送ります。Pi が指示を一度も受け取らなかった Run は保存しません（`sessionSaved: "none"`）。
   - 採用: 保留中の世代は、GitHub がその Run の成功（threat detection を含む）を報告したときにだけ現在のチェックポイントになり、旧世代はそのとき消えます。失敗・キャンセル・結論なしでは破棄して旧チェックポイントを残し、次の Run にはデッキを指示の先頭で渡します。`persistence.sessionSaved` は `none` / `pending` / `saved` / `failed` / `discarded` のいずれかです。
   - 保存できないとき: 認証情報を含む、不正なファイルがある、transcript が無い場合は旧チェックポイントを残します。上限（8 MiB、展開後 64 MiB）を超える場合だけ、毎回再発するのでチェックポイントを破棄し、次の Run は新しいセッションに現在のデッキを渡して始めます。
   - 再開: pre-agent ステップ（`session-restore-cli`）が Bridge より先に `GET` して展開します。チェックポイントがあるのに取得・展開できなければ Run を失敗させます（壊れたアーカイブなら破棄して、次の Run は新しいセッションで始まります）。
   - 保持: 最後の保存から 90 日で DO の alarm が削除します。採用されないまま残った保留中の世代（Run が終わった、または 90 日経った）も alarm が削除します。
   - 同時実行: 会話ごとの agent ジョブ concurrency（`gh-aw-agent-session-<issue>`）だけで、repo 全体のキューはありません。
 - **リアルタイム双方向ストリーミング**: Durable Objects の **WebSocket Hibernation API** を維持し、ブラウザ (`/ws/browser/:issueNumber`) と GitHub Actions Runner (`/ws/runner/:issueNumber`) の双方向フレームを低コストで中継します。
-- **指示は workflow_dispatch の入力に載せない**: Worker が送る dispatch 入力は `issue_number`・`target_repos`・`worker_ws_url`・`aw_context` だけです（入力は公開 Run ログの「Print prompt」や Artifact に残るため）。ユーザーの指示は Durable Object の `pending_inputs` 先頭に積まれ、Runner の `runner.hello` を受けて OIDC 認証済み Relay 経由の `do.input` として 1 度だけ届きます（3 段階 ACK は追指示と同じ）。Relay は Bridge 接続前に届いた入力を順に保持し、Bridge はワークフローのタスク文（`prompt.txt`）にこの最初の指示を続けたものを Claude の最初のターンにします。指示が既定 180 秒以内に届かなければ Claude を起動せず非ゼロ終了します。そのため Worker を通さず手動で起動した Run には指示がなく失敗し、gh-aw の threat-detection ジョブも指示本文を見ません。なお Claude の会話記録には指示が含まれますが、そのチェックポイントは公開 Artifact ではなく会話の Durable Object に保存します（下記「セッションの保存と再開」）。
+- **指示は workflow_dispatch の入力に載せない**: Worker が送る dispatch 入力は `issue_number`・`target_repos`・`worker_ws_url`・`aw_context` だけです（入力は公開 Run ログの「Print prompt」や Artifact に残るため）。ユーザーの指示は Durable Object の `pending_inputs` 先頭に積まれ、Runner の `runner.hello` を受けて OIDC 認証済み Relay 経由の `do.input` として 1 度だけ届きます（3 段階 ACK は追指示と同じ）。Relay は Bridge 接続前に届いた入力を順に保持し、Bridge はワークフローのタスク文（`prompt.txt`）にこの最初の指示を続けたものを Pi の最初のターンにします。指示が既定 180 秒以内に届かなければ Pi を起動せず非ゼロ終了します。そのため Worker を通さず手動で起動した Run には指示がなく失敗し、gh-aw の threat-detection ジョブも指示本文を見ません。なお Pi の会話記録には指示が含まれますが、そのチェックポイントは公開 Artifact ではなく会話の Durable Object に保存します（下記「セッションの保存と再開」）。
 - **Moonshine 日本語ストリーミング音声入力（ブラウザ WASM）**: `@moonshine-ai/moonshine-wasm`（`language: "ja"`, `max_tokens_per_second: "13.0"`）を動的ロードし、確定した発話を入力ドラフトへ追記します（自動送信は行いません）。`COOP: same-origin` / `COEP: require-corp` および `/preview.html` 側の `COEP/CORP` を設定済みです。
 - **Workers AI 次回入力候補**: `cloudflare.config.ts` の `bindings.ai()` 経由で会話文脈から次回入力候補チップを提案します（`env.AI` 未接続環境では静的フォールバックに安全に降格し、クリックしてもドラフト入力のみで自動実行しません）。
 - **⚡ クイック修正（Fast-path）**: 軽い修正は GitHub Actions を起動せず、Worker が直接モデル（既定は Workers AI、任意で Gemini）を呼んで数秒で返します。詳細は下の「[⚡ クイック修正](#-クイック修正fast-path)」を参照してください。
@@ -55,7 +62,7 @@ GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts）を�
 
 ## ⚡ クイック修正（Fast-path）
 
-会話画面の「⚡ クイック修正」（継続実行の隣）は、見出しの言い換え・箇条書きの削減・はみ出しの解消のような軽い修正を、GitHub Actions Run を起動せずに Worker から直接モデルを呼んで反映します。待機中の「レイアウト修正を依頼」もこの経路を使います（Run の実行中は従来どおり Claude Code へ送ります）。
+会話画面の「⚡ クイック修正」（継続実行の隣）は、見出しの言い換え・箇条書きの削減・はみ出しの解消のような軽い修正を、GitHub Actions Run を起動せずに Worker から直接モデルを呼んで反映します。待機中の「レイアウト修正を依頼」もこの経路を使います（Run の実行中は従来どおり Run の Pi へ送ります）。
 
 ### 流れ
 
@@ -70,7 +77,7 @@ GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts）を�
 
 ### Deep path との同期
 
-クイック修正後の状態には `deckEditedSinceCheckpoint: true` が付きます。次の「継続実行」では、Claude が再開するセッション（最後のチェックポイント）がその修正を知らないため、Run に渡す指示（workflow の入力ではなく、DO からリレー経由で最初の入力として届く指示）の先頭に「セッション外で編集された」旨の 1 行と現在のデッキ JSX を付けます。チャットに残るのはユーザーの指示だけです。この指示は 1 件 32K 文字（`MAX_INPUT_CHARS`）までなので、収まらない場合はデッキを省き、古いデッキを前提にしないよう伝える注記だけを付けます。フラグは、その後の Run が保存したチェックポイントが（Run の成功で）採用されたときに外れます。チェックポイントを保存しないまま終わった Run（保存失敗・中断・キャンセル）の後もフラグが立ち、チェックポイントが無い会話（未保存・破棄・期限切れ、および旧 Artifact 方式の会話）では「セッションを復元できなかった」旨の注記と現在のデッキを付けます。
+クイック修正後の状態には `deckEditedSinceCheckpoint: true` が付きます。次の「継続実行」では、Pi が再開するセッション（最後のチェックポイント）がその修正を知らないため、Run に渡す指示（workflow の入力ではなく、DO からリレー経由で最初の入力として届く指示）の先頭に「セッション外で編集された」旨の 1 行と現在のデッキ JSX を付けます。チャットに残るのはユーザーの指示だけです。この指示は 1 件 32K 文字（`MAX_INPUT_CHARS`）までなので、収まらない場合はデッキを省き、古いデッキを前提にしないよう伝える注記だけを付けます。フラグは、その後の Run が保存したチェックポイントが（Run の成功で）採用されたときに外れます。チェックポイントを保存しないまま終わった Run（保存失敗・中断・キャンセル）の後もフラグが立ち、チェックポイントが無い会話（未保存・破棄・期限切れ、および旧 Artifact 方式の会話）では「セッションを復元できなかった」旨の注記と現在のデッキを付けます。
 
 ### 設定
 
@@ -164,7 +171,7 @@ node tools/agent-deploy.mjs deploy --mode production --confirm gh-aw-generative-
 - Worker の必須変数が埋まっていて、`origin` と GitHub のリポジトリ ID に一致する
 - `vp check`・knip・agent のテスト・そのモードのビルド・デプロイの dry-run
 - 実行中の Run がない
-- Actions の secret `ANTHROPIC_API_KEY` と、Worker の secret `GITHUB_TOKEN` がある
+- Actions の secret `GEMINI_API_KEY` と、Worker の secret `GITHUB_TOKEN` がある
 
 Cloudflare Access のポリシーなど、確かめられないものは最後に「人が確かめること」として毎回表示します。
 
@@ -180,7 +187,8 @@ Cloudflare Access のポリシーなど、確かめられないものは最後�
 
 - 必須の変数: `GITHUB_CENTRAL_REPO_ID`, `GITHUB_CENTRAL_OWNER`, `GITHUB_CENTRAL_REPO`, `ALLOWED_TARGET_REPOS`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`
 - 任意の変数: `FAST_PATH_MODEL` / `FAST_PATH_GEMINI_MODEL`、および `GITHUB_WORKFLOW_REF` と `OIDC_AUDIENCE`（既定値あり）
-- GitHub Actions secret（人が設定する）: `ANTHROPIC_API_KEY` だけ。本体の Claude も、safe outputs の前の脅威検出（`detection-engine: claude`）もこのキーで動きます。`COPILOT_GITHUB_TOKEN` や `GH_AW_*` は gh-aw の任意の代替で、要りません
+- GitHub Actions secret（人が設定する）: `GEMINI_API_KEY` だけ。本体の Pi（AWF の api-proxy 経由）も、safe outputs の前の脅威検出（Copilot CLI の BYOK で Gemini の OpenAI 互換エンドポイント `https://generativelanguage.googleapis.com/v1beta/openai/`）もこのキーで動きます。`ANTHROPIC_API_KEY` は使わなくなりました（Pi のワークフローが動いたら削除できます）。`COPILOT_GITHUB_TOKEN` や `GH_AW_*` は gh-aw の任意の代替で、要りません
+  - 鍵を受け取るジョブ: agent（api-proxy 用。サンドボックスには入りません）、detection（BYOK）、activation（gh-aw の「鍵が空でないか」の確認だけ。Claude 時代の `ANTHROPIC_API_KEY` と同じ扱いで、lock を後加工しないと外せません）
 - Secret（ダッシュボードか `vp exec cf workers secrets update <名前> --worker <worker>` で、人が設定する）:
   - `GITHUB_TOKEN`
   - 任意で `GEMINI_API_KEY`。クイック修正の Gemini 用で、`cloudflare.config.ts` には宣言しません。
@@ -221,5 +229,5 @@ Build command は `pnpm exec vp check && pnpm exec vp test run`、Deploy command
 
 ## 実機デプロイ前に確認が必要な事項
 
-- ワークフローは `gh-aw` `v1.4.1` の `gh aw compile --strict` でコンパイルしています（共有エンジン定義の `behaviors.harness-script`。`engine.durable` は使いません）。Worker と `agent.lock.yml` は同じコミットからデプロイしてください（新しいワークフローは Worker の `/ws/runner/:issueNumber/session` を、新しい Worker は新しい Relay の保存を前提にします）。手順は上の「デプロイ（agent-deploy）」のとおりです。
-- 実 GitHub-hosted Runner 上での Docker AWF マウント（`/tmp/gh-aw/relay:/tmp/gh-aw/relay:rw`）の UID/GID 権限と、実 Anthropic / GitHub Copilot API への `SIGINT` 中断後の同一セッション再指示の挙動は、実 GitHub Actions 環境での統合テストで確認してください。
+- ワークフローは `gh-aw` `v1.4.8` の `gh aw compile --strict` でコンパイルしています（共有エンジン定義 `shared/pi-interactive.md` の `behaviors.harness-script`。`engine.durable` は使いません）。`agent-deploy check` はインストール済みの `gh aw` が lock の版（v1.4.8）と同じときだけ lock を比べます。Worker と `agent.lock.yml` は同じコミットからデプロイしてください（新しいワークフローは Worker の `/ws/runner/:issueNumber/session` を、新しい Worker は新しい Relay の保存を前提にします）。手順は上の「デプロイ（agent-deploy）」のとおりです。
+- 実 GitHub-hosted Runner 上での Docker AWF マウント（`/tmp/gh-aw/relay:/tmp/gh-aw/relay:rw`）の UID/GID 権限、実 Gemini 4 Neon（AWF api-proxy 経由）への `abort` 後の同一セッション再指示、Copilot BYOK による脅威検出は、実 GitHub Actions 環境での統合テストで確認してください（ローカルでは偽の Gemini と実 Pi 1.6.1 で確認済み。詳細は [`docs/research/pi-migration.md`](./docs/research/pi-migration.md)）。

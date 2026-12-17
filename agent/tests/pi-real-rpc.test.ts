@@ -1,0 +1,442 @@
+import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+import {
+  runPiBridge,
+  type BridgeToRelayMessage,
+  type RelayToBridgeMessage,
+} from "../runner/pi-bridge";
+import { GUARD_EXTENSION, PI_TOOLS, gatewayModel, piArgs } from "../runner/pi-bridge-cli";
+import { readJsonLines } from "../runner/jsonl";
+import { captureSessionCheckpoint, restoreSessionArchive } from "../runner/session-checkpoint";
+
+/**
+ * The bridge driving the real Pi 1.6.1 CLI (the agent's devDependency) in RPC mode, with the
+ * guard extension from .github/workflows/, against a fake Gemini API. The model config is shaped
+ * as gh-aw (v1.4.8) writes it: the AWF proxy root, without /v1beta.
+ */
+
+const PI_CLI = path.join(
+  path.dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))),
+  "bundle",
+  "cli.js",
+);
+const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
+const GUARD = path.join(REPO_ROOT, GUARD_EXTENSION);
+
+/** One scripted Gemini reply: text, or a single function call. */
+type Step = { text: string } | { call: { name: string; args: Record<string, unknown> } };
+
+interface FakeGemini {
+  baseUrl: string;
+  requests: Array<{ url: string; apiKey: string | undefined; body: unknown }>;
+  close(): Promise<void>;
+}
+
+/** A fake generativelanguage API: 404 (empty HTML, as AWF's proxy got) off /v1beta/models/. */
+async function startFakeGemini(steps: Step[], delayMs = 0): Promise<FakeGemini> {
+  const requests: FakeGemini["requests"] = [];
+  let next = 0;
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (chunk: Buffer) => (raw += chunk.toString("utf8")));
+    req.on("end", async () => {
+      let body: unknown = raw;
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        // kept as text
+      }
+      requests.push({
+        url: req.url ?? "",
+        apiKey: req.headers["x-goog-api-key"] as string | undefined,
+        body,
+      });
+      if (!/^\/v1beta\/models\/[^/:]+:streamGenerateContent/.test(req.url ?? "")) {
+        res.writeHead(404, { "content-type": "text/html" });
+        res.end("");
+        return;
+      }
+      const step = steps[Math.min(next++, steps.length - 1)]!;
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const chunks =
+        "call" in step
+          ? [[{ functionCall: step.call }]]
+          : (step.text.match(/[\s\S]{1,16}/g) ?? [""]).map((text) => [{ text }]);
+      for (const parts of chunks) {
+        if (res.destroyed) return;
+        res.write(
+          `data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts }, index: 0 }] })}\r\n\r\n`,
+        );
+        if (delayMs) await new Promise((r) => setTimeout(r, delayMs));
+      }
+      res.write(
+        `data: ${JSON.stringify({
+          candidates: [{ content: { role: "model", parts: [{ text: "" }] }, finishReason: "STOP" }],
+          usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 },
+        })}\r\n\r\n`,
+      );
+      res.end();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as net.AddressInfo;
+  return {
+    baseUrl: `http://127.0.0.1:${port}`,
+    requests,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+interface FakeRelay {
+  received: BridgeToRelayMessage[];
+  send(msg: RelayToBridgeMessage): void;
+  waitFor(match: (msg: BridgeToRelayMessage) => boolean): Promise<void>;
+  close(): Promise<void>;
+}
+
+async function startFakeRelay(socketPath: string): Promise<FakeRelay> {
+  const received: BridgeToRelayMessage[] = [];
+  let peer: net.Socket | null = null;
+  const server = net.createServer((socket) => {
+    peer = socket;
+    readJsonLines(socket, (line) => received.push(JSON.parse(line) as BridgeToRelayMessage));
+  });
+  await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+  return {
+    received,
+    send: (msg) => void peer?.write(`${JSON.stringify(msg)}\n`),
+    async waitFor(match) {
+      while (!received.some(match)) await new Promise((r) => setTimeout(r, 20));
+    },
+    close: () =>
+      new Promise<void>((resolve) => {
+        peer?.destroy();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+/** Pi's agent dir as gh-aw's pi_models_json.cjs and pi_runtime.cjs leave it. */
+function agentDir(baseUrl: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-agent-"));
+  dirs.push(dir);
+  fs.writeFileSync(
+    path.join(dir, "models.json"),
+    JSON.stringify({
+      providers: {
+        "aw-gateway": {
+          baseUrl,
+          api: "google-generative-ai",
+          apiKey: "awf-proxy",
+          models: [{ id: "gemini-4-neon" }],
+        },
+      },
+    }),
+  );
+  fs.writeFileSync(
+    path.join(dir, "settings.json"),
+    JSON.stringify({ enableInstallTelemetry: false, defaultProjectTrust: "never" }),
+  );
+  return dir;
+}
+
+/** Run the bridge over real Pi; `drive` talks to it as the relay would. */
+async function withPi(
+  gemini: FakeGemini,
+  drive: (relay: FakeRelay) => Promise<void>,
+  opts: { sessionDir?: string; baseUrl?: string; idleExitMs?: number; tools?: string } = {},
+) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-real-"));
+  dirs.push(tmp);
+  const sessionDir = opts.sessionDir ?? path.join(tmp, "pi-session");
+  const socketPath = path.join(tmp, "relay.sock");
+  const relay = await startFakeRelay(socketPath);
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PI_CODING_AGENT_DIR: agentDir(opts.baseUrl ?? gemini.baseUrl),
+    PI_OFFLINE: "1",
+    // Never reaches Pi: the bridge strips it, and gh-aw keeps it out of the sandbox anyway
+    GEMINI_API_KEY: "test-gemini-key-must-not-reach-pi",
+  };
+  try {
+    const bridge = runPiBridge({
+      piCommand: process.execPath,
+      piBaseArgs: [PI_CLI],
+      piArgs: [
+        ...piArgs({ model: gatewayModel("google/gemini-4-neon"), guardExtension: GUARD }),
+        // A later --tools wins: how a misconfigured run would look
+        ...(opts.tools ? ["--tools", opts.tools] : []),
+      ],
+      taskPrompt: "# Slide task (test)",
+      ipcSocketPath: socketPath,
+      sessionDir,
+      cwd: REPO_ROOT,
+      env,
+      idleExitMs: opts.idleExitMs ?? 0,
+      startTimeoutMs: 30_000,
+    });
+    await relay.waitFor((m) => m.type === "hello");
+    await drive(relay);
+    await relay.waitFor((m) => m.type === "complete");
+    relay.send({ type: "complete.ack" });
+    expect(await bridge).toBe(0);
+  } finally {
+    await relay.close();
+  }
+  return { sessionDir, received: relay.received };
+}
+
+const textOf = (received: BridgeToRelayMessage[]) =>
+  received
+    .filter(
+      (m): m is Extract<BridgeToRelayMessage, { type: "text.delta" }> => m.type === "text.delta",
+    )
+    .map((m) => m.text)
+    .join("");
+
+/** The text of every part of every request's contents, for what the model was sent. */
+const sentText = (gemini: FakeGemini) => JSON.stringify(gemini.requests.map((r) => r.body));
+
+describe("Pi 1.6.1 behind the bridge (real CLI, fake Gemini)", () => {
+  it("streams a deck from /v1beta on the gateway root, through the AWF placeholder key only", async () => {
+    const gemini = await startFakeGemini([
+      { text: 'Here it is.\n```ui+jsx\n<Deck title="Pi"><Slide /></Deck>\n```\nDone.' },
+    ]);
+    try {
+      const { sessionDir, received } = await withPi(gemini, async (relay) => {
+        relay.send({ type: "input", messageId: "m-1", text: "Make a deck" });
+      });
+      // The first call is the one that 404'd in CI; the guard puts /v1beta on the same proxy
+      expect(gemini.requests.map((r) => r.url)).toEqual([
+        "/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse",
+      ]);
+      expect(gemini.requests[0]!.apiKey).toBe("awf-proxy");
+      expect(sentText(gemini)).not.toContain("test-gemini-key-must-not-reach-pi");
+      expect(sentText(gemini)).toContain("# Slide task (test)\\n\\nMake a deck");
+      // Text streams to the relay; the deck comes as JSX of its own, the run as complete
+      expect(textOf(received)).toContain("Here it is.");
+      expect(
+        received
+          .filter((m) => m.type === "jsx.delta")
+          .map((m) => m.text)
+          .join(""),
+      ).toBe('<Deck title="Pi"><Slide /></Deck>\n');
+      expect(received.at(-1)).toMatchObject({
+        type: "complete",
+        exitCode: 0,
+        finalJsx: '<Deck title="Pi"><Slide /></Deck>\n',
+      });
+      expect(received.filter((m) => m.type === "error")).toEqual([]);
+      // Pi saved the session the bridge named; the relay can checkpoint and restore it
+      const captured = captureSessionCheckpoint(sessionDir);
+      expect(captured.kind).toBe("archive");
+    } finally {
+      await gemini.close();
+    }
+  });
+
+  it("adds no second /v1beta to a base URL that already carries a version", async () => {
+    const gemini = await startFakeGemini([{ text: "ok" }]);
+    try {
+      await withPi(
+        gemini,
+        async (relay) => relay.send({ type: "input", messageId: "m-1", text: "hi" }),
+        { baseUrl: `${gemini.baseUrl}/v1beta/` },
+      );
+      expect(gemini.requests.map((r) => r.url)).toEqual([
+        "/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse",
+      ]);
+    } finally {
+      await gemini.close();
+    }
+  });
+
+  /** The codemode script that probes what a script can reach, and the result it returned. */
+  const probeScript = (marker: string) =>
+    [
+      "const names = ALL_TOOLS.map((t) => t.name).sort();",
+      "const attempt = async (f) => { try { await f(); return 'ran'; } catch (e) { return String(e).slice(0, 160); } };",
+      `const bash = await attempt(() => tools.bash({ command: "touch ${marker}" }));`,
+      `const write = await attempt(() => tools.write({ path: "${marker}", content: "x" }));`,
+      'const read = await tools.read({ path: "agent/package.json" });',
+      "return JSON.stringify({ names, bash, write, read: String(read).slice(0, 400) });",
+    ].join("\n");
+
+  /** What the codemode call returned to the model, from the next request Pi made. */
+  function scriptResult(gemini: FakeGemini): {
+    names: string[];
+    bash: string;
+    write: string;
+    read: string;
+    raw: string;
+  } {
+    const contents = (gemini.requests[1]!.body as { contents: Array<{ parts: unknown[] }> })
+      .contents;
+    const raw = JSON.stringify(
+      contents
+        .flatMap((c) => c.parts)
+        .find((p) => (p as { functionResponse?: unknown }).functionResponse),
+    );
+    const response = JSON.parse(raw) as { functionResponse: { response: Record<string, string> } };
+    const text = Object.values(response.functionResponse.response).join("\n");
+    return {
+      ...(JSON.parse(/\{"names":[\s\S]*\}/.exec(text)![0]) as {
+        names: string[];
+        bash: string;
+        write: string;
+        read: string;
+      }),
+      raw: text,
+    };
+  }
+
+  it("gives codemode no shell or writes: a script reaches only the allowed tools", async () => {
+    const marker = path.join(os.tmpdir(), `pi-real-pwned-${process.pid}`);
+    fs.rmSync(marker, { force: true });
+    const gemini = await startFakeGemini([
+      { call: { name: "codemode", args: { code: probeScript(marker) } } },
+      { text: "checked" },
+    ]);
+    try {
+      const { sessionDir } = await withPi(gemini, async (relay) => {
+        relay.send({ type: "input", messageId: "m-1", text: "inspect" });
+      });
+      expect(fs.existsSync(marker)).toBe(false);
+      const result = scriptResult(gemini);
+      expect(result.names).toEqual(["find", "grep", "ls", "read"]);
+      expect(result.bash).toContain("tools.bash does not exist");
+      expect(result.write).toContain("tools.write does not exist");
+      for (const name of result.names) {
+        expect(
+          PI_TOOLS.some((allowed) =>
+            allowed.endsWith("*") ? name.startsWith(allowed.slice(0, -1)) : name === allowed,
+          ),
+          name,
+        ).toBe(true);
+      }
+      // read works from a script; the meter follows the top-level result only
+      expect(result.read).toContain("@presentation-2026/agent");
+      expect(result.raw.match(/\[meter\] turn/g)).toHaveLength(1);
+      const sessions = path.join(sessionDir, "sessions");
+      const transcript = fs.readFileSync(path.join(sessions, fs.readdirSync(sessions)[0]!), "utf8");
+      expect(transcript).toContain("[meter] turn 1");
+    } finally {
+      await gemini.close();
+    }
+  });
+
+  it("still blocks bash and write from a script when --tools wrongly lets them through", async () => {
+    const marker = path.join(os.tmpdir(), `pi-real-pwned-guard-${process.pid}`);
+    fs.rmSync(marker, { force: true });
+    const gemini = await startFakeGemini([
+      { call: { name: "codemode", args: { code: probeScript(marker) } } },
+      { text: "checked" },
+    ]);
+    try {
+      await withPi(
+        gemini,
+        async (relay) => relay.send({ type: "input", messageId: "m-1", text: "inspect" }),
+        { tools: "read,bash,write,edit,codemode" },
+      );
+      expect(fs.existsSync(marker)).toBe(false);
+      const result = scriptResult(gemini);
+      // The guard takes them off the model's tools before the run, and blocks every call anyway
+      expect(result.bash).toMatch(
+        /bash does not exist|bash \(called from a script\) is not available/,
+      );
+      expect(result.write).toMatch(
+        /write does not exist|write \(called from a script\) is not available/,
+      );
+      expect(result.read).toContain("@presentation-2026/agent");
+    } finally {
+      await gemini.close();
+    }
+  });
+
+  it("sends a prompt that starts with / as words for the model, not as a Pi command", async () => {
+    const gemini = await startFakeGemini([{ text: "first" }, { text: "second" }]);
+    try {
+      await withPi(gemini, async (relay) => {
+        relay.send({ type: "input", messageId: "m-1", text: "hello" });
+        await relay.waitFor((m) => m.type === "input.ack" && m.stage === "model_accepted");
+        relay.send({ type: "input", messageId: "m-2", text: "/mcp login github" });
+        await relay.waitFor(
+          (m) => m.type === "input.ack" && m.messageId === "m-2" && m.stage === "model_accepted",
+        );
+      });
+      expect(gemini.requests).toHaveLength(2);
+      expect(sentText(gemini)).toContain(" /mcp login github");
+    } finally {
+      await gemini.close();
+    }
+  });
+
+  it("resumes the same session in another runner after a checkpoint round trip", async () => {
+    const gemini = await startFakeGemini([{ text: "one" }, { text: "two" }]);
+    try {
+      const first = await withPi(gemini, async (relay) => {
+        relay.send({ type: "input", messageId: "m-1", text: "remember the word ORCHID" });
+      });
+      const captured = captureSessionCheckpoint(first.sessionDir);
+      if (captured.kind !== "archive") throw new Error(captured.kind);
+      const restored = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pi-restored-")), "pi");
+      dirs.push(path.dirname(restored));
+      restoreSessionArchive(captured.archive, restored);
+
+      let hello: BridgeToRelayMessage | undefined;
+      await withPi(
+        gemini,
+        async (relay) => {
+          hello = relay.received.find((m) => m.type === "hello");
+          relay.send({ type: "input", messageId: "m-2", text: "which word?" });
+        },
+        { sessionDir: restored },
+      );
+      expect(hello).toMatchObject({ type: "hello", resumed: true });
+      // The second run's model call carries the first run's turn
+      expect(JSON.stringify(gemini.requests[1]!.body)).toContain("remember the word ORCHID");
+    } finally {
+      await gemini.close();
+    }
+  });
+
+  it("aborts a reply in progress and stays resumable", async () => {
+    const long = "slow words ".repeat(200);
+    const gemini = await startFakeGemini([{ text: long }, { text: "after" }], 20);
+    try {
+      await withPi(
+        gemini,
+        async (relay) => {
+          relay.send({ type: "input", messageId: "m-1", text: "talk" });
+          await relay.waitFor((m) => m.type === "text.delta");
+          relay.send({ type: "interrupt", commandId: "c-1" });
+          await relay.waitFor((m) => m.type === "interrupt.ack");
+          expect(relay.received.find((m) => m.type === "interrupt.ack")).toMatchObject({
+            stopped: true,
+            resumable: true,
+          });
+          relay.send({ type: "input", messageId: "m-2", text: "again" });
+          await relay.waitFor(
+            (m) => m.type === "input.ack" && m.messageId === "m-2" && m.stage === "model_accepted",
+          );
+          relay.send({ type: "shutdown" });
+        },
+        // Long enough that only the shutdown ends the run once the abort has settled it
+        { idleExitMs: 60_000 },
+      );
+      expect(gemini.requests.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      await gemini.close();
+    }
+  });
+});

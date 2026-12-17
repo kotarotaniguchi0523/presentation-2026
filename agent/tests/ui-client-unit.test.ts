@@ -145,11 +145,11 @@ describe("Phase C TDD: TanStack Router Valibot search schemas & Moonshine voice 
   });
 });
 
-import { formatPromptWithContext } from "../runner/claude-bridge";
+import { formatPromptWithContext } from "../runner/pi-bridge";
 import { contrastRatio, parseCssColor } from "../src/slides/measure-slide";
 import { describeRpcError, unstoppedRunsOf } from "../src/ui/rpc-errors";
 
-describe("Browser-side suraido.js layout measurement & Claude Code feedback", () => {
+describe("Browser-side suraido.js layout measurement & Pi feedback", () => {
   it("computes WCAG contrast ratios accurately for light and dark pairs", () => {
     const black = parseCssColor("rgb(0, 0, 0)");
     const white = parseCssColor("rgb(255, 255, 255)");
@@ -233,7 +233,7 @@ describe("Browser-side suraido.js layout measurement & Claude Code feedback", ()
     }
   });
 
-  it("formats browser-measured layoutIssues into the Claude Code follow-up prompt without Playwright", () => {
+  it("formats browser-measured layoutIssues into the Pi follow-up prompt without Playwright", () => {
     const prompt = formatPromptWithContext("はみ出しを直して", {
       slideIndex: 1,
       slideCount: 3,

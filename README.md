@@ -26,14 +26,15 @@ Vite+（`vp` / `tsrs` / `tsdown`）モノレポ構成で、既存のプレゼン
 ├── agent/                      # GitHub-native Generative Slide Agent
 │   ├── cloudflare.config.ts    # Cloudflare cf CLI 設定（staging / production モード分離 + Workers AI）
 │   ├── src/                    # protocol, slides(ingenui×suraido.js+compare), session(SQLite DO Hibernation), worker(Hono+oRPC+Workers AI), ui(Solid 2.0+@ui-sdk/solid+TanStack Router/Query+Moonshine WASM)
-│   ├── runner/                 # Trusted OIDC Relay & Claude Code Interactive Bridge
+│   ├── runner/                 # Trusted OIDC Relay & Pi Interactive Bridge (pi --mode rpc)
 │   ├── skills/                 # スライド制作スキル
 │   ├── tests/                  # 単体・SQLite DO・JWT・oRPC・実プロセスE2E・実Chrome UIテスト
 │   └── docs/research/          # Phase 0 一次資料調査・gh-aw PoC 分析
 ├── .github/workflows/
 │   ├── lint.yml                # jactionlint + betterleaks + vp check + build + test
 │   ├── pages.yml               # slides/（/deck/）と react-tokyo/（/react-tokyo/）の GitHub Pages ビルド & デプロイ
-│   ├── shared/claude-interactive.md  # gh-aw BehaviorDefinedEngine (behaviors.durable)
+│   ├── shared/pi-interactive.md      # gh-aw BehaviorDefinedEngine（Pi 1.6.1 × Gemini 4 Neon）
+│   ├── pi-slide-agent/               # Pi のガード拡張（読み取り専用境界・/v1beta 補正）
 │   ├── agent.md / agent.lock.yml     # gh-aw 宣言的エージェント Workflow
 ├── .vite-hooks/                # Vite+ Git Hooks（pre-commit で自動 vp check --fix + jactionlint）
 ├── .agents/ & AGENTS.md        # スライド制作スキル・開発ルール

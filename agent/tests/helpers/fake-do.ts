@@ -1,6 +1,12 @@
 import { DatabaseSync } from "node:sqlite";
 import { sha256Hex } from "../../runner/session-checkpoint";
-import { SESSION_BYTES_HEADER, SESSION_SHA256_HEADER, type RunRef } from "../../src/protocol";
+import {
+  SESSION_BYTES_HEADER,
+  SESSION_FORMAT,
+  SESSION_FORMAT_HEADER,
+  SESSION_SHA256_HEADER,
+  type RunRef,
+} from "../../src/protocol";
 import {
   ConversationCoordinator,
   RUNNER_ATTEMPT_HEADER,
@@ -125,6 +131,7 @@ export function putCheckpoint(
       method: "PUT",
       headers: {
         ...runnerHeaders(run),
+        [SESSION_FORMAT_HEADER]: SESSION_FORMAT,
         [SESSION_SHA256_HEADER]: sha256Hex(data),
         [SESSION_BYTES_HEADER]: String(data.byteLength),
       },

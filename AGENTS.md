@@ -261,6 +261,13 @@ CSS or client-side JS. It searches and retrieves guides through `npx -y modern-w
 
 **Browser support:** this project's Baseline target is Baseline Widely available.
 
+The Slide Agent itself runs Pi (`@earendil-works/pi-coding-agent` 1.6.1, `google/gemini-4-neon`) in RPC
+mode behind `agent/runner/pi-bridge.ts`. Its only extension of our own is
+`.github/workflows/pi-slide-agent/slide-agent-guard.ts`: it holds the read-only boundary and puts `/v1beta`
+on the AWF Gemini proxy URL, because gh-aw v1.4.8 points Pi at the proxy root and every call got 404. Remove
+that workaround once gh-aw/AWF fix it. Keep the extension free of imports beyond Pi's types, and keep its
+tool list in step with `PI_TOOLS` in `agent/runner/pi-bridge-cli.ts`.
+
 `.claude/skills/agent-deploy/` is the one Claude Code skill for `agent/`: preflight → merge → deploy → smoke
 check through `tools/agent-deploy.mjs`, the only sanctioned way to put code on a live Worker.
 `.claude/settings.json` runs `tools/claude-guard.mjs` before every Bash call and file edit. It blocks

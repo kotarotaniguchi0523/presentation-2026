@@ -8,9 +8,12 @@ import {
   SESSION_BYTES_HEADER,
   SESSION_CHECKPOINT_CHUNK_BYTES,
   SESSION_CHECKPOINT_RETENTION_MS,
+  SESSION_FORMAT,
+  SESSION_FORMAT_HEADER,
   SESSION_SHA256_HEADER,
   SHA256_HEX,
   byteLengthUtf8,
+  isResumableCheckpoint,
   isRunStreaming,
   type ChatRecord,
   type DoToBrowserMessage,
@@ -263,7 +266,9 @@ export class ConversationCoordinator {
 
   private readSessionCheckpoint(): Response {
     const checkpoint = this.store.getState()!.lastCheckpoint;
-    if (!checkpoint) return new Response(null, { status: 204 });
+    // A Claude Code session from before Pi is never served: Pi cannot resume it, and the Worker
+    // hands the next run the deck instead. The next saved session replaces it.
+    if (!isResumableCheckpoint(checkpoint)) return new Response(null, { status: 204 });
     // Read in one go, so a checkpoint replaced meanwhile can never be served half old, half new.
     const chunks = this.store.readCheckpointChunks(checkpoint.generation);
     return new Response(new Blob(chunks as BlobPart[]), {
@@ -303,6 +308,10 @@ export class ConversationCoordinator {
     if (bytes > MAX_SESSION_CHECKPOINT_BYTES) {
       return errorResponse(413, "session_checkpoint_too_large");
     }
+    // Only a session the runner can resume is kept: an older runner's archive is not one.
+    if (request.headers.get(SESSION_FORMAT_HEADER) !== SESSION_FORMAT) {
+      return errorResponse(400, "unsupported_checkpoint_format");
+    }
     if (this.checkpointUploadInProgress) return errorResponse(409, "checkpoint_upload_in_progress");
     this.checkpointUploadInProgress = true;
 
@@ -326,6 +335,7 @@ export class ConversationCoordinator {
         bytes,
         sha256,
         savedAt: this.nowSec() * 1000,
+        format: SESSION_FORMAT,
       };
       this.saveCheckpoints({ ...this.store.getState()!, pendingCheckpoint: checkpoint });
       committed = true;
@@ -816,7 +826,7 @@ export class ConversationCoordinator {
         break;
       }
       case "input": {
-        // Only a run that is still streaming reads stdin; a finalizing run's Claude has exited.
+        // Only a run that is still streaming takes input; a finalizing run's Pi has exited.
         if (!state.activeRun || !isRunStreaming(state.status)) {
           this.sendBrowser(ws, {
             type: "error",
@@ -891,7 +901,7 @@ export class ConversationCoordinator {
         break;
       }
       case "close": {
-        // Ending stdin is how Claude exits normally; a finalizing run's Claude has already exited.
+        // The bridge ends Pi once its reply is done; a finalizing run's Pi has already exited.
         if (!state.activeRun || !isRunStreaming(state.status)) {
           this.sendBrowser(ws, {
             type: "error",
@@ -1053,7 +1063,7 @@ export class ConversationCoordinator {
           payload: {
             type: "run.status",
             status: "finalizing",
-            detail: `Claude Code exited with code ${msg.exitCode}; waiting for the workflow to finish`,
+            detail: `Pi exited with code ${msg.exitCode}; waiting for the workflow to finish`,
           },
         });
         for (const { event, duplicate } of [persisted, finalizing]) {

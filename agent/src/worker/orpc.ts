@@ -7,6 +7,7 @@ import {
   RepoFullNameSchema,
   TargetRepoEntrySchema,
   ViewContextSchema,
+  isResumableCheckpoint,
   isRunStreaming,
   makeConversationId,
   type RunRef,
@@ -392,8 +393,9 @@ export const appRouter = {
         orThrowNotFound(await stub.getState()),
       );
       // The run resumes the DO's checkpoint, if there is one: hand it the deck when its session
-      // has not seen it (quick edits since the checkpoint, or no session to resume at all).
-      const gap = !state.lastCheckpoint
+      // has not seen it (quick edits since the checkpoint, or no session to resume at all, a
+      // Claude Code one from before Pi included).
+      const gap = !isResumableCheckpoint(state.lastCheckpoint)
         ? "unrestored"
         : state.deckEditedSinceCheckpoint
           ? "edited"
