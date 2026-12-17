@@ -11,3 +11,6 @@
 6ea6ea0b3624d7f5962c71032405dc099624bc40:.agents/skills/modern-web-guidance/guides/security/client-side-encryption.md:generic-api-key:187
 6ea6ea0b3624d7f5962c71032405dc099624bc40:.agents/skills/modern-web-guidance/guides/security/client-side-encryption.md:generic-api-key:201
 e2796cace84bc6d678cd343ef0f7bc8df4f9c820:.betterleaksignore:generic-api-key:8
+# The same two lines again, as commit 1dc642a (React Tokyo deck) added the guide once more.
+1dc642a95cc6566d89a2b0d3068a3498d19e6102:.agents/skills/modern-web-guidance/guides/security/client-side-encryption.md:generic-api-key:187
+1dc642a95cc6566d89a2b0d3068a3498d19e6102:.agents/skills/modern-web-guidance/guides/security/client-side-encryption.md:generic-api-key:201
