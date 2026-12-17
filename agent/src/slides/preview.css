@@ -75,7 +75,12 @@
   background: var(--suraido-bg);
 }
 
+/* At most 10 lines, so a post full of line breaks still leaves room for its byline. */
 .genui-post-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 10;
+  overflow: hidden;
   margin: 0;
   white-space: pre-line;
   overflow-wrap: anywhere;

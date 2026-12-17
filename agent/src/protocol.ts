@@ -1,5 +1,5 @@
 import * as v from "valibot";
-import { PostCardListSchema } from "./slides/post";
+import { MAX_POSTS_PER_DECK, PostCardListSchema } from "./slides/post";
 
 const PROTOCOL_VERSION = 1 as const;
 export const MAX_WS_MESSAGE_BYTES = 256 * 1024;
@@ -419,6 +419,18 @@ export const PreviewFrameMessageSchema = v.variant("type", [
     errorCount: NonNegIntSchema,
     errors: v.pipe(v.array(v.pipe(v.string(), v.maxLength(512))), v.maxLength(20)),
     layoutIssues: v.optional(v.pipe(v.array(SlideLayoutIssueSchema), v.maxLength(12))),
+  }),
+  // The X posts the drawn deck names; the host reads them and answers with "posts".
+  v.object({
+    channel: v.literal(PREVIEW_CHANNEL),
+    type: v.literal("posts.wanted"),
+    urls: v.pipe(v.array(v.pipe(v.string(), v.maxLength(300))), v.maxLength(MAX_POSTS_PER_DECK)),
+  }),
+  // A reader clicked a post's link; the sandboxed frame cannot open a tab itself.
+  v.object({
+    channel: v.literal(PREVIEW_CHANNEL),
+    type: v.literal("post.open"),
+    url: v.pipe(v.string(), v.maxLength(300)),
   }),
 ]);
 export type PreviewFrameMessage = v.InferOutput<typeof PreviewFrameMessageSchema>;

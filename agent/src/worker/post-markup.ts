@@ -59,6 +59,8 @@ export async function readPostMarkup(html: string): Promise<PostMarkup> {
   return {
     text: decodeEntities(text)
       .replace(/[^\S\n]+/g, " ")
+      .replace(/ *\n */g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
       .trim(),
     date: decodeEntities(date).trim(),
   };

@@ -4,7 +4,6 @@ import {
   type BuiltHtmlArtifact,
   type ExportViewer,
 } from "../slides/export-html";
-import { findPostRefs } from "../slides/post";
 import { resolvePostCards } from "./x-posts";
 import type { WorkerEnv } from "./orpc";
 
@@ -36,9 +35,7 @@ export async function buildHtmlExport(
   requestUrl: string,
   jsx: string,
 ): Promise<BuiltHtmlArtifact> {
-  const [viewer, posts] = await Promise.all([
-    loadExportViewer(env, requestUrl),
-    resolvePostCards(findPostRefs(jsx)),
-  ]);
-  return buildStaticSlideHtml(jsx, viewer, { posts });
+  return buildStaticSlideHtml(jsx, await loadExportViewer(env, requestUrl), {
+    resolvePosts: async (refs) => (await resolvePostCards(refs)).cards,
+  });
 }

@@ -51,7 +51,42 @@ function clip(text: string, max: number): string {
   return `${out}…`;
 }
 
-async function fetchCard(ref: PostRef, deps: Required<PostResolverDeps>): Promise<PostCard | null> {
+/**
+ * The body as text if it is at most `maxBytes` bytes on the wire (after content decoding), read
+ * as a stream and abandoned as soon as it is over, so a large answer is never held whole.
+ */
+async function readCapped(res: Response, maxBytes: number): Promise<string | null> {
+  if (Number(res.headers.get("content-length") ?? "0") > maxBytes) {
+    await res.body?.cancel();
+    return null;
+  }
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+/** A card; "gone" for a post X will not give (deleted, private, malformed); "retry" for X failing. */
+type Outcome = PostCard | "gone" | "retry";
+
+async function fetchCard(ref: PostRef, deps: Required<PostResolverDeps>): Promise<Outcome> {
   const query = new URLSearchParams({
     url: ref.url,
     omit_script: "1",
@@ -59,63 +94,83 @@ async function fetchCard(ref: PostRef, deps: Required<PostResolverDeps>): Promis
     hide_thread: "1",
     hide_media: "1",
   });
-  const res = await deps.fetch(`${OEMBED_ENDPOINT}?${query}`, {
-    headers: { accept: "application/json" },
-    signal: AbortSignal.timeout(OEMBED_TIMEOUT_MS),
-  });
-  if (!res.ok) return null;
-  const declared = Number(res.headers.get("content-length") ?? "0");
-  if (declared > MAX_OEMBED_BYTES) return null;
-  const body = await res.text();
-  if (body.length > MAX_OEMBED_BYTES) return null;
+  let body: string | null;
+  try {
+    const res = await deps.fetch(`${OEMBED_ENDPOINT}?${query}`, {
+      headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(OEMBED_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      await res.body?.cancel();
+      return res.status === 429 || res.status >= 500 ? "retry" : "gone";
+    }
+    body = await readCapped(res, MAX_OEMBED_BYTES);
+  } catch {
+    // Unreachable, timed out, or cut off mid-answer.
+    return "retry";
+  }
+  if (body === null) return "gone";
 
-  const parsed = v.safeParse(OembedSchema, JSON.parse(body));
-  if (!parsed.success) return null;
-  const markup = await deps.readMarkup(parsed.output.html);
-  if (!markup.text) return null;
-  return {
-    id: ref.id,
-    authorName: clip(parsed.output.author_name.trim() || ref.handle, 100),
-    authorHandle: handleFrom(parsed.output.author_url, ref.handle),
-    text: clip(markup.text, MAX_TEXT_LENGTH),
-    date: clip(markup.date, 40),
-  };
+  try {
+    const parsed = v.safeParse(OembedSchema, JSON.parse(body));
+    if (!parsed.success) return "gone";
+    const markup = await deps.readMarkup(parsed.output.html);
+    if (!markup.text) return "gone";
+    return {
+      id: ref.id,
+      authorName: clip(parsed.output.author_name.trim() || ref.handle, 100),
+      authorHandle: handleFrom(parsed.output.author_url, ref.handle),
+      text: clip(markup.text, MAX_TEXT_LENGTH),
+      date: clip(markup.date, 40),
+    };
+  } catch {
+    return "gone";
+  }
 }
 
-async function resolveOne(
-  ref: PostRef,
-  deps: Required<PostResolverDeps>,
-): Promise<PostCard | null> {
+async function resolveOne(ref: PostRef, deps: Required<PostResolverDeps>): Promise<Outcome> {
   const hit = cache.get(ref.id);
   if (hit && hit.expires > deps.now()) return hit.card;
-  const card = await fetchCard(ref, deps).catch(() => null);
-  if (!card) return null;
+  const outcome = await fetchCard(ref, deps);
+  if (typeof outcome === "string") return outcome;
   cache.delete(ref.id);
-  cache.set(ref.id, { card, expires: deps.now() + CACHE_TTL_MS });
+  cache.set(ref.id, { card: outcome, expires: deps.now() + CACHE_TTL_MS });
   if (cache.size > CACHE_LIMIT) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);
   }
-  return card;
+  return outcome;
+}
+
+export interface ResolvedPosts {
+  cards: PostCard[];
+  /** Posts X failed to answer for (unreachable, 429, 5xx): worth asking again later. */
+  retry: string[];
 }
 
 /**
  * Cards for the posts a deck names, through X's public oEmbed (no key). A post that cannot be
- * read — deleted, private, X unreachable — is left out, and the deck shows its link alone.
+ * read is left out, and the deck shows its link alone; one X failed on is also listed in `retry`.
  */
 export async function resolvePostCards(
   refs: readonly PostRef[],
   deps: PostResolverDeps = {},
-): Promise<PostCard[]> {
+): Promise<ResolvedPosts> {
   const full: Required<PostResolverDeps> = {
     fetch: deps.fetch ?? ((input, init) => fetch(input, init)),
     readMarkup: deps.readMarkup ?? readPostMarkup,
     now: deps.now ?? Date.now,
   };
-  const cards = await Promise.all(
-    refs.slice(0, MAX_POSTS_PER_DECK).map((ref) => resolveOne(ref, full)),
+  const wanted = refs.slice(0, MAX_POSTS_PER_DECK);
+  const outcomes = await Promise.all(
+    wanted.map(async (ref) => ({ id: ref.id, outcome: await resolveOne(ref, full) })),
   );
-  return cards.filter((card): card is PostCard => card !== null);
+  const resolved: ResolvedPosts = { cards: [], retry: [] };
+  for (const { id, outcome } of outcomes) {
+    if (outcome === "retry") resolved.retry.push(id);
+    else if (outcome !== "gone") resolved.cards.push(outcome);
+  }
+  return resolved;
 }
 
 /** Forget every resolved post (tests). */

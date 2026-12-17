@@ -21,7 +21,7 @@ import {
 } from "suraido.js";
 import { Fragment, jsx } from "suraido.js/jsx-runtime";
 import * as v from "valibot";
-import { parsePostUrl, type PostCard } from "./post";
+import { MAX_POSTS_PER_DECK, parsePostUrl, type PostCard, type PostRef } from "./post";
 import {
   ALLOWED_THEMES,
   GridRatioSchema,
@@ -35,6 +35,11 @@ export interface AdapterOptions {
   allowedImageHosts?: readonly string[];
   /** X posts the Worker has read, by post id; a <Post> without one shows its link alone. */
   posts?: ReadonlyMap<string, PostCard>;
+  /**
+   * Opens a post's page for the reader. The preview frame cannot open a tab itself (its sandbox
+   * has no allow-popups), so it asks the host page; without this the link opens as a link does.
+   */
+  openPost?: (url: string) => void;
 }
 
 export interface ExtractedDeck {
@@ -208,6 +213,12 @@ function renderPost(node: ElementNode, opts: AdapterOptions, streamingClass?: st
             href: ref.url,
             target: "_blank",
             rel: "noopener noreferrer",
+            onClick: opts.openPost
+              ? (event: MouseEvent) => {
+                  event.preventDefault();
+                  opts.openPost?.(ref.url);
+                }
+              : undefined,
             children: "x.com で開く",
           }),
         ],
@@ -366,6 +377,58 @@ function elementToSuraidoChild(node: ElementNode, opts: AdapterOptions): Child {
       // Any unknown or disallowed element is dropped safely (Spec §7.4).
       return null;
   }
+}
+
+/**
+ * Which children each element draws as elements (see elementToSuraidoChild): "*" for all of
+ * them, or the one tag a table part takes. Every other element — Code, Stat, Image, Post and any
+ * tag outside the catalog — draws its children as text or not at all.
+ */
+const DRAWN_CHILDREN: Readonly<Record<string, string>> = {
+  Slide: "*",
+  Heading: "*",
+  Subheading: "*",
+  Lead: "*",
+  Paragraph: "*",
+  Aside: "*",
+  List: "*",
+  Item: "*",
+  Step: "*",
+  Comparison: "*",
+  Column: "*",
+  Callout: "*",
+  Quote: "*",
+  Link: "*",
+  Table: "Row",
+  Row: "Cell",
+  Cell: "*",
+};
+
+/**
+ * The X posts a deck's slides draw, once each, in order. Read from the same parsed tree the deck
+ * is drawn from and by the same rules, so a `<Post>` inside `<Code>` (drawn as text) is not one,
+ * and a tag still streaming in is not there yet.
+ */
+export function collectPostRefs(slides: readonly ElementNode[]): PostRef[] {
+  const refs = new Map<string, PostRef>();
+  const walk = (nodes: readonly Node[], only: string) => {
+    for (const node of nodes) {
+      if (refs.size >= MAX_POSTS_PER_DECK) return;
+      if (node.kind === "fragment") {
+        walk(node.children, only);
+      } else if (node.kind === "element" && (only === "*" || node.tag === only)) {
+        if (node.tag === "Post") {
+          const ref = parsePostUrl(node.props.url);
+          if (ref && !refs.has(ref.id)) refs.set(ref.id, ref);
+        } else {
+          const drawn = DRAWN_CHILDREN[node.tag];
+          if (drawn) walk(node.children, drawn);
+        }
+      }
+    }
+  };
+  walk(slides, "*");
+  return [...refs.values()];
 }
 
 /**

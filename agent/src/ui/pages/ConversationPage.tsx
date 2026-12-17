@@ -113,15 +113,12 @@ export function ConversationWorkspacePage() {
     },
   );
 
-  // X posts in the deck: the Worker reads them, and the preview is handed the text.
+  // X posts the preview's deck names: the Worker reads them, and the preview is handed the text.
   const postFeed = createPostCardFeed(
-    async (urls) => (await ctx().orpc.posts.resolve.call({ urls })).posts,
+    (urls) => ctx().orpc.posts.resolve.call({ urls }),
     (posts) => bridge?.post({ channel: PREVIEW_CHANNEL, type: "posts", posts }),
   );
-  createEffect(
-    () => live.jsxSnapshot(),
-    (jsx) => postFeed.update(jsx),
-  );
+  onCleanup(() => postFeed.dispose());
 
   const configQuery = useQuery(() => ctx().orpc.config.get.queryOptions());
   const [quickScope, setQuickScope] = createSignal<"slide" | "deck">("slide");
@@ -652,6 +649,7 @@ export function ConversationWorkspacePage() {
               postFeed.replay();
             }}
             onDeckStateChange={(st) => setDeckState(st)}
+            onPostsWanted={(urls) => postFeed.update(urls)}
           />
 
           <div class="preview-footer">

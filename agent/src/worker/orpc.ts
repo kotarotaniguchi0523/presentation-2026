@@ -619,7 +619,8 @@ export const appRouter = {
     /** Text cards for the X posts a deck names, read from X's oEmbed (see x-posts.ts). */
     resolve: authed.input(ResolvePostsInputSchema).handler(async ({ input }) => {
       const refs: PostRef[] = input.urls;
-      return { posts: await resolvePostCards(refs) };
+      const { cards, retry } = await resolvePostCards(refs);
+      return { posts: cards, retry };
     }),
   },
 

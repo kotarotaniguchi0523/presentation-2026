@@ -1,6 +1,6 @@
 import { createParser } from "@ingenui/incremental-jsx-parser/core";
-import { extractDeckFromAst } from "./adapter";
-import type { PostCard } from "./post";
+import { collectPostRefs, extractDeckFromAst } from "./adapter";
+import type { PostCard, PostRef } from "./post";
 import { createSlideSchemaChecks, type AllowedTheme } from "./schema";
 
 /**
@@ -24,8 +24,11 @@ interface ExportData {
 
 export interface StaticExportOptions {
   allowedImageHosts?: readonly string[];
-  /** Cards for the X posts the deck names, resolved before the file is built. */
-  posts?: readonly PostCard[];
+  /**
+   * Reads the X posts the deck's slides name, so the file carries their text; without it a
+   * `<Post>` shows its link alone.
+   */
+  resolvePosts?: (refs: readonly PostRef[]) => Promise<readonly PostCard[]>;
 }
 
 export interface BuiltHtmlArtifact {
@@ -98,6 +101,8 @@ export async function buildStaticSlideHtml(
   parser.end();
 
   const extracted = extractDeckFromAst(parser.getTree());
+  const postRefs = collectPostRefs(extracted.slides);
+  const posts = postRefs.length > 0 && opts.resolvePosts ? await opts.resolvePosts(postRefs) : [];
   const title = extracted.title ?? "Generated Presentation";
   const script = inlineScript(viewer.js);
   const scriptHash = btoa(String.fromCharCode(...(await sha256(script))));
@@ -105,7 +110,7 @@ export async function buildStaticSlideHtml(
   const data: ExportData = {
     jsx: jsxSource,
     allowedImageHosts: opts.allowedImageHosts,
-    posts: opts.posts?.length ? opts.posts : undefined,
+    posts: posts.length > 0 ? posts : undefined,
   };
 
   const html = `<!doctype html>

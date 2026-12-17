@@ -60,8 +60,10 @@ GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts）を�
 - **Workers AI 次回入力候補**: `cloudflare.config.ts` の `bindings.ai()` 経由で会話文脈から次回入力候補チップを提案します（`env.AI` 未接続環境では静的フォールバックに安全に降格し、クリックしてもドラフト入力のみで自動実行しません）。
 - **⚡ クイック修正（Fast-path）**: 軽い修正は GitHub Actions を起動せず、Worker が直接モデル（既定は Workers AI、任意で Gemini）を呼んで数秒で返します。詳細は下の「[⚡ クイック修正](#-クイック修正fast-path)」を参照してください。
 - **X の投稿（`<Post url>`）は文字の札として描く**: 部品一覧の `Post` は、X の投稿を本文・投稿者・日付の札にします。X の `widgets.js` は使いません（プレビューの iframe は `connect-src 'none'`、書き出した HTML は `default-src 'none'` のままです）。本文は Worker が X の公開 oEmbed（`https://publish.x.com/oembed`、鍵なし、`omit_script=1&dnt=true&hide_thread=1&hide_media=1`）から取り、返ってきた `<blockquote>` を workerd の `HTMLRewriter` で読んで文字だけにします（`blockquote > p` の本文と末尾のリンクの日付。HTML はページに入れません）。URL は `https://(x|twitter).com/<user>/status/<id>` だけを受け付け、1 デッキ 12 件まで、取れた札は isolate ごとに 1 時間覚えます。
-  - プレビュー: 会話画面が JSX から `<Post url>` を拾い、oRPC の `posts.resolve` で札を受け取って `MessagePort` の `posts` メッセージで iframe に渡します。届くまでと、削除・非公開などで取れない投稿は、`@ユーザー名` と「x.com で開く」リンクだけの札です。
-  - 書き出し（HTML ダウンロード・確定保存）: Worker が書き出しのときに読み、札をファイルの JSON に入れるので、開いても X へは通信しません。
+  - プレビュー: iframe が描いたデッキの構文木から、実際に描く `<Post>` だけを拾って（`<Code>` や `<Stat>` の中のものは文字として描くので拾わない）`posts.wanted` で会話画面に伝え、会話画面が oRPC の `posts.resolve` で札を受け取って `posts` で iframe に返します。レイアウト計測も札を受け取ってから測り直します。Worker への要求が失敗したときと、X が一時的に答えなかったとき（通信失敗・429・5xx。Worker は `retry` で返す）は、デッキが投稿を含む間だけ 15 秒後にもう一度取りに行きます。削除・非公開の投稿は取りに行き直しません。届くまでと、削除・非公開などで取れない投稿は、`@ユーザー名` と「x.com で開く」リンクだけの札です。
+  - 「x.com で開く」: プレビューの iframe は `allow-popups` を持たないので、iframe は `post.open` で会話画面に頼み、会話画面が URL を検査し直して `noopener` で開きます。
+  - 札の本文は 10 行で打ち切り、空行の連続は 1 行にまとめます（改行の多い投稿で投稿者の行がスライドからはみ出さないように）。oEmbed の応答はストリームで読み、64 KiB を超えた時点で読むのをやめます。
+  - 書き出し（HTML ダウンロード・確定保存）: Worker が書き出しのときに同じ構文木から拾って読み、札をファイルの JSON に入れるので、開いても X へは通信しません。
 - **プロンプト / スライド比較（`/compare`）**: 2 つのプロンプト案と JSX を左右の隔離 `SlidePreviewFrame` で同時描画し、`ingenui` パーサーでスライド枚数・見出し・JSX エラー差分を比較します。
 
 ## ⚡ クイック修正（Fast-path）

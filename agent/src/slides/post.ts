@@ -36,19 +36,3 @@ export function parsePostUrl(raw: unknown): PostRef | null {
   const [, handle, id] = match;
   return { id, handle, url: `https://x.com/${handle}/status/${id}` };
 }
-
-const POST_ELEMENT_URL = /<Post\b[^>]*?\burl=\{?\s*(["'])([^"'\n]{1,300})\1/g;
-
-/**
- * The posts a deck's JSX names in `<Post url>`, once each, in order. Only closed attribute values
- * count, so a URL still streaming in is not resolved half-written.
- */
-export function findPostRefs(jsx: string): PostRef[] {
-  const refs = new Map<string, PostRef>();
-  for (const match of jsx.matchAll(POST_ELEMENT_URL)) {
-    const ref = parsePostUrl(match[2]);
-    if (ref && !refs.has(ref.id)) refs.set(ref.id, ref);
-    if (refs.size >= MAX_POSTS_PER_DECK) break;
-  }
-  return [...refs.values()];
-}
