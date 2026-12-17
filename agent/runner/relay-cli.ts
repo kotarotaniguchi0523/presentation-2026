@@ -1,5 +1,5 @@
 import { fetchGitHubActionsOidcToken, startHostRelay } from "./relay";
-import { DEFAULT_CLAUDE_CONFIG_DIR, sessionUrlFromWorkerWsUrl } from "./session-checkpoint";
+import { DEFAULT_PI_SESSION_DIR, sessionUrlFromWorkerWsUrl } from "./session-checkpoint";
 
 async function main(): Promise<void> {
   const workerWsUrl = process.env.WORKER_WS_URL;
@@ -25,7 +25,7 @@ async function main(): Promise<void> {
     attempt: Number.isSafeInteger(attempt) && attempt > 0 ? attempt : 1,
     getOidcToken,
     session: {
-      dir: process.env.CLAUDE_CONFIG_DIR ?? DEFAULT_CLAUDE_CONFIG_DIR,
+      dir: process.env.GH_AW_PI_SESSION_DIR ?? DEFAULT_PI_SESSION_DIR,
       endpoint: { url: sessionUrlFromWorkerWsUrl(workerWsUrl), getOidcToken },
     },
   });

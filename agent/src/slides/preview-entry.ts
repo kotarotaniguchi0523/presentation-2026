@@ -55,6 +55,12 @@ const controller = mountStreamingDeck(root, {
     emitDeckState(state);
     measurer.update(controller.getSlides());
   },
+  onPostRefs(refs) {
+    postToHost({ channel: PREVIEW_CHANNEL, type: "posts.wanted", urls: refs.map((r) => r.url) });
+  },
+  openPost(url) {
+    postToHost({ channel: PREVIEW_CHANNEL, type: "post.open", url });
+  },
 });
 
 function handleHostPayload(data: unknown): void {
@@ -89,6 +95,10 @@ function handleHostPayload(data: unknown): void {
       else if (msg.action === "next") controller.move(1);
       else if (msg.action === "overview") controller.toggleOverview();
       else if (msg.action === "goto" && msg.index !== undefined) controller.goTo(msg.index);
+      break;
+    case "posts":
+      controller.setPosts(msg.posts);
+      measurer.setPosts(msg.posts);
       break;
   }
 }

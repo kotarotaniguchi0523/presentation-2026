@@ -7,43 +7,49 @@ import { findCredential } from "./redact";
 import {
   MAX_SESSION_CHECKPOINT_BYTES,
   SESSION_BYTES_HEADER,
+  SESSION_FORMAT,
+  SESSION_FORMAT_HEADER,
   SESSION_SHA256_HEADER,
 } from "../src/protocol";
 
 /**
- * Claude Code's session checkpoint, kept in the conversation's Durable Object between runs.
+ * Pi's session checkpoint, kept in the conversation's Durable Object between runs.
  *
  * Both ends run on the host, outside the AWF sandbox: the relay captures the session when the
- * bridge reports Claude has exited, and a pre-agent step restores it before the bridge starts.
+ * bridge reports Pi has exited, and a pre-agent step restores it before the bridge starts.
  * The session directory is under /tmp/gh-aw, which the sandbox mounts read-write, so whatever is
  * in it was written by sandboxed code and is checked before it leaves the runner.
+ *
+ * The directory holds `session.json`, naming the session to resume, and Pi's own session
+ * directory `sessions/`, where Pi writes a session as `<timestamp>_<id>.jsonl`.
  */
 
 const SessionIdSchema = v.pipe(v.string(), v.uuid());
 
 const SessionSelectorFileSchema = v.object({
   version: v.literal(1),
-  engine: v.literal("claude"),
+  engine: v.literal("pi"),
   id: SessionIdSchema,
 });
 
-/** Claude Code's config dir in the workflow (`CLAUDE_CONFIG_DIR` there says the same). */
-export const DEFAULT_CLAUDE_CONFIG_DIR = "/tmp/gh-aw/agent/claude-session/claude";
+/** The session directory in the workflow (`GH_AW_PI_SESSION_DIR` there says the same). */
+export const DEFAULT_PI_SESSION_DIR = "/tmp/gh-aw/agent/pi-session";
 
 /** The file in the session directory naming the session to resume (written by the bridge). */
 const SESSION_SELECTOR_FILE = "session.json";
 
-/**
- * Directories of Claude Code's config dir that hold a session's state. Only entries whose path
- * names the session are kept (`projects/<cwd>/<id>.jsonl`, `projects/<cwd>/<id>/…`,
- * `tasks/<id>/…`, `todos/<id>-…`), so sessions other than the one resumed never pile up.
- */
-const SESSION_ROOTS = ["projects", "tasks", "todos"] as const;
+/** Pi's `--session-dir`, inside the session directory. Only the resumed session's file is kept. */
+export const PI_SESSIONS_DIR = "sessions";
+
+/** A file name Pi gives a session in its session directory. */
+const SESSION_FILE_NAME = /^[A-Za-z0-9._-]+\.jsonl$/;
 
 /** Uncompressed, a session larger than this is not kept (nor restored). */
 export const MAX_SESSION_RAW_BYTES = 64 * 1024 * 1024;
 
-const ARCHIVE_MAGIC = Buffer.from("claude-session-v1\n");
+const ARCHIVE_MAGIC = Buffer.from(`${SESSION_FORMAT}\n`);
+/** What the Claude Code runner wrote before the move to Pi. */
+const LEGACY_ARCHIVE_MAGIC = Buffer.from("claude-session-v1\n");
 
 /** The session id `session.json` names, if any; throws when the file is not one the bridge wrote. */
 export function readSessionId(sessionDir: string): string | undefined {
@@ -55,27 +61,39 @@ export function readSessionId(sessionDir: string): string | undefined {
 function parseSessionSelector(text: string): string {
   const parsed = v.safeParse(SessionSelectorFileSchema, JSON.parse(text));
   if (!parsed.success) {
-    throw new Error("Invalid Claude session.json");
+    throw new Error("Invalid Pi session.json");
   }
   return parsed.output.id;
-}
-
-export function isSessionId(value: unknown): value is string {
-  return v.is(SessionIdSchema, value);
 }
 
 /** Name `sessionId` as the session to resume (atomically: a reader never sees half a file). */
 export function writeSessionId(sessionDir: string, sessionId: string): void {
   if (!v.safeParse(SessionIdSchema, sessionId).success) {
-    throw new Error(`Refusing to save non-UUID Claude session ID: ${sessionId}`);
+    throw new Error(`Refusing to save non-UUID Pi session ID: ${sessionId}`);
   }
   fs.mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
   const tmp = path.join(sessionDir, `session-${randomUUID()}.tmp`);
-  fs.writeFileSync(tmp, `${JSON.stringify({ version: 1, engine: "claude", id: sessionId })}\n`, {
+  fs.writeFileSync(tmp, `${JSON.stringify({ version: 1, engine: "pi", id: sessionId })}\n`, {
     mode: 0o600,
     flag: "wx",
   });
   fs.renameSync(tmp, path.join(sessionDir, SESSION_SELECTOR_FILE));
+}
+
+/**
+ * The file of session `sessionId` in Pi's session directory, if there is one. Pi names it
+ * `<timestamp>_<id>.jsonl`; a second one for the same id is refused, since either could be resumed.
+ */
+export function findSessionFile(sessionDir: string, sessionId: string): string | undefined {
+  const dir = path.join(sessionDir, PI_SESSIONS_DIR);
+  if (!fs.existsSync(dir)) return undefined;
+  const matches = fs.readdirSync(dir).filter((name) => isTranscriptName(name, sessionId));
+  if (matches.length > 1) {
+    throw new Error(
+      `Pi's session directory holds ${matches.length} files for session ${sessionId}`,
+    );
+  }
+  return matches[0] && path.join(dir, matches[0]);
 }
 
 /** Why a session is not kept. Each refusal recurs on every later save, so the checkpoint is dropped. */
@@ -170,7 +188,7 @@ function serialize(files: Array<{ path: string; data: Buffer }>): Buffer {
 }
 
 /**
- * Read the session `sessionDir` holds into a gzipped archive. Called the moment Claude has exited:
+ * Read the session `sessionDir` holds into a gzipped archive. Called the moment Pi has exited:
  * once the agent step ends, gh-aw's secret redaction rewrites the files under /tmp/gh-aw in place.
  */
 export function captureSessionCheckpoint(
@@ -184,7 +202,7 @@ export function captureSessionCheckpoint(
       throw new Refusal("session_checkpoint_unsafe", "The session directory is not a directory");
     }
     const relatives: string[] = [];
-    for (const name of [SESSION_SELECTOR_FILE, ...SESSION_ROOTS]) {
+    for (const name of [SESSION_SELECTOR_FILE, PI_SESSIONS_DIR]) {
       if (fs.lstatSync(path.join(sessionDir, name), { throwIfNoEntry: false })) {
         walk(sessionDir, name, relatives);
       }
@@ -198,10 +216,10 @@ export function captureSessionCheckpoint(
     if (!sessionId) return { kind: "none" };
 
     const kept = relatives.filter(
-      (rel) => rel === SESSION_SELECTOR_FILE || rel.includes(sessionId),
+      (rel) => rel === SESSION_SELECTOR_FILE || isTranscriptOf(rel, sessionId),
     );
-    // Claude names its session before it writes any of it: without the transcript there is
-    // nothing to resume, and `--resume` would fail every later run the same way.
+    // The bridge names the session before Pi writes any of it (Pi writes the file once the first
+    // reply is in): without it there is nothing to resume, and every later run would fail the same way.
     if (!kept.some((rel) => isTranscriptOf(rel, sessionId))) {
       throw new Refusal(
         "session_checkpoint_incomplete",
@@ -242,19 +260,25 @@ export function sha256Hex(data: Uint8Array): string {
   return createHash("sha256").update(data).digest("hex");
 }
 
-/** Claude Code's transcript of a session: `projects/<cwd>/<id>.jsonl`. */
-function isTranscriptOf(rel: string, sessionId: string): boolean {
-  return rel.startsWith("projects/") && rel.endsWith(`/${sessionId}.jsonl`);
+/** A file name Pi gives session `sessionId`: `<timestamp>_<id>.jsonl`. */
+function isTranscriptName(name: string, sessionId: string): boolean {
+  return SESSION_FILE_NAME.test(name) && name.endsWith(`_${sessionId}.jsonl`);
 }
 
-/** A path from an archive, accepted only when it stays inside one of the session's own roots. */
+/** Pi's file of a session: `sessions/<timestamp>_<id>.jsonl`. */
+function isTranscriptOf(rel: string, sessionId: string): boolean {
+  const parts = rel.split("/");
+  return (
+    parts.length === 2 && parts[0] === PI_SESSIONS_DIR && isTranscriptName(parts[1]!, sessionId)
+  );
+}
+
+/** A path from an archive, accepted only when it is `session.json` or a file Pi names a session. */
 function isSessionPath(rel: string): boolean {
   const parts = rel.split("/");
-  if (parts.some((part) => part === "" || part === "." || part === ".." || part.includes("\\"))) {
-    return false;
-  }
   return (
-    rel === SESSION_SELECTOR_FILE || (parts.length > 1 && SESSION_ROOTS.some((r) => r === parts[0]))
+    rel === SESSION_SELECTOR_FILE ||
+    (parts.length === 2 && parts[0] === PI_SESSIONS_DIR && SESSION_FILE_NAME.test(parts[1]!))
   );
 }
 
@@ -263,14 +287,20 @@ interface SessionFile {
   data: Buffer;
 }
 
+/** A checkpoint the Claude Code runner saved before the move to Pi: Pi cannot resume it. */
+class LegacyCheckpoint extends Error {}
+
 /**
  * The files an archive made by `captureSessionCheckpoint` holds, refusing one that is damaged,
  * strays outside the session's roots, or holds no transcript of the session it names.
  */
 function readSessionArchive(archive: Uint8Array): SessionFile[] {
   const raw = gunzipSync(archive, { maxOutputLength: MAX_SESSION_RAW_BYTES + 1024 * 1024 });
+  if (raw.subarray(0, LEGACY_ARCHIVE_MAGIC.byteLength).equals(LEGACY_ARCHIVE_MAGIC)) {
+    throw new LegacyCheckpoint("The stored checkpoint is a Claude Code session from before Pi");
+  }
   if (!raw.subarray(0, ARCHIVE_MAGIC.byteLength).equals(ARCHIVE_MAGIC)) {
-    throw new Error("Not a Claude session checkpoint");
+    throw new Error("Not a Pi session checkpoint");
   }
   const files: SessionFile[] = [];
   let offset = ARCHIVE_MAGIC.byteLength;
@@ -288,8 +318,9 @@ function readSessionArchive(archive: Uint8Array): SessionFile[] {
   // session.json must name a session whose transcript the archive holds: nothing else resumes.
   const selector = files.find((file) => file.path === SESSION_SELECTOR_FILE);
   const sessionId = selector && parseSessionSelector(selector.data.toString("utf8"));
-  if (!sessionId || !files.some((file) => isTranscriptOf(file.path, sessionId))) {
-    throw new Error("Session checkpoint holds no transcript of the session it names");
+  const transcripts = sessionId ? files.filter((file) => isTranscriptOf(file.path, sessionId)) : [];
+  if (transcripts.length !== 1) {
+    throw new Error("Session checkpoint holds no single transcript of the session it names");
   }
   return files;
 }
@@ -397,6 +428,7 @@ export async function saveSessionCheckpoint(
           method: "PUT",
           headers: {
             "Content-Type": "application/gzip",
+            [SESSION_FORMAT_HEADER]: SESSION_FORMAT,
             [SESSION_SHA256_HEADER]: captured.sha256,
             [SESSION_BYTES_HEADER]: String(captured.archive.byteLength),
           },
@@ -474,14 +506,15 @@ async function downloadSessionArchive(
 }
 
 /**
- * Restore the conversation's checkpoint into `sessionDir` before Claude starts. Returns whether
- * there was one; throws when there is one that could not be restored, which fails the run rather
- * than let Claude start a session unrelated to the conversation.
+ * Restore the conversation's checkpoint into `sessionDir` before Pi starts. Returns whether there
+ * was one ("legacy": a Claude Code one from before Pi, dropped so Pi starts a new session); throws
+ * when there is one that could not be restored, which fails the run rather than let Pi start a
+ * session unrelated to the conversation.
  */
 export async function restoreSessionCheckpoint(
   sessionDir: string,
   endpoint: CheckpointEndpoint,
-): Promise<"restored" | "none"> {
+): Promise<"restored" | "none" | "legacy"> {
   let files: SessionFile[];
   try {
     const archive = await downloadSessionArchive(endpoint);
@@ -489,9 +522,16 @@ export async function restoreSessionCheckpoint(
     try {
       files = readSessionArchive(archive);
     } catch (err) {
+      if (err instanceof LegacyCheckpoint) throw err;
       throw new DamagedCheckpoint((err as Error).message);
     }
   } catch (err) {
+    // The Worker serves none of these (it knows their format), but an older Worker would: nothing
+    // in the run depends on a session that never existed for Pi, so it starts a new one.
+    if (err instanceof LegacyCheckpoint) {
+      await request(endpoint, { method: "DELETE" }, transient).catch(() => undefined);
+      return "legacy";
+    }
     if (!(err instanceof DamagedCheckpoint)) throw err;
     // One that cannot be restored never will be: drop it, so the next run starts a new session
     // (and is handed the deck) rather than fail the same way until the checkpoint expires.

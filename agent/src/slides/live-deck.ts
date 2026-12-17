@@ -8,11 +8,13 @@ import {
 import { Deck, flushSync, render, slide, type SlideComponent } from "suraido.js";
 import { jsx } from "suraido.js/jsx-runtime";
 import {
+  collectPostRefs,
   extractDeckFromAst,
   getSlidePath,
   renderSlideNodeToSuraido,
   type AdapterOptions,
 } from "./adapter";
+import type { PostCard, PostRef } from "./post";
 import { createSlideSchemaChecks, type AllowedTheme } from "./schema";
 import { applyThemeTokensToRoot } from "./themes";
 
@@ -71,6 +73,8 @@ export interface StreamingDeckController {
   goTo(index: number, step?: number): void;
   move(dir: 1 | -1): void;
   toggleOverview(): void;
+  /** Cards for the X posts the deck names; every slide is drawn again with them. */
+  setPosts(posts: readonly PostCard[]): void;
   /** Current observable state of the single Deck. */
   getState(): LiveDeckState;
   /** The current slide AST nodes (same array until the AST changes). */
@@ -93,9 +97,27 @@ export interface StreamingDeckController {
  */
 export function mountStreamingDeck(
   container: HTMLElement,
-  opts: AdapterOptions & { onStateChange?: (state: LiveDeckState) => void } = {},
+  opts: AdapterOptions & {
+    onStateChange?: (state: LiveDeckState) => void;
+    /** The X posts the slides name, each time that list changes (see collectPostRefs). */
+    onPostRefs?: (refs: PostRef[]) => void;
+  } = {},
 ): StreamingDeckController {
   const checks = createSlideSchemaChecks();
+  const renderOpts: AdapterOptions = {
+    allowedImageHosts: opts.allowedImageHosts,
+    posts: opts.posts,
+    openPost: opts.openPost,
+  };
+  let postRefsKey = "";
+  const notifyPostRefs = (): void => {
+    if (!opts.onPostRefs) return;
+    const refs = collectPostRefs(currentSlides);
+    const key = refs.map((ref) => ref.id).join(",");
+    if (key === postRefsKey) return;
+    postRefsKey = key;
+    opts.onPostRefs(refs);
+  };
   let revision = 0;
   let finalized = false;
   let theme: AllowedTheme = "olivia";
@@ -129,7 +151,7 @@ export function mountStreamingDeck(
         slotUpdaters.get(slotIndex)?.delete(update);
       });
 
-      return () => renderSlideNodeToSuraido(currentSlides[slotIndex], opts);
+      return () => renderSlideNodeToSuraido(currentSlides[slotIndex], renderOpts);
     });
 
     slotComponents[slotIndex] = Comp;
@@ -197,6 +219,7 @@ export function mountStreamingDeck(
 
     const prevSlides = currentSlides;
     currentSlides = extracted.slides;
+    notifyPostRefs();
 
     const targetCount = Math.max(1, currentSlides.length);
     const activeSlides: SlideComponent[] = [];
@@ -269,6 +292,7 @@ export function mountStreamingDeck(
       createFreshParser();
       // Keep the single Deck alive; refresh slot 0 to waiting state until new slides stream in
       resetToPlaceholder();
+      notifyPostRefs();
       emitState();
     },
     loadSnapshot(nextRevision: number, jsxText: string, isFinalized: boolean): void {
@@ -289,6 +313,7 @@ export function mountStreamingDeck(
         }
       } else {
         resetToPlaceholder();
+        notifyPostRefs();
       }
       emitState();
     },
@@ -301,6 +326,14 @@ export function mountStreamingDeck(
     },
     toggleOverview(): void {
       deckComp.show(!deckComp.state.over);
+      emitState();
+    },
+    setPosts(posts: readonly PostCard[]): void {
+      renderOpts.posts = new Map(posts.map((post) => [post.id, post]));
+      for (const updaters of slotUpdaters.values()) {
+        for (const fn of [...updaters]) fn();
+      }
+      flushSync();
       emitState();
     },
     getState,

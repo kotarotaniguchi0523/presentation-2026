@@ -7,6 +7,7 @@ import {
   RepoFullNameSchema,
   TargetRepoEntrySchema,
   ViewContextSchema,
+  isResumableCheckpoint,
   isRunStreaming,
   makeConversationId,
   type RunRef,
@@ -14,19 +15,24 @@ import {
 } from "../protocol";
 import type { ConversationSessionDO } from "../session/session-do";
 import { compareSlideDecks } from "../slides/compare";
+import { MAX_POSTS_PER_DECK, parsePostUrl, type PostRef } from "../slides/post";
 import type { AccessIdentity } from "./auth";
 import { buildHtmlExport } from "./export-viewer";
 import { withCurrentDeck } from "./fast-path/deck-sync";
 import {
+  DEFAULT_CLAUDE_MODEL,
   DEFAULT_GEMINI_MODEL,
   DEFAULT_WORKERS_AI_MODEL,
+  createClaudeProvider,
   createGeminiProvider,
   createWorkersAiProvider,
+  type ClaudeCredential,
   type FastPathProvider,
 } from "./fast-path/providers";
 import { runQuickEdit, type QuickEditFailure } from "./fast-path/quick-edit";
 import type { GitHubClient } from "./github";
 import { suggestNextPrompts } from "./suggestions";
+import { resolvePostCards } from "./x-posts";
 
 export interface WorkerEnv {
   CONVERSATION_SESSION: DurableObjectNamespace<ConversationSessionDO>;
@@ -51,6 +57,13 @@ export interface WorkerEnv {
    * there would make every deploy require it); unset leaves Gemini off.
    */
   GEMINI_API_KEY?: string;
+  /** Claude model for quick edits when CLAUDE is bound (default: DEFAULT_CLAUDE_MODEL). */
+  FAST_PATH_CLAUDE_MODEL?: string;
+  /**
+   * The Anthropic federated credential binding, declared in cloudflare.config.ts only when the
+   * Anthropic federation rule's IDs are set at deploy; unbound leaves Claude off.
+   */
+  CLAUDE?: ClaudeCredential;
 }
 
 export interface OrpcContext {
@@ -85,7 +98,7 @@ const QuickEditInputSchema = v.object({
   messageId: NonEmptyIdSchema,
   viewContext: v.optional(ViewContextSchema),
   scope: v.optional(v.picklist(["slide", "deck"])),
-  provider: v.optional(v.picklist(["workers-ai", "gemini"])),
+  provider: v.optional(v.picklist(["workers-ai", "gemini", "claude"])),
 });
 
 const NextSuggestionsInputSchema = v.object({
@@ -104,6 +117,24 @@ const PromptCandidateSchema = v.object({
 const CompareDecksInputSchema = v.object({
   left: PromptCandidateSchema,
   right: PromptCandidateSchema,
+});
+
+const ResolvePostsInputSchema = v.object({
+  urls: v.pipe(
+    v.array(
+      v.pipe(
+        v.string(),
+        v.maxLength(300),
+        v.rawTransform(({ dataset, addIssue, NEVER }) => {
+          const ref = parsePostUrl(dataset.value);
+          if (ref) return ref;
+          addIssue({ message: "Not an X post URL" });
+          return NEVER;
+        }),
+      ),
+    ),
+    v.maxLength(MAX_POSTS_PER_DECK),
+  ),
 });
 
 function parseAllowedRepos(raw: string | undefined): Set<string> {
@@ -297,8 +328,17 @@ export const QUICK_EDIT_ERROR_STATUS: Record<
 
 function fastPathProvider(
   env: WorkerEnv,
-  requested: "workers-ai" | "gemini" | undefined,
+  requested: "workers-ai" | "gemini" | "claude" | undefined,
 ): FastPathProvider {
+  if (requested === "claude") {
+    if (!env.CLAUDE) {
+      throw new ORPCError("BAD_REQUEST", {
+        message: "Claude is not configured on this Worker",
+        data: { error: "claude_not_configured" },
+      });
+    }
+    return createClaudeProvider(env.CLAUDE, env.FAST_PATH_CLAUDE_MODEL || DEFAULT_CLAUDE_MODEL);
+  }
   if (requested === "gemini") {
     if (!env.GEMINI_API_KEY) {
       throw new ORPCError("BAD_REQUEST", {
@@ -335,6 +375,9 @@ export const appRouter = {
           workersAiModel: context.env.FAST_PATH_MODEL || DEFAULT_WORKERS_AI_MODEL,
           geminiModel: context.env.GEMINI_API_KEY
             ? context.env.FAST_PATH_GEMINI_MODEL || DEFAULT_GEMINI_MODEL
+            : null,
+          claudeModel: context.env.CLAUDE
+            ? context.env.FAST_PATH_CLAUDE_MODEL || DEFAULT_CLAUDE_MODEL
             : null,
         },
       };
@@ -392,8 +435,9 @@ export const appRouter = {
         orThrowNotFound(await stub.getState()),
       );
       // The run resumes the DO's checkpoint, if there is one: hand it the deck when its session
-      // has not seen it (quick edits since the checkpoint, or no session to resume at all).
-      const gap = !state.lastCheckpoint
+      // has not seen it (quick edits since the checkpoint, or no session to resume at all, a
+      // Claude Code one from before Pi included).
+      const gap = !isResumableCheckpoint(state.lastCheckpoint)
         ? "unrestored"
         : state.deckEditedSinceCheckpoint
           ? "edited"
@@ -568,6 +612,15 @@ export const appRouter = {
   suggestions: {
     next: authed.input(NextSuggestionsInputSchema).handler(async ({ input, context }) => {
       return suggestNextPrompts(input, context.env.AI);
+    }),
+  },
+
+  posts: {
+    /** Text cards for the X posts a deck names, read from X's oEmbed (see x-posts.ts). */
+    resolve: authed.input(ResolvePostsInputSchema).handler(async ({ input }) => {
+      const refs: PostRef[] = input.urls;
+      const { cards, retry } = await resolvePostCards(refs);
+      return { posts: cards, retry };
     }),
   },
 

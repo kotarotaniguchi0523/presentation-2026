@@ -5,9 +5,10 @@ import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
-  DEFAULT_CLAUDE_CONFIG_DIR,
+  DEFAULT_PI_SESSION_DIR,
   MAX_SESSION_RAW_BYTES,
   captureSessionCheckpoint,
+  findSessionFile,
   readSessionId,
   restoreSessionArchive,
   restoreSessionCheckpoint,
@@ -21,11 +22,15 @@ import {
 import {
   MAX_SESSION_CHECKPOINT_BYTES,
   SESSION_BYTES_HEADER,
+  SESSION_FORMAT_HEADER,
   SESSION_SHA256_HEADER,
 } from "../src/protocol";
 
 const ID = "6f1c1e9e-3d0a-4b8e-9a77-0c1d2e3f4a5b";
 const OTHER = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+/** Pi's file of session ID, as Pi names it in its session directory. */
+const T = `sessions/2026-12-17T00-00-00-000Z_${ID}.jsonl`;
+const SELECTOR = JSON.stringify({ version: 1, engine: "pi", id: ID });
 
 const dirs: string[] = [];
 function tempDir(): string {
@@ -43,17 +48,12 @@ function write(root: string, rel: string, content: string | Buffer): void {
   fs.writeFileSync(file, content);
 }
 
-/** A Claude Code config dir laid out as Claude Code lays it out, with one other session in it. */
+/** A session directory laid out as the bridge and Pi lay it out, with one other session in it. */
 function sessionDir(): string {
-  const dir = path.join(tempDir(), "claude");
-  write(dir, "session.json", JSON.stringify({ version: 1, engine: "claude", id: ID }));
-  write(dir, `projects/-work/${ID}.jsonl`, '{"type":"user"}\n');
-  write(dir, `projects/-work/${ID}/subagents/agent-1.jsonl`, '{"type":"assistant"}\n');
-  write(dir, `projects/-work/${ID}/tool-results/r.txt`, "result");
-  write(dir, `tasks/${ID}/1.json`, "{}");
-  write(dir, `todos/${ID}-agent-${ID}.json`, "[]");
-  write(dir, `projects/-work/${OTHER}.jsonl`, "other session");
-  write(dir, `tasks/${OTHER}/1.json`, "{}");
+  const dir = path.join(tempDir(), "pi");
+  write(dir, "session.json", SELECTOR);
+  write(dir, T, '{"type":"session","version":3}\n');
+  write(dir, `sessions/2026-12-16T00-00-00-000Z_${OTHER}.jsonl`, "other session");
   write(dir, "settings.json", "{}");
   return dir;
 }
@@ -84,7 +84,7 @@ function archiveOf(captured: CapturedCheckpoint): Buffer {
 }
 
 /** A raw (uncompressed) archive in the checkpoint's format, for malformed-input tests. */
-function rawArchive(entries: Array<[string, string]>, magic = "claude-session-v1\n"): Buffer {
+function rawArchive(entries: Array<[string, string]>, magic = "pi-session-v1\n"): Buffer {
   const parts = [Buffer.from(magic)];
   for (const [name, data] of entries) {
     const header = Buffer.alloc(8);
@@ -102,7 +102,7 @@ describe("capturing the session", () => {
     const closed = vi.spyOn(fs, "closeSync");
     const captured = captureSessionCheckpoint(dir);
     // Every file it opened, it closed
-    expect(opened).toHaveBeenCalledTimes(6);
+    expect(opened).toHaveBeenCalledTimes(2);
     expect(closed.mock.calls.map(([fd]) => fd)).toEqual(
       opened.mock.results.map((r) => r.value as number),
     );
@@ -111,22 +111,19 @@ describe("capturing the session", () => {
     const archive = archiveOf(captured);
     expect(captured).toMatchObject({ kind: "archive", sha256: sha256Hex(archive) });
 
-    const restored = path.join(tempDir(), "restored", "claude");
+    const restored = path.join(tempDir(), "restored", "pi");
     restoreSessionArchive(archive, restored);
     expect(fs.statSync(restored).mode & 0o777).toBe(0o700);
     // Its parent is shared: the bridge writes slide-output next to it
     expect(fs.statSync(path.dirname(restored)).mode & 0o777).not.toBe(0o700);
     expect(filesUnder(restored)).toEqual({
-      "session.json": JSON.stringify({ version: 1, engine: "claude", id: ID }),
-      [`projects/-work/${ID}.jsonl`]: '{"type":"user"}\n',
-      [`projects/-work/${ID}/subagents/agent-1.jsonl`]: '{"type":"assistant"}\n',
-      [`projects/-work/${ID}/tool-results/r.txt`]: "result",
-      [`tasks/${ID}/1.json`]: "{}",
-      [`todos/${ID}-agent-${ID}.json`]: "[]",
+      "session.json": SELECTOR,
+      [T]: '{"type":"session","version":3}\n',
     });
     expect(readSessionId(restored)).toBe(ID);
+    expect(findSessionFile(restored, ID)).toBe(path.join(restored, T));
     expect(fs.statSync(path.join(restored, "session.json")).mode & 0o777).toBe(0o600);
-    expect(fs.statSync(path.join(restored, "projects")).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(path.join(restored, "sessions")).mode & 0o777).toBe(0o700);
   });
 
   it("has nothing to keep without a session directory or a session.json", () => {
@@ -134,33 +131,38 @@ describe("capturing the session", () => {
       kind: "none",
     });
     const dir = tempDir();
-    write(dir, `projects/-work/${ID}.jsonl`, "x");
+    write(dir, T, "x");
     expect(captureSessionCheckpoint(dir)).toEqual({ kind: "none" });
   });
 
   it("refuses a session whose transcript was never written: there is nothing to resume", () => {
     const dir = sessionDir();
-    fs.rmSync(path.join(dir, `projects/-work/${ID}.jsonl`));
+    fs.rmSync(path.join(dir, T));
     expect(captureSessionCheckpoint(dir)).toEqual({
       kind: "refused",
       code: "session_checkpoint_incomplete",
       message: `Session ${ID} has no transcript to resume`,
     });
-    // Its subagents' transcripts, or another directory's file of that name, are not it
-    write(dir, `tasks/-work/${ID}.jsonl`, "{}");
+    // A file in a directory of its own, or not named as Pi names one, is not it
+    write(dir, `sessions/nested/t_${ID}.jsonl`, "{}");
+    write(dir, `sessions/${ID}.jsonl`, "{}");
+    write(dir, `sessions/t_${ID}.json`, "{}");
     expect(captureSessionCheckpoint(dir).kind).toBe("refused");
-    write(dir, `projects/${ID}.jsonl`, "{}");
+    write(dir, `sessions/t_${ID}.jsonl`, "{}");
     expect(captureSessionCheckpoint(dir).kind).toBe("archive");
   });
 
   it("refuses a session.json the bridge did not write", () => {
     const dir = tempDir();
-    write(dir, "session.json", JSON.stringify({ version: 1, engine: "claude", id: "not-a-uuid" }));
+    write(dir, "session.json", JSON.stringify({ version: 1, engine: "pi", id: "not-a-uuid" }));
     expect(captureSessionCheckpoint(dir)).toEqual({
       kind: "refused",
       code: "session_checkpoint_unsafe",
-      message: "Invalid Claude session.json",
+      message: "Invalid Pi session.json",
     });
+    // A Claude Code one from before Pi names nothing Pi can resume
+    write(dir, "session.json", JSON.stringify({ version: 1, engine: "claude", id: ID }));
+    expect(captureSessionCheckpoint(dir)).toMatchObject({ code: "session_checkpoint_unsafe" });
     write(dir, "session.json", "{");
     expect(captureSessionCheckpoint(dir)).toMatchObject({
       kind: "refused",
@@ -172,22 +174,27 @@ describe("capturing the session", () => {
     const outside = path.join(tempDir(), "secret.txt");
     fs.writeFileSync(outside, "host file");
     const cases: Array<[string, (dir: string) => void]> = [
+      ["a linked file", (dir) => fs.symlinkSync(outside, path.join(dir, "sessions/x.jsonl"))],
       [
-        "a linked file",
-        (dir) => fs.symlinkSync(outside, path.join(dir, `projects/-work/${ID}/x.jsonl`)),
+        "a linked transcript",
+        (dir) => {
+          fs.rmSync(path.join(dir, T));
+          fs.symlinkSync(outside, path.join(dir, T));
+        },
       ],
       [
         "a linked root",
         (dir) => {
-          fs.rmSync(path.join(dir, "todos"), { recursive: true });
-          fs.symlinkSync(path.dirname(outside), path.join(dir, "todos"));
+          fs.cpSync(path.join(dir, "sessions"), path.join(dir, "real"), { recursive: true });
+          fs.rmSync(path.join(dir, "sessions"), { recursive: true });
+          fs.symlinkSync(path.join(dir, "real"), path.join(dir, "sessions"));
         },
       ],
       [
         "a dangling root",
         (dir) => {
-          fs.rmSync(path.join(dir, "tasks"), { recursive: true });
-          fs.symlinkSync(path.join(dir, "nowhere"), path.join(dir, "tasks"));
+          fs.rmSync(path.join(dir, "sessions"), { recursive: true });
+          fs.symlinkSync(path.join(dir, "nowhere"), path.join(dir, "sessions"));
         },
       ],
       [
@@ -212,7 +219,7 @@ describe("capturing the session", () => {
 
   it("refuses a session directory that is a link, and anything that is not a file", () => {
     const target = sessionDir();
-    const link = path.join(tempDir(), "claude");
+    const link = path.join(tempDir(), "pi");
     fs.symlinkSync(target, link);
     expect(captureSessionCheckpoint(link)).toEqual({
       kind: "refused",
@@ -221,17 +228,19 @@ describe("capturing the session", () => {
     });
 
     const dir = sessionDir();
-    const fifo = path.join(dir, `tasks/${ID}/pipe`);
+    const fifo = path.join(dir, T);
+    fs.rmSync(fifo);
     const { status } = spawnSync("mkfifo", [fifo]);
     expect(status).toBe(0);
     expect(captureSessionCheckpoint(dir)).toEqual({
       kind: "refused",
       code: "session_checkpoint_unsafe",
-      message: `Session path tasks/${ID}/pipe is not a regular file`,
+      message: `Session path ${T} is not a regular file`,
     });
   });
 
   it.each([
+    ["a Google API key", `AIza${"Sy_b2C3d-4".repeat(3)}e5F6g`],
     ["an Anthropic API key", `sk-ant-api03-${"A1b2_C3d-".repeat(10)}`],
     ["a GitHub token", `ghp_${"a1B2c3D4e5".repeat(3)}a1B2c3`],
     ["a GitHub token", `ghs_${"Z".repeat(36)}`],
@@ -250,11 +259,11 @@ describe("capturing the session", () => {
     ["a private key", "-----BEGIN PRIVATE KEY-----"], // betterleaks:allow (fixture)
   ])("refuses a session holding %s", (kind, credential) => {
     const dir = sessionDir();
-    write(dir, `tasks/${ID}/1.json`, JSON.stringify({ text: `see ${credential} here` }));
+    write(dir, T, `${JSON.stringify({ text: `see ${credential} here` })}\n`);
     expect(captureSessionCheckpoint(dir)).toEqual({
       kind: "refused",
       code: "session_checkpoint_contains_credential",
-      message: `Session file tasks/${ID}/1.json contains ${kind}`,
+      message: `Session file ${T} contains ${kind}`,
     });
   });
 
@@ -263,6 +272,7 @@ describe("capturing the session", () => {
     ["a token one character short", `ghp_${"a".repeat(35)}`],
     ["an unrecognized prefix", `ghx_${"a".repeat(36)}`],
     ["an Anthropic-looking key too short", `sk-ant-api03-${"a".repeat(19)}`],
+    ["a Google-looking key too short", `AIza${"a".repeat(34)}`],
     ["two JWT-looking segments", `eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJyZXBvIn0`],
     ["jwt.io's example token", jwt({ sub: "1234567890", name: "John Doe", iat: 1516239022 })],
     ["a token from another issuer", jwt({ iss: "https://accounts.example.com" })],
@@ -275,14 +285,14 @@ describe("capturing the session", () => {
     ["a public key", "-----BEGIN PUBLIC KEY-----"],
   ])("keeps a session holding only %s", (_label, text) => {
     const dir = sessionDir();
-    write(dir, `projects/-work/${ID}.jsonl`, `${JSON.stringify({ text })}\n`);
+    write(dir, T, `${JSON.stringify({ text })}\n`);
     expect(captureSessionCheckpoint(dir).kind).toBe("archive");
   });
 
   it("finds a credential at the start of a line in the JSONL transcript", () => {
     const dir = sessionDir();
     const token = `ghp_${"a1B2c3D4e5".repeat(3)}a1B2c3`;
-    write(dir, `projects/-work/${ID}.jsonl`, `${JSON.stringify({ content: `.env:\n${token}` })}\n`);
+    write(dir, T, `${JSON.stringify({ content: `.env:\n${token}` })}\n`);
     expect(captureSessionCheckpoint(dir)).toMatchObject({
       kind: "refused",
       code: "session_checkpoint_contains_credential",
@@ -291,26 +301,18 @@ describe("capturing the session", () => {
 
   it("looks only at the resumed session's files", () => {
     const dir = sessionDir();
-    write(dir, `tasks/${OTHER}/1.json`, `ghs_${"Z".repeat(36)}`);
+    write(dir, `sessions/2026-12-16T00-00-00-000Z_${OTHER}.jsonl`, `ghs_${"Z".repeat(36)}`);
+    write(dir, "settings.json", `ghs_${"Z".repeat(36)}`);
     expect(captureSessionCheckpoint(dir).kind).toBe("archive");
   });
 
   it("refuses a session over the raw size limit, and keeps one exactly at it", () => {
     expect(MAX_SESSION_RAW_BYTES).toBe(64 * 1024 * 1024);
     const dir = sessionDir();
-    const keptSoFar = [
-      "session.json",
-      `projects/-work/${ID}.jsonl`,
-      `projects/-work/${ID}/subagents/agent-1.jsonl`,
-      `projects/-work/${ID}/tool-results/r.txt`,
-      `tasks/${ID}/1.json`,
-      `todos/${ID}-agent-${ID}.json`,
-    ]
-      .map((rel) => fs.statSync(path.join(dir, rel)).size)
-      .reduce((a, b) => a + b, 0);
-    write(dir, `projects/-work/${ID}/big.bin`, Buffer.alloc(MAX_SESSION_RAW_BYTES - keptSoFar));
+    const selector = fs.statSync(path.join(dir, "session.json")).size;
+    write(dir, T, Buffer.alloc(MAX_SESSION_RAW_BYTES - selector));
     expect(captureSessionCheckpoint(dir).kind).toBe("archive");
-    write(dir, `projects/-work/${ID}/big.bin`, Buffer.alloc(MAX_SESSION_RAW_BYTES - keptSoFar + 1));
+    write(dir, T, Buffer.alloc(MAX_SESSION_RAW_BYTES - selector + 1));
     expect(captureSessionCheckpoint(dir)).toEqual({
       kind: "refused",
       code: "session_checkpoint_too_large",
@@ -327,7 +329,7 @@ describe("capturing the session", () => {
     const noise = Buffer.alloc(MAX_SESSION_CHECKPOINT_BYTES);
     for (let i = 0; i < noise.length; i += 4)
       noise.writeUInt32LE((Math.random() * 2 ** 32) >>> 0, i);
-    write(dir, `projects/-work/${ID}/noise.bin`, noise);
+    write(dir, T, noise);
     const captured = captureSessionCheckpoint(dir);
     expect(captured).toMatchObject({
       kind: "refused",
@@ -385,7 +387,7 @@ describe("capturing the session", () => {
     ],
   ])("refuses a file swapped for %s after it was walked", (_label, swap, reason) => {
     const dir = sessionDir();
-    const target = path.join(dir, `projects/-work/${ID}.jsonl`);
+    const target = path.join(dir, T);
     const original = fs.openSync;
     const open = vi.spyOn(fs, "openSync").mockImplementation(((
       file: fs.PathLike,
@@ -402,7 +404,7 @@ describe("capturing the session", () => {
       expect(captureSessionCheckpoint(dir)).toEqual({
         kind: "refused",
         code: "session_checkpoint_unsafe",
-        message: `Session path projects/-work/${ID}.jsonl ${reason}`,
+        message: `Session path ${T} ${reason}`,
       });
     } finally {
       open.mockRestore();
@@ -412,12 +414,10 @@ describe("capturing the session", () => {
 
 describe("the session selector file", () => {
   it("names the session to resume, written whole, in a directory it creates", () => {
-    const dir = path.join(tempDir(), "deep", "claude");
+    const dir = path.join(tempDir(), "deep", "pi");
     writeSessionId(dir, ID);
     expect(readSessionId(dir)).toBe(ID);
-    expect(fs.readFileSync(path.join(dir, "session.json"), "utf8")).toBe(
-      `${JSON.stringify({ version: 1, engine: "claude", id: ID })}\n`,
-    );
+    expect(fs.readFileSync(path.join(dir, "session.json"), "utf8")).toBe(`${SELECTOR}\n`);
     expect(fs.statSync(path.join(dir, "session.json")).mode & 0o777).toBe(0o600);
     expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
     // Replaced, never written into: no temporary file is left behind
@@ -427,26 +427,39 @@ describe("the session selector file", () => {
   });
 
   it("refuses an id that is not a UUID, and reads none when there is no file", () => {
-    const dir = path.join(tempDir(), "claude");
+    const dir = path.join(tempDir(), "pi");
     expect(() => writeSessionId(dir, "../../x")).toThrow(
-      "Refusing to save non-UUID Claude session ID: ../../x",
+      "Refusing to save non-UUID Pi session ID: ../../x",
     );
     expect(readSessionId(dir)).toBeUndefined();
+  });
+
+  it("finds the session's file as Pi names it, and refuses two for one session", () => {
+    const dir = sessionDir();
+    expect(findSessionFile(dir, ID)).toBe(path.join(dir, T));
+    expect(findSessionFile(dir, "11111111-2222-4333-8444-555555555555")).toBeUndefined();
+    expect(findSessionFile(path.join(tempDir(), "none"), ID)).toBeUndefined();
+    write(dir, `sessions/2026-12-18T00-00-00-000Z_${ID}.jsonl`, "{}");
+    expect(() => findSessionFile(dir, ID)).toThrow(
+      `Pi's session directory holds 2 files for session ${ID}`,
+    );
   });
 });
 
 describe("restoring an archive", () => {
   it.each([
     ["an absolute path", "/etc/passwd"],
-    ["a parent directory", `projects/../../escape`],
-    ["a current-directory segment", `projects/./x`],
-    ["an empty segment", `projects//x`],
-    ["a backslash", `projects/a\\b`],
+    ["a parent directory", `sessions/../../escape.jsonl`],
+    ["a current-directory segment", `sessions/./x.jsonl`],
+    ["an empty segment", `sessions//x.jsonl`],
+    ["a backslash", `sessions/a\\b.jsonl`],
+    ["a directory below the root", `sessions/a/b.jsonl`],
+    ["a file Pi would not name a session", `sessions/x.txt`],
     ["a root of its own", `settings.json`],
-    ["a directory that is not a session root", `plugins/x.json`],
-    ["a bare root", `projects`],
+    ["a directory that is not a session root", `projects/-w/x.jsonl`],
+    ["a bare root", `sessions`],
   ])("refuses %s", (_label, name) => {
-    const dir = path.join(tempDir(), "claude");
+    const dir = path.join(tempDir(), "pi");
     expect(() => restoreSessionArchive(gzipSync(rawArchive([[name, "x"]])), dir)).toThrow(
       `Session checkpoint holds a stray path: ${name}`,
     );
@@ -454,10 +467,13 @@ describe("restoring an archive", () => {
   });
 
   it("refuses something that is not a checkpoint, or is cut short", () => {
-    const dir = path.join(tempDir(), "claude");
+    const dir = path.join(tempDir(), "pi");
     expect(() => restoreSessionArchive(gzipSync(rawArchive([], "other-format-v1\n")), dir)).toThrow(
-      "Not a Claude session checkpoint",
+      "Not a Pi session checkpoint",
     );
+    expect(() =>
+      restoreSessionArchive(gzipSync(rawArchive([], "claude-session-v1\n")), dir),
+    ).toThrow("The stored checkpoint is a Claude Code session from before Pi");
     const whole = rawArchive([["session.json", "{}"]]);
     expect(() => restoreSessionArchive(gzipSync(whole.subarray(0, whole.length - 1)), dir)).toThrow(
       "Truncated session checkpoint",
@@ -473,65 +489,60 @@ describe("restoring an archive", () => {
   });
 
   it("expands at most the raw size limit plus 1 MiB of entry headers", () => {
-    const dir = path.join(tempDir(), "claude");
-    const header = rawArchive([
-      ["session.json", JSON.stringify({ version: 1, engine: "claude", id: ID })],
-    ]);
-    const overhead = header.byteLength + 8 + `projects/-w/${ID}.jsonl`.length;
+    const dir = path.join(tempDir(), "pi");
+    const header = rawArchive([["session.json", SELECTOR]]);
+    const overhead = header.byteLength + 8 + T.length;
     const limit = MAX_SESSION_RAW_BYTES + 1024 * 1024;
     /** An archive that expands to `total` bytes: session.json and one file of zeros. */
     const fitting = (total: number) => {
       const raw = Buffer.concat([
         header,
         Buffer.alloc(8),
-        Buffer.from(`projects/-w/${ID}.jsonl`),
+        Buffer.from(T),
         Buffer.alloc(total - overhead),
       ]);
-      raw.writeUInt32BE(`projects/-w/${ID}.jsonl`.length, header.byteLength);
+      raw.writeUInt32BE(T.length, header.byteLength);
       raw.writeUInt32BE(total - overhead, header.byteLength + 4);
       return gzipSync(raw);
     };
     restoreSessionArchive(fitting(limit), dir);
-    expect(fs.statSync(path.join(dir, `projects/-w/${ID}.jsonl`)).size).toBe(limit - overhead);
+    expect(fs.statSync(path.join(dir, T)).size).toBe(limit - overhead);
     expect(() => restoreSessionArchive(fitting(limit + 1), path.join(tempDir(), "c2"))).toThrow(
       RangeError,
     );
   });
 
   it("refuses an archive without a transcript of the session it names", () => {
-    const named = JSON.stringify({ version: 1, engine: "claude", id: ID });
     for (const entries of [
-      [["session.json", named]],
+      [["session.json", SELECTOR]],
       [
-        ["session.json", named],
-        [`projects/-w/${OTHER}.jsonl`, "{}"],
+        ["session.json", SELECTOR],
+        [`sessions/t_${OTHER}.jsonl`, "{}"],
       ],
       [
-        ["session.json", named],
-        [`projects/-w/x${ID}.jsonl`, "{}"],
+        ["session.json", SELECTOR],
+        [`sessions/x${ID}.jsonl`, "{}"],
       ],
       [
-        ["session.json", named],
-        [`tasks/-w/${ID}.jsonl`, "{}"],
+        ["session.json", SELECTOR],
+        [T, "{}"],
+        [`sessions/2026-12-18T00-00-00-000Z_${ID}.jsonl`, "{}"],
       ],
     ] as Array<Array<[string, string]>>) {
       expect(() =>
-        restoreSessionArchive(gzipSync(rawArchive(entries)), path.join(tempDir(), "claude")),
-      ).toThrow("Session checkpoint holds no transcript of the session it names");
+        restoreSessionArchive(gzipSync(rawArchive(entries)), path.join(tempDir(), "pi")),
+      ).toThrow("Session checkpoint holds no single transcript of the session it names");
     }
     expect(() =>
-      restoreSessionArchive(
-        gzipSync(rawArchive([[`projects/-w/${ID}.jsonl`, "{}"]])),
-        path.join(tempDir(), "claude"),
-      ),
-    ).toThrow("Session checkpoint holds no transcript of the session it names");
+      restoreSessionArchive(gzipSync(rawArchive([[T, "{}"]])), path.join(tempDir(), "pi")),
+    ).toThrow("Session checkpoint holds no single transcript of the session it names");
   });
 
   it("refuses an archive whose session.json is not one the bridge wrote", () => {
-    const dir = path.join(tempDir(), "claude");
+    const dir = path.join(tempDir(), "pi");
     expect(() =>
       restoreSessionArchive(gzipSync(rawArchive([["session.json", '{"id":"x"}']])), dir),
-    ).toThrow("Invalid Claude session.json");
+    ).toThrow("Invalid Pi session.json");
   });
 
   it("never writes over a file already there", () => {
@@ -549,7 +560,7 @@ describe("the checkpoint endpoint", () => {
     expect(sessionUrlFromWorkerWsUrl("ws://127.0.0.1:8787/ws/runner/3//?runId=7")).toBe(
       "http://127.0.0.1:8787/ws/runner/3/session?runId=7",
     );
-    expect(DEFAULT_CLAUDE_CONFIG_DIR).toBe("/tmp/gh-aw/agent/claude-session/claude");
+    expect(DEFAULT_PI_SESSION_DIR).toBe("/tmp/gh-aw/agent/pi-session");
   });
 });
 
@@ -601,6 +612,7 @@ describe("saving the checkpoint", () => {
         method: "PUT",
         headers: {
           "Content-Type": "application/gzip",
+          [SESSION_FORMAT_HEADER]: "pi-session-v1",
           [SESSION_SHA256_HEADER]: ARCHIVE.kind === "archive" ? ARCHIVE.sha256 : "",
           [SESSION_BYTES_HEADER]: "3",
           Authorization: "Bearer token-1",
@@ -763,7 +775,7 @@ describe("restoring the checkpoint", () => {
 
   it("restores the conversation's session for the bridge to resume", async () => {
     const archive = archiveOf(captureSessionCheckpoint(sessionDir()));
-    const target = path.join(tempDir(), "claude");
+    const target = path.join(tempDir(), "pi");
     const { ep, calls } = endpoint([new Response(null, { status: 500 }), served(archive)]);
     await expect(restoreSessionCheckpoint(target, ep)).resolves.toBe("restored");
     expect(readSessionId(target)).toBe(ID);
@@ -773,15 +785,27 @@ describe("restoring the checkpoint", () => {
     ]);
   });
 
+  it("drops a Claude Code checkpoint from before Pi and lets Pi start a new session", async () => {
+    const legacy = gzipSync(rawArchive([["session.json", "{}"]], "claude-session-v1\n"));
+    const target = path.join(tempDir(), "pi");
+    const { ep, calls } = endpoint([served(legacy), new Response(null, { status: 204 })]);
+    await expect(restoreSessionCheckpoint(target, ep)).resolves.toBe("legacy");
+    expect(calls.map((c) => c.method)).toEqual(["GET", "DELETE"]);
+    expect(fs.existsSync(target)).toBe(false);
+    // A failed drop does not fail the run either: the Worker serves none of these anyway
+    const failing = endpoint([served(legacy), new Response(null, { status: 403 })]);
+    await expect(restoreSessionCheckpoint(target, failing.ep)).resolves.toBe("legacy");
+  });
+
   it("leaves the directory alone when the conversation has no checkpoint", async () => {
-    const target = path.join(tempDir(), "claude");
+    const target = path.join(tempDir(), "pi");
     const { ep } = endpoint([new Response(null, { status: 204 })]);
     await expect(restoreSessionCheckpoint(target, ep)).resolves.toBe("none");
     expect(fs.existsSync(target)).toBe(false);
   });
 
   it("fails when a checkpoint exists but cannot be had", async () => {
-    const target = path.join(tempDir(), "claude");
+    const target = path.join(tempDir(), "pi");
     // 403 is retried (the Worker may not have attached the run yet), then taken as final
     const refused = endpoint([403, 403, 403].map((status) => new Response(null, { status })));
     await expect(restoreSessionCheckpoint(target, refused.ep)).rejects.toThrow(
@@ -826,7 +850,7 @@ describe("restoring the checkpoint", () => {
 
   it("fetches a checkpoint damaged on the way once more, and restores it if it arrives whole", async () => {
     const archive = archiveOf(captureSessionCheckpoint(sessionDir()));
-    const target = path.join(tempDir(), "claude");
+    const target = path.join(tempDir(), "pi");
     const { ep, calls } = endpoint([
       served(archive, { [SESSION_BYTES_HEADER]: String(archive.byteLength + 1) }),
       served(archive),
@@ -838,7 +862,7 @@ describe("restoring the checkpoint", () => {
 
   it("drops a checkpoint damaged twice, so the next run starts afresh", async () => {
     const archive = archiveOf(captureSessionCheckpoint(sessionDir()));
-    const target = path.join(tempDir(), "claude");
+    const target = path.join(tempDir(), "pi");
     for (const damaged of [
       () => served(archive, { [SESSION_BYTES_HEADER]: String(archive.byteLength + 1) }),
       () => served(archive, { [SESSION_SHA256_HEADER]: "0".repeat(64) }),
@@ -854,7 +878,7 @@ describe("restoring the checkpoint", () => {
 
   it("drops a checkpoint that arrives whole but cannot be restored, and says if that failed too", async () => {
     const bad = gzipSync(rawArchive([["settings.json", "{}"]]));
-    const target = path.join(tempDir(), "claude");
+    const target = path.join(tempDir(), "pi");
     await expect(
       restoreSessionCheckpoint(
         target,

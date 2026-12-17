@@ -407,6 +407,7 @@ async function collect(opts) {
       );
     }
 
+    // Pi (Claude Sonnet 5.5 through AWF's api-proxy) and the threat detector both use it.
     const secret = ghApi(`${repoPath}/actions/secrets/ANTHROPIC_API_KEY`);
     add(
       "Actions secret ANTHROPIC_API_KEY",

@@ -167,6 +167,13 @@ const slideDeckSchema = defineGenUiSchema({
       },
       description: "External HTTPS reference link.",
     },
+    Post: {
+      props: {
+        url: "string",
+      },
+      description:
+        "An X (Twitter) post shown as a text card: its words, author and date. url: the post's https://x.com/<user>/status/<id> address. Self-closing; write only posts the user gave you.",
+    },
   },
 });
 

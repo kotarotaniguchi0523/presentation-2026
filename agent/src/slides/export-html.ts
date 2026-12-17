@@ -1,5 +1,6 @@
 import { createParser } from "@ingenui/incremental-jsx-parser/core";
-import { extractDeckFromAst, type AdapterOptions } from "./adapter";
+import { collectPostRefs, extractDeckFromAst } from "./adapter";
+import type { PostCard, PostRef } from "./post";
 import { createSlideSchemaChecks, type AllowedTheme } from "./schema";
 
 /**
@@ -15,8 +16,19 @@ export interface ExportViewer {
 export const EXPORT_DATA_ID = "suraido-export-data";
 
 /** What the viewer is handed, as JSON. */
-interface ExportData extends AdapterOptions {
+interface ExportData {
   jsx: string;
+  allowedImageHosts?: readonly string[];
+  posts?: readonly PostCard[];
+}
+
+export interface StaticExportOptions {
+  allowedImageHosts?: readonly string[];
+  /**
+   * Reads the X posts the deck's slides name, so the file carries their text; without it a
+   * `<Post>` shows its link alone.
+   */
+  resolvePosts?: (refs: readonly PostRef[]) => Promise<readonly PostCard[]>;
 }
 
 export interface BuiltHtmlArtifact {
@@ -75,7 +87,7 @@ async function sha256(input: string): Promise<Uint8Array> {
 export async function buildStaticSlideHtml(
   jsxSource: string,
   viewer: ExportViewer,
-  opts: AdapterOptions = {},
+  opts: StaticExportOptions = {},
 ): Promise<BuiltHtmlArtifact> {
   const errors: string[] = [];
   const parser = createParser({
@@ -89,11 +101,17 @@ export async function buildStaticSlideHtml(
   parser.end();
 
   const extracted = extractDeckFromAst(parser.getTree());
+  const postRefs = collectPostRefs(extracted.slides);
+  const posts = postRefs.length > 0 && opts.resolvePosts ? await opts.resolvePosts(postRefs) : [];
   const title = extracted.title ?? "Generated Presentation";
   const script = inlineScript(viewer.js);
   const scriptHash = btoa(String.fromCharCode(...(await sha256(script))));
   const contentSecurityPolicy = `default-src 'none'; script-src 'sha256-${scriptHash}'; style-src 'unsafe-inline'; img-src https:; base-uri 'none'; form-action 'none'`;
-  const data: ExportData = { jsx: jsxSource, allowedImageHosts: opts.allowedImageHosts };
+  const data: ExportData = {
+    jsx: jsxSource,
+    allowedImageHosts: opts.allowedImageHosts,
+    posts: posts.length > 0 ? posts : undefined,
+  };
 
   const html = `<!doctype html>
 <html lang="ja">

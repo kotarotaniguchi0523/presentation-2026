@@ -1,6 +1,6 @@
 ---
 name: Generative Slide Agent
-description: Interactive GitHub-native Generative Agent that streams suraido.js slides via ingenui ui+jsx blocks, resuming each conversation's Claude session from its Durable Object.
+description: Interactive GitHub-native Generative Agent that streams suraido.js slides via ingenui ui+jsx blocks, resuming each conversation's Pi session from its Durable Object.
 on:
   workflow_dispatch:
     inputs:
@@ -26,11 +26,11 @@ permissions:
   id-token: write
 
 imports:
-  - shared/claude-interactive.md
+  - shared/pi-interactive.md
 
 engine:
-  id: claude-interactive
-  model: anthropic/claude-sonnet-4
+  id: pi-interactive
+  model: anthropic/claude-sonnet-5-5
   # One agent job per conversation at a time: the next run restores the session this one saves.
   # The Worker already starts a conversation's next run only once this one has finished, so this
   # is a safety net; holding just the agent job (keyed by conversation) means other
@@ -124,13 +124,13 @@ steps:
 pre-agent-steps:
   # Before the bridge starts it resumes whatever session.json names, so this must finish first.
   # It fails the run when the conversation has a checkpoint that cannot be restored, rather than
-  # let Claude start a session unrelated to the conversation.
-  - name: Restore the conversation's Claude session (outside AWF sandbox)
+  # let Pi start a session unrelated to the conversation.
+  - name: Restore the conversation's Pi session (outside AWF sandbox)
     if: ${{ inputs.worker_ws_url != '' }}
     env:
       WORKER_WS_URL: ${{ inputs.worker_ws_url }}
       OIDC_AUDIENCE: ${{ vars.OIDC_AUDIENCE }}
-      CLAUDE_CONFIG_DIR: /tmp/gh-aw/agent/claude-session/claude
+      GH_AW_PI_SESSION_DIR: /tmp/gh-aw/agent/pi-session
     run: node agent/dist/runner/session-restore-cli.mjs
   - name: Start trusted host OIDC relay (outside AWF sandbox)
     if: ${{ inputs.worker_ws_url != '' }}
@@ -138,7 +138,7 @@ pre-agent-steps:
       WORKER_WS_URL: ${{ inputs.worker_ws_url }}
       OIDC_AUDIENCE: ${{ vars.OIDC_AUDIENCE }}
       GH_AW_RELAY_SOCKET: /tmp/gh-aw/relay/ipc.sock
-      CLAUDE_CONFIG_DIR: /tmp/gh-aw/agent/claude-session/claude
+      GH_AW_PI_SESSION_DIR: /tmp/gh-aw/agent/pi-session
     run: |
       mkdir -p /tmp/gh-aw/relay
       chmod 755 /tmp/gh-aw/relay
@@ -172,7 +172,7 @@ post-steps:
     uses: actions/upload-artifact@v7
     with:
       name: slide-source-run-${{ github.run_id }}
-      path: /tmp/gh-aw/agent/claude-session/slide-output/slides.jsx
+      path: /tmp/gh-aw/agent/slide-output/slides.jsx
       retention-days: 30
       if-no-files-found: ignore
 ---

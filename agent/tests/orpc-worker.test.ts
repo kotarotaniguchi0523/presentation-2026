@@ -130,8 +130,12 @@ describe("Phase B TDD: oRPC + Hono integration, Workers AI suggestions, and prom
       allowedTargetRepos: ["myorg/repo-a", "myorg/repo-b"],
       user: "owner@example.com",
       workersAiEnabled: true,
-      // Gemini stays off until the owner sets GEMINI_API_KEY
-      quickEdit: { workersAiModel: "@cf/google/gemma-4-26b-a4b-it", geminiModel: null },
+      // Gemini and Claude stay off until the owner sets GEMINI_API_KEY or binds CLAUDE
+      quickEdit: {
+        workersAiModel: "@cf/google/gemma-4-26b-a4b-it",
+        geminiModel: null,
+        claudeModel: null,
+      },
     });
     expect((await h.client.conversations.list()).conversations.map((c) => c.issueNumber)).toEqual([
       7,
@@ -345,7 +349,7 @@ describe("finalize and export", () => {
     expect(res.state.persistence.artifactSaved).toBe("failed");
   });
 
-  it("refuses to save while Claude is still streaming, but allows it once finalizing", async () => {
+  it("refuses to save while Pi is still streaming, but allows it once finalizing", async () => {
     const { h, finish } = await withFinishedRun({}, false);
     await expect(h.client.conversations.finalize({ issueNumber: 12 })).rejects.toMatchObject({
       status: 409,

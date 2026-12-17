@@ -8,16 +8,17 @@ import { describe, expect, it } from "vite-plus/test";
 import WebSocket, { type RawData, WebSocketServer } from "ws";
 import {
   composeFirstTurn,
-  runClaudeBridge,
+  runPiBridge,
   type BridgeToRelayMessage,
   type RelayToBridgeMessage,
-} from "../runner/claude-bridge";
+} from "../runner/pi-bridge";
 import { redactSensitiveText } from "../runner/redact";
 import { startHostRelay } from "../runner/relay";
 import * as v from "valibot";
 import {
   DoToBrowserMessageSchema,
   SESSION_BYTES_HEADER,
+  SESSION_FORMAT_HEADER,
   SESSION_SHA256_HEADER,
   type DoToBrowserMessage,
 } from "../src/protocol";
@@ -45,18 +46,20 @@ async function until(condition: () => boolean): Promise<void> {
   while (!condition()) await new Promise((r) => setTimeout(r, 10));
 }
 
-/** The user turns the mock Claude recorded in its session transcript, in order. */
+/** The user turns the mock Pi recorded in its session file, in order. */
 function readUserTurns(sessionDir: string): string[] {
   const { id } = JSON.parse(fs.readFileSync(path.join(sessionDir, "session.json"), "utf8")) as {
     id: string;
   };
+  const sessions = path.join(sessionDir, "sessions");
+  const file = fs.readdirSync(sessions).find((name) => name.endsWith(`_${id}.jsonl`))!;
   return fs
-    .readFileSync(path.join(sessionDir, "projects", `${id}.jsonl`), "utf8")
+    .readFileSync(path.join(sessions, file), "utf8")
     .split("\n")
     .filter(Boolean)
-    .map((l) => JSON.parse(l) as { role: string; content: string })
-    .filter((t) => t.role === "user")
-    .map((t) => t.content);
+    .map((l) => JSON.parse(l) as { type: string; message?: { role: string; content: string } })
+    .filter((e) => e.type === "message" && e.message?.role === "user")
+    .map((e) => e.message!.content);
 }
 
 interface FakeRelay {
@@ -141,7 +144,7 @@ function createRealSqliteDoServer() {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
     const headers = new Headers();
-    for (const name of [SESSION_SHA256_HEADER, SESSION_BYTES_HEADER]) {
+    for (const name of [SESSION_SHA256_HEADER, SESSION_BYTES_HEADER, SESSION_FORMAT_HEADER]) {
       const value = req.headers[name.toLowerCase()];
       if (typeof value === "string") headers.set(name, value);
     }
@@ -190,15 +193,15 @@ function createRealSqliteDoServer() {
   return { coord, server, wss };
 }
 
-describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket <-> Claude Bridge <-> Claude CLI", () => {
+describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket <-> Pi Bridge <-> Pi (RPC mode)", () => {
   it("streams real incremental deltas, accepts mid-run follow-up with 3-stage ACK, redacts secrets, and resumes exact session in Run 2", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gh-aw-poc-"));
-    const sessionDir = path.join(tmpDir, "claude-session");
+    const sessionDir = path.join(tmpDir, "pi-session");
     // Run 2 is another runner: its session directory starts empty and is restored from the DO
-    const sessionDir2 = path.join(tmpDir, "claude-session-2");
+    const sessionDir2 = path.join(tmpDir, "pi-session-2");
     const ipcSock1 = path.join(tmpDir, "relay-1.sock");
     const ipcSock2 = path.join(tmpDir, "relay-2.sock");
-    const mockClaudeScript = path.resolve(import.meta.dirname, "../runner/mock-claude.ts");
+    const mockPiScript = path.resolve(import.meta.dirname, "../runner/mock-pi.ts");
 
     const { coord, server, wss } = createRealSqliteDoServer();
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -284,9 +287,9 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
         },
       });
 
-      const exitCode1 = await runClaudeBridge({
-        claudeCommand: process.execPath,
-        claudeBaseArgs: ["--experimental-strip-types", mockClaudeScript],
+      const exitCode1 = await runPiBridge({
+        piCommand: process.execPath,
+        piBaseArgs: ["--experimental-strip-types", mockPiScript],
         taskPrompt: TASK_PROMPT,
         ipcSocketPath: ipcSock1,
         sessionDir,
@@ -303,7 +306,7 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
       expect(sawModelAck).toBe(true);
       expect(sawRevision2).toBe(true);
 
-      // The instruction came through the relay, not the workflow: Claude's first turn is the task
+      // The instruction came through the relay, not the workflow: Pi's first turn is the task
       // prompt plus it, it was sent once, and it went through all three ACK stages
       expect(readUserTurns(sessionDir)).toEqual([
         `${TASK_PROMPT}\n\nCreate architecture deck (secret ${dummyGhToken})`,
@@ -374,9 +377,9 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
         getOidcToken: async () => "test-oidc-token-2",
       });
 
-      const exitCode2 = await runClaudeBridge({
-        claudeCommand: process.execPath,
-        claudeBaseArgs: ["--experimental-strip-types", mockClaudeScript],
+      const exitCode2 = await runPiBridge({
+        piCommand: process.execPath,
+        piBaseArgs: ["--experimental-strip-types", mockPiScript],
         taskPrompt: TASK_PROMPT,
         ipcSocketPath: ipcSock2,
         sessionDir: sessionDir2,
@@ -406,11 +409,11 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
     }
   });
 
-  it("handles live interrupt via SIGINT, reports stopped+resumable, and accepts a follow-up prompt in the same session", async () => {
+  it("handles a live interrupt via Pi's abort, reports stopped+resumable, and accepts a follow-up prompt in the same session", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gh-aw-int-"));
-    const sessionDir = path.join(tmpDir, "claude-session");
+    const sessionDir = path.join(tmpDir, "pi-session");
     const ipcSock = path.join(tmpDir, "relay-int.sock");
-    const mockClaudeScript = path.resolve(import.meta.dirname, "../runner/mock-claude.ts");
+    const mockPiScript = path.resolve(import.meta.dirname, "../runner/mock-pi.ts");
 
     const { coord, server, wss } = createRealSqliteDoServer();
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -454,7 +457,7 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
             stopped: msg.event.event.stopped,
             resumable: msg.event.event.resumable,
           };
-          // Immediately send a fresh direction in the SAME running Claude session
+          // Immediately send a fresh direction in the SAME running Pi session
           browserWs.send(
             JSON.stringify({
               type: "input",
@@ -475,9 +478,9 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
         getOidcToken: async () => "test-oidc-token",
       });
 
-      const exitCode = await runClaudeBridge({
-        claudeCommand: process.execPath,
-        claudeBaseArgs: ["--experimental-strip-types", mockClaudeScript],
+      const exitCode = await runPiBridge({
+        piCommand: process.execPath,
+        piBaseArgs: ["--experimental-strip-types", mockPiScript],
         taskPrompt: TASK_PROMPT,
         ipcSocketPath: ipcSock,
         sessionDir,
@@ -498,11 +501,11 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
     }
   });
 
-  it("ends a live run when the browser asks: Claude finishes its reply and exits, the checkpoint is saved, and later input is refused", async () => {
+  it("ends a live run when the browser asks: Pi finishes its reply and exits, the checkpoint is saved, and later input is refused", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gh-aw-close-"));
-    const sessionDir = path.join(tmpDir, "claude-session");
+    const sessionDir = path.join(tmpDir, "pi-session");
     const ipcSock = path.join(tmpDir, "relay-close.sock");
-    const mockClaudeScript = path.resolve(import.meta.dirname, "../runner/mock-claude.ts");
+    const mockPiScript = path.resolve(import.meta.dirname, "../runner/mock-pi.ts");
 
     const { coord, server, wss } = createRealSqliteDoServer();
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -570,9 +573,9 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
 
       const startedAt = Date.now();
       // Far longer than the test timeout: only the close can end this run in time
-      const exitCode = await runClaudeBridge({
-        claudeCommand: process.execPath,
-        claudeBaseArgs: ["--experimental-strip-types", mockClaudeScript],
+      const exitCode = await runPiBridge({
+        piCommand: process.execPath,
+        piBaseArgs: ["--experimental-strip-types", mockPiScript],
         taskPrompt: TASK_PROMPT,
         ipcSocketPath: ipcSock,
         sessionDir,
@@ -605,9 +608,9 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
 
   it("holds input sent before the bridge starts, then delivers the run's instruction first and once", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gh-aw-early-"));
-    const sessionDir = path.join(tmpDir, "claude-session");
+    const sessionDir = path.join(tmpDir, "pi-session");
     const ipcSock = path.join(tmpDir, "relay-early.sock");
-    const mockClaudeScript = path.resolve(import.meta.dirname, "../runner/mock-claude.ts");
+    const mockPiScript = path.resolve(import.meta.dirname, "../runner/mock-pi.ts");
 
     const { coord, server, wss } = createRealSqliteDoServer();
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -648,9 +651,9 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
       );
       await until(() => coord.getSnapshot()!.chatMessages.some((m) => m.id === "early-1"));
 
-      const exitCode = await runClaudeBridge({
-        claudeCommand: process.execPath,
-        claudeBaseArgs: ["--experimental-strip-types", mockClaudeScript],
+      const exitCode = await runPiBridge({
+        piCommand: process.execPath,
+        piBaseArgs: ["--experimental-strip-types", mockPiScript],
         taskPrompt: TASK_PROMPT,
         ipcSocketPath: ipcSock,
         sessionDir,
@@ -684,8 +687,8 @@ describe("Phase 1 & 3 E2E: Browser <-> SQLite DO <-> Host Relay <-> Unix Socket 
   });
 });
 
-describe("Claude Bridge: the run's instruction arrives through the relay", () => {
-  const mockClaudeScript = path.resolve(import.meta.dirname, "../runner/mock-claude.ts");
+describe("Pi Bridge: the run's instruction arrives through the relay", () => {
+  const mockPiScript = path.resolve(import.meta.dirname, "../runner/mock-pi.ts");
 
   const withBridge = async (
     run: (ctx: {
@@ -695,7 +698,7 @@ describe("Claude Bridge: the run's instruction arrives through the relay", () =>
     }) => Promise<void>,
   ) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gh-aw-bridge-"));
-    const sessionDir = path.join(tmpDir, "claude-session");
+    const sessionDir = path.join(tmpDir, "pi-session");
     const ipcSocketPath = path.join(tmpDir, "relay.sock");
     const relay = await startFakeRelay(ipcSocketPath);
     try {
@@ -703,9 +706,9 @@ describe("Claude Bridge: the run's instruction arrives through the relay", () =>
         relay,
         sessionDir,
         startBridge: (opts) =>
-          runClaudeBridge({
-            claudeCommand: process.execPath,
-            claudeBaseArgs: ["--experimental-strip-types", mockClaudeScript],
+          runPiBridge({
+            piCommand: process.execPath,
+            piBaseArgs: ["--experimental-strip-types", mockPiScript],
             taskPrompt: TASK_PROMPT,
             ipcSocketPath,
             sessionDir,
@@ -719,14 +722,14 @@ describe("Claude Bridge: the run's instruction arrives through the relay", () =>
     }
   };
 
-  it("says hello and starts no turn until the instruction arrives, then makes it Claude's first turn", async () => {
+  it("says hello and starts no turn until the instruction arrives, then makes it Pi's first turn", async () => {
     await withBridge(async ({ relay, sessionDir, startBridge }) => {
       const bridge = startBridge();
       await relay.waitFor((m) => m.type === "hello");
       await new Promise((r) => setTimeout(r, 300));
-      // Claude was not even started (the mock creates its config directory on start)
+      // Pi was not even started (the bridge creates Pi's session directory when it starts it)
       expect(relay.received).toEqual([{ type: "hello", resumed: false }]);
-      expect(fs.existsSync(path.join(sessionDir, "projects"))).toBe(false);
+      expect(fs.existsSync(path.join(sessionDir, "sessions"))).toBe(false);
 
       relay.send({
         type: "input",
@@ -753,10 +756,10 @@ describe("Claude Bridge: the run's instruction arrives through the relay", () =>
     });
   });
 
-  it("fails the run, without starting Claude, when no instruction arrives in time", async () => {
+  it("fails the run, without starting Pi, when no instruction arrives in time", async () => {
     await withBridge(async ({ relay, sessionDir, startBridge }) => {
       await expect(startBridge({ instructionTimeoutMs: 200 })).rejects.toThrow(
-        "No instruction arrived through the relay within 200 ms, so Claude was not started.",
+        "No instruction arrived through the relay within 200 ms, so Pi was not started.",
       );
       await relay.waitFor((m) => m.type === "error");
       expect(relay.received).toEqual([
@@ -767,11 +770,11 @@ describe("Claude Bridge: the run's instruction arrives through the relay", () =>
           message: expect.stringContaining("a run started by hand has none"),
         },
       ]);
-      expect(fs.existsSync(path.join(sessionDir, "projects"))).toBe(false);
+      expect(fs.existsSync(path.join(sessionDir, "sessions"))).toBe(false);
     });
   });
 
-  it("answers an interrupt before the instruction without starting Claude, and fails if the run is ended first", async () => {
+  it("answers an interrupt before the instruction without starting Pi, and fails if the run is ended first", async () => {
     await withBridge(async ({ relay, sessionDir, startBridge }) => {
       const bridge = startBridge();
       await relay.waitFor((m) => m.type === "hello");
@@ -787,11 +790,11 @@ describe("Claude Bridge: the run's instruction arrives through the relay", () =>
           commandId: "c-1",
           stopped: false,
           resumable: false,
-          detail: "Claude has not started: the run's instruction has not arrived yet",
+          detail: "Pi has not started: the run's instruction has not arrived yet",
         },
         { type: "error", code: "run_closed", message: expect.stringContaining("not started") },
       ]);
-      expect(fs.existsSync(path.join(sessionDir, "projects"))).toBe(false);
+      expect(fs.existsSync(path.join(sessionDir, "sessions"))).toBe(false);
     });
   });
 
@@ -808,18 +811,18 @@ describe("Claude Bridge: the run's instruction arrives through the relay", () =>
 
   it("refuses to run without a relay socket: there is no other way to get an instruction", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gh-aw-norelay-"));
-    const sessionDir = path.join(tmpDir, "claude-session");
+    const sessionDir = path.join(tmpDir, "pi-session");
     try {
       await expect(
-        runClaudeBridge({
-          claudeCommand: process.execPath,
-          claudeBaseArgs: ["--experimental-strip-types", mockClaudeScript],
+        runPiBridge({
+          piCommand: process.execPath,
+          piBaseArgs: ["--experimental-strip-types", mockPiScript],
           taskPrompt: TASK_PROMPT,
           ipcSocketPath: path.join(tmpDir, "nonexistent.sock"),
           sessionDir,
         }),
       ).rejects.toThrow(/^No relay socket at .*nonexistent\.sock: a run receives its instruction/);
-      expect(fs.existsSync(path.join(sessionDir, "projects"))).toBe(false);
+      expect(fs.existsSync(path.join(sessionDir, "sessions"))).toBe(false);
       const dummyJwt = [
         "eyJhbGciOiJSUzI1NiIsImtpZCI6IjEifQ",
         "eyJzdWIiOiJ0ZXN0In0",
@@ -853,19 +856,19 @@ class WsAdapterProbe implements WebSocketLike {
   }
 }
 
-describe("Host relay: saving the session checkpoint when Claude exits", () => {
+describe("Host relay: saving the session checkpoint when Pi exits", () => {
   const SESSION_ID = "6f1c1e9e-3d0a-4b8e-9a77-0c1d2e3f4a5b";
 
   /** A dispatched run 801 with its relay up and a hand-driven bridge connected to it. */
   async function relayWithBridge(endpoint: CheckpointEndpoint, saveTimeoutMs?: number) {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gh-aw-relay-save-"));
-    const sessionDir = path.join(tmpDir, "claude");
-    fs.mkdirSync(path.join(sessionDir, "projects", "-w"), { recursive: true });
+    const sessionDir = path.join(tmpDir, "pi");
+    fs.mkdirSync(path.join(sessionDir, "sessions"), { recursive: true });
     fs.writeFileSync(
       path.join(sessionDir, "session.json"),
-      JSON.stringify({ version: 1, engine: "claude", id: SESSION_ID }),
+      JSON.stringify({ version: 1, engine: "pi", id: SESSION_ID }),
     );
-    fs.writeFileSync(path.join(sessionDir, "projects", "-w", `${SESSION_ID}.jsonl`), "{}\n");
+    fs.writeFileSync(path.join(sessionDir, "sessions", `t_${SESSION_ID}.jsonl`), "{}\n");
     const { coord, server, wss } = createRealSqliteDoServer();
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const addr = server.address();
@@ -900,8 +903,8 @@ describe("Host relay: saving the session checkpoint when Claude exits", () => {
     const send = (msg: BridgeToRelayMessage) => bridge.write(`${JSON.stringify(msg)}\n`);
     send({ type: "hello", sessionId: SESSION_ID, resumed: true });
     await until(() => coord.getState()!.status === "running");
-    /** Claude takes the run's instruction: from then on its session is worth saving. */
-    const claudeTookInstruction = () =>
+    /** Pi takes the run's instruction: from then on its session is worth saving. */
+    const piTookInstruction = () =>
       send({ type: "input.ack", messageId: "m-1", stage: "model_accepted" });
     const cleanup = async () => {
       bridge.destroy();
@@ -919,11 +922,11 @@ describe("Host relay: saving the session checkpoint when Claude exits", () => {
       sessionDir,
       cleanup,
       bridgeExits,
-      claudeTookInstruction,
+      piTookInstruction,
     };
   }
 
-  it("saves nothing when Claude never took an instruction: its session is the one restored", async () => {
+  it("saves nothing when Pi never took an instruction: its session is the one restored", async () => {
     let uploads = 0;
     const h = await relayWithBridge({
       url: "http://checkpoint.invalid/session",
@@ -946,6 +949,27 @@ describe("Host relay: saving the session checkpoint when Claude exits", () => {
     }
   });
 
+  it("keeps the deck the run streamed when the bridge reports no final JSX", async () => {
+    const h = await relayWithBridge({
+      url: "http://checkpoint.invalid/session",
+      getOidcToken: async () => "t",
+      fetchFn: async () => Response.json({ ok: true }),
+    });
+    try {
+      h.send({ type: "jsx.reset", revision: 1 });
+      h.send({ type: "jsx.delta", text: "<Deck>kept</Deck>", revision: 1 });
+      await until(() => h.coord.getSnapshot()!.jsx === "<Deck>kept</Deck>");
+      // A reply that failed before it opened a block has nothing of its own to report
+      h.send({ type: "complete", exitCode: 0, sessionId: SESSION_ID, finalJsx: "" });
+      await until(() => h.coord.getState()!.status === "finalizing");
+      expect(h.coord.getSnapshot()!.jsx).toBe("<Deck>kept</Deck>");
+      h.bridgeExits();
+      await h.relay.close();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
   it("still completes the run when the checkpoint is not saved, and says why", async () => {
     const h = await relayWithBridge({
       url: "http://checkpoint.invalid/session",
@@ -956,7 +980,7 @@ describe("Host relay: saving the session checkpoint when Claude exits", () => {
     try {
       const browser = new WsAdapterProbe();
       h.coord.attachSocket(browser, { role: "browser", connectedAt: "" });
-      h.claudeTookInstruction();
+      h.piTookInstruction();
       h.send({ type: "complete", exitCode: 0, sessionId: SESSION_ID, finalJsx: "" });
       await until(() => h.fromRelay.some((m) => m.type === "complete.ack"));
       await until(() => h.coord.getState()!.status === "finalizing");
@@ -988,11 +1012,11 @@ describe("Host relay: saving the session checkpoint when Claude exits", () => {
       }) as typeof fetch,
     });
     try {
-      h.claudeTookInstruction();
+      h.piTookInstruction();
       h.send({ type: "complete", exitCode: 0, sessionId: SESSION_ID, finalJsx: "" });
       await until(() => uploaded.length === 1);
       // gh-aw's redaction rewriting the transcript once the agent step is over
-      fs.writeFileSync(path.join(h.sessionDir, "projects", "-w", `${SESSION_ID}.jsonl`), "***\n");
+      fs.writeFileSync(path.join(h.sessionDir, "sessions", `t_${SESSION_ID}.jsonl`), "***\n");
       // close() waits for the save in progress before going away
       let closed = false;
       const closing = h.relay.close().then(() => (closed = true));
@@ -1005,7 +1029,7 @@ describe("Host relay: saving the session checkpoint when Claude exits", () => {
       const restored = path.join(h.sessionDir, "..", "restored");
       restoreSessionArchive(uploaded[0]!, restored);
       expect(
-        fs.readFileSync(path.join(restored, "projects", "-w", `${SESSION_ID}.jsonl`), "utf8"),
+        fs.readFileSync(path.join(restored, "sessions", `t_${SESSION_ID}.jsonl`), "utf8"),
       ).toBe("{}\n");
     } finally {
       await h.cleanup();
@@ -1022,7 +1046,7 @@ describe("Host relay: saving the session checkpoint when Claude exits", () => {
       30,
     );
     try {
-      h.claudeTookInstruction();
+      h.piTookInstruction();
       h.send({ type: "complete", exitCode: 0, sessionId: SESSION_ID, finalJsx: "" });
       await new Promise((r) => setTimeout(r, 10));
       h.bridgeExits();

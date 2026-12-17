@@ -69,7 +69,8 @@ export function quickEditTargets(viewContext: ViewContext): number[] {
 }
 
 function providerLabel(provider: FastPathProvider): string {
-  return `${provider.id === "gemini" ? "Gemini" : "Workers AI"} ${provider.model}`;
+  const name = { "workers-ai": "Workers AI", gemini: "Gemini", claude: "Claude" }[provider.id];
+  return `${name} ${provider.model}`;
 }
 
 async function collect(

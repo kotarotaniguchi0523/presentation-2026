@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import { JwksCache, verifyCloudflareAccessJwt, verifyGitHubOidcJwt } from "../src/worker/auth";
 import { buildAwContextPayload, createGitHubClient } from "../src/worker/github";
-import { SESSION_BYTES_HEADER, SESSION_SHA256_HEADER } from "../src/protocol";
+import {
+  SESSION_BYTES_HEADER,
+  SESSION_FORMAT,
+  SESSION_FORMAT_HEADER,
+  SESSION_SHA256_HEADER,
+} from "../src/protocol";
 import { putCheckpoint, runnerHeaders, sha256Hex } from "./helpers/fake-do";
 import {
   TEST_NOW,
@@ -324,6 +329,19 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     await h.client.conversations.continue({ issueNumber: 12, prompt: "more", messageId: "m-3" });
     expect(lastInstruction()).toBe(
       "[Session not restored] Your earlier session in this conversation could not be restored, so you do not remember it. This is the deck as it stands; revise it:\n\n```jsx\n<Deck>two</Deck>\n```\n\nmore",
+    );
+
+    // A conversation whose checkpoint the Claude Code runner saved before the move to Pi: Pi
+    // cannot resume it, so the run is handed the deck as if there were none
+    await finishRun("<Deck>three</Deck>", true);
+    const { format: _, ...claudeEra } = coord.getState()!.lastCheckpoint!;
+    vi.spyOn(coord, "getState").mockReturnValueOnce({
+      ...coord.getState()!,
+      lastCheckpoint: claudeEra,
+    });
+    await h.client.conversations.continue({ issueNumber: 12, prompt: "again", messageId: "m-4" });
+    expect(lastInstruction()).toBe(
+      "[Session not restored] Your earlier session in this conversation could not be restored, so you do not remember it. This is the deck as it stands; revise it:\n\n```jsx\n<Deck>three</Deck>\n```\n\nagain",
     );
   });
 
@@ -787,6 +805,7 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
         method: "PUT",
         headers: {
           Authorization: `Bearer ${token}`,
+          [SESSION_FORMAT_HEADER]: SESSION_FORMAT,
           [SESSION_SHA256_HEADER]: sha256,
           [SESSION_BYTES_HEADER]: "4",
           // Made up by the client: never reaches the DO
@@ -806,6 +825,7 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
       "x-runner-attempt": "1",
       "x-session-sha256": sha256,
       "x-session-bytes": "4",
+      "x-session-format": SESSION_FORMAT,
     });
     expect(coord.getState()!.pendingCheckpoint).toMatchObject({
       run: { repositoryId: "999888", runId: 7001, attempt: 1 },

@@ -1,4 +1,5 @@
 import * as v from "valibot";
+import { MAX_POSTS_PER_DECK, PostCardListSchema } from "./slides/post";
 
 const PROTOCOL_VERSION = 1 as const;
 export const MAX_WS_MESSAGE_BYTES = 256 * 1024;
@@ -8,12 +9,19 @@ export const MAX_EVENT_BUFFER = 500;
 export const PREVIEW_CHANNEL = "suraido-preview" as const;
 
 /**
- * Claude Code's session checkpoint, as the runner uploads it: a gzipped archive the Worker and the
- * DO never open. Over this size it is not kept at all (the next run starts a fresh session and is
- * handed the current deck instead), so a transcript that only grows cannot pin a conversation to
- * an ever older checkpoint.
+ * Pi's session checkpoint, as the runner uploads it: a gzipped archive the Worker and the DO never
+ * open. Over this size it is not kept at all (the next run starts a fresh session and is handed
+ * the current deck instead), so a transcript that only grows cannot pin a conversation to an ever
+ * older checkpoint.
  */
 export const MAX_SESSION_CHECKPOINT_BYTES = 8 * 1024 * 1024;
+/**
+ * The archive format the runner writes and restores. A checkpoint stored without it was saved by
+ * the Claude Code runner before the move to Pi: nothing can resume it, so it is never served and
+ * the next run is handed the deck instead.
+ */
+export const SESSION_FORMAT = "pi-session-v1";
+export const SESSION_FORMAT_HEADER = "X-Session-Format";
 /** The DO stores a checkpoint as BLOB rows of at most this many bytes. */
 export const SESSION_CHECKPOINT_CHUNK_BYTES = 1024 * 1024;
 /** A checkpoint nobody has replaced for this long is deleted (see the DO's alarm). */
@@ -42,7 +50,7 @@ const ExecutionStatusSchema = v.picklist([
 ]);
 export type ExecutionStatus = v.InferOutput<typeof ExecutionStatusSchema>;
 
-/** Claude is (about to be) producing output: input goes to the live run and saving would race it. */
+/** The agent is (about to be) producing output: input goes to the live run and saving would race it. */
 export function isRunStreaming(status: ExecutionStatus): boolean {
   return status === "dispatching" || status === "running";
 }
@@ -62,7 +70,7 @@ export type RunRef = v.InferOutput<typeof RunRefSchema>;
 const SaveOutcomeSchema = v.picklist(["unknown", "saved", "failed"]);
 
 /**
- * What became of a run's Claude session: "none" (nothing to save: Claude took no instruction),
+ * What became of a run's Pi session: "none" (nothing to save: Pi took no instruction),
  * "pending" (uploaded; kept only if the run succeeds), "saved" (the run succeeded, so the next run
  * resumes it), "failed" (it could not be uploaded), "discarded" (uploaded, but the run did not
  * succeed).
@@ -90,7 +98,7 @@ export type PersistenceState = v.InferOutput<typeof PersistenceStateSchema>;
 /** A SHA-256 digest as lowercase hex. */
 export const SHA256_HEX = /^[0-9a-f]{64}$/;
 
-/** A Claude Code session stored in the DO, as its run's runner uploaded it. */
+/** An agent session stored in the DO, as its run's runner uploaded it. */
 const SessionCheckpointSchema = v.object({
   /** The run whose runner uploaded it. */
   run: RunRefSchema,
@@ -100,8 +108,17 @@ const SessionCheckpointSchema = v.object({
   sha256: v.pipe(v.string(), v.regex(SHA256_HEX)),
   /** Epoch ms; the checkpoint is deleted SESSION_CHECKPOINT_RETENTION_MS after it. */
   savedAt: NonNegIntSchema,
+  /** SESSION_FORMAT; absent on a Claude Code session saved before the move to Pi. */
+  format: v.optional(v.literal(SESSION_FORMAT)),
 });
 export type SessionCheckpoint = v.InferOutput<typeof SessionCheckpointSchema>;
+
+/** Whether the next run can resume `checkpoint` (a Claude Code one from before Pi cannot). */
+export function isResumableCheckpoint(
+  checkpoint: SessionCheckpoint | null,
+): checkpoint is SessionCheckpoint {
+  return checkpoint?.format === SESSION_FORMAT;
+}
 
 const SessionStateSchema = v.object({
   conversationId: v.pipe(v.string(), v.minLength(1), v.maxLength(200)),
@@ -127,7 +144,7 @@ const SessionStateSchema = v.object({
   persistence: PersistenceStateSchema,
   /**
    * The deck changed after the last checkpoint was saved (a quick edit, or a run that did not save
-   * its session), so the Claude session the next run resumes has not seen it (absent on states
+   * its session), so the Pi session the next run resumes has not seen it (absent on states
    * stored before quick edits existed).
    */
   deckEditedSinceCheckpoint: v.optional(v.boolean()),
@@ -275,7 +292,7 @@ export const RunnerToDoMessageSchema = v.variant("type", [
     sessionId: v.optional(NonEmptyIdSchema),
     /**
      * The relay's checkpoint upload: "uploaded" (the Worker confirmed it), "failed" (it was not
-     * kept), "none" (nothing to save: Claude took no instruction).
+     * kept), "none" (nothing to save: Pi took no instruction).
      */
     sessionCheckpoint: v.picklist(["uploaded", "failed", "none"]),
     finalJsx: v.optional(v.pipe(v.string(), v.maxLength(512 * 1024))),
@@ -377,6 +394,11 @@ export const PreviewHostMessageSchema = v.variant("type", [
     action: v.picklist(["prev", "next", "goto", "overview"]),
     index: v.optional(NonNegIntSchema),
   }),
+  v.object({
+    channel: v.literal(PREVIEW_CHANNEL),
+    type: v.literal("posts"),
+    posts: PostCardListSchema,
+  }),
 ]);
 export type PreviewHostMessage = v.InferOutput<typeof PreviewHostMessageSchema>;
 
@@ -397,6 +419,18 @@ export const PreviewFrameMessageSchema = v.variant("type", [
     errorCount: NonNegIntSchema,
     errors: v.pipe(v.array(v.pipe(v.string(), v.maxLength(512))), v.maxLength(20)),
     layoutIssues: v.optional(v.pipe(v.array(SlideLayoutIssueSchema), v.maxLength(12))),
+  }),
+  // The X posts the drawn deck names; the host reads them and answers with "posts".
+  v.object({
+    channel: v.literal(PREVIEW_CHANNEL),
+    type: v.literal("posts.wanted"),
+    urls: v.pipe(v.array(v.pipe(v.string(), v.maxLength(300))), v.maxLength(MAX_POSTS_PER_DECK)),
+  }),
+  // A reader clicked a post's link; the sandboxed frame cannot open a tab itself.
+  v.object({
+    channel: v.literal(PREVIEW_CHANNEL),
+    type: v.literal("post.open"),
+    url: v.pipe(v.string(), v.maxLength(300)),
   }),
 ]);
 export type PreviewFrameMessage = v.InferOutput<typeof PreviewFrameMessageSchema>;

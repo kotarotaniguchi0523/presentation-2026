@@ -1,7 +1,7 @@
 import { MAX_INPUT_CHARS } from "../../protocol";
 
 /**
- * Keeping the deep path in step with the deck: Claude resumes its own session, whose last deck
+ * Keeping the deep path in step with the deck: Pi resumes its own session, whose last deck
  * predates any quick edit, or has no session to resume at all, so the next run's instruction
  * carries the deck as it is now.
  */
@@ -10,7 +10,7 @@ import { MAX_INPUT_CHARS } from "../../protocol";
 export const RUN_INSTRUCTION_MAX_CHARS = MAX_INPUT_CHARS;
 
 /**
- * Why the next run's Claude has not seen the current deck: it changed after the checkpoint it
+ * Why the next run's Pi has not seen the current deck: it changed after the checkpoint it
  * resumes (quick edits, or a run that did not save its session), or there is no checkpoint
  * (never saved, dropped, or expired).
  */

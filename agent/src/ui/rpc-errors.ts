@@ -11,6 +11,8 @@ const QUICK_EDIT_ERRORS = new Map(
   Object.entries({
     gemini_not_configured:
       "Gemini は設定されていません（Worker のシークレット GEMINI_API_KEY が必要です）。",
+    claude_not_configured:
+      "Claude は設定されていません（Worker に Anthropic の federated credential が必要です）。",
     workers_ai_unavailable: "この Worker では Workers AI を使えません。継続実行を使ってください。",
     no_deck: "まだスライドがありません。最初のデッキは継続実行で作ってください。",
     slide_out_of_range:

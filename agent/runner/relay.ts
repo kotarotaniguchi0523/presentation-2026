@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { createInterface } from "node:readline";
 import * as v from "valibot";
 import WebSocket from "ws";
 import {
@@ -11,7 +10,8 @@ import {
   type RunEventPayload,
   type RunnerToDoMessage,
 } from "../src/protocol";
-import type { BridgeToRelayMessage, RelayToBridgeMessage } from "./claude-bridge";
+import { readJsonLines } from "./jsonl";
+import type { BridgeToRelayMessage, RelayToBridgeMessage } from "./pi-bridge";
 import { redactSensitiveText } from "./redact";
 import {
   captureSessionCheckpoint,
@@ -33,8 +33,8 @@ export interface RelayOptions {
   /** Optional factory for tests */
   createWebSocket?: (url: string, token: string) => WebSocket;
   /**
-   * Where Claude Code keeps its session and where its checkpoint goes. Without it nothing is
-   * saved and every run reports `sessionCheckpoint: "none"`.
+   * Where Pi keeps its session and where its checkpoint goes. Without it nothing is saved and
+   * every run reports `sessionCheckpoint: "none"`.
    */
   session?: {
     dir: string;
@@ -106,13 +106,13 @@ export async function startHostRelay(options: RelayOptions): Promise<RelayHandle
   let ackedEvents = 0;
   let reconnects = 0;
   let lastHello: { sessionId?: string; resumed: boolean } | null = null;
-  /** The checkpoint save and `runner.complete` that follow Claude's exit, while in progress. */
+  /** The checkpoint save and `runner.complete` that follow Pi's exit, while in progress. */
   let finishing: Promise<void> | null = null;
   /**
-   * Whether Claude took any instruction this run. Until it does its session is the one restored
-   * (or none): saving that would claim it has seen the deck the run was handed.
+   * Whether Pi took any instruction this run. Until it does its session is the one restored (or
+   * none): saving that would claim it has seen the deck the run was handed.
    */
-  let instructionReachedClaude = false;
+  let instructionReachedPi = false;
 
   const unackedQueue: Array<Extract<RunnerToDoMessage, { type: "runner.event" }>> = [];
   const pendingNonEventMessages: RunnerToDoMessage[] = [];
@@ -320,7 +320,7 @@ export async function startHostRelay(options: RelayOptions): Promise<RelayHandle
         break;
       }
       case "do.close": {
-        // Ending Claude's stdin lets it finish the current reply and exit, saving the checkpoint.
+        // The bridge lets Pi finish the current reply, then ends it, and the checkpoint is saved.
         sendToBridge({ type: "shutdown" });
         break;
       }
@@ -356,7 +356,7 @@ export async function startHostRelay(options: RelayOptions): Promise<RelayHandle
         enqueueEvent(msg.revision, { type: "jsx.delta", text: msg.text });
         break;
       case "input.ack":
-        if (msg.stage === "model_accepted") instructionReachedClaude = true;
+        if (msg.stage === "model_accepted") instructionReachedPi = true;
         sendReliableControl({
           type: "runner.input_ack",
           messageId: msg.messageId,
@@ -379,7 +379,7 @@ export async function startHostRelay(options: RelayOptions): Promise<RelayHandle
         // Read the session now, before anything awaits: once the bridge is acked the agent step
         // ends and gh-aw's secret redaction rewrites the files under /tmp/gh-aw in place.
         const captured =
-          options.session && instructionReachedClaude
+          options.session && instructionReachedPi
             ? captureSessionCheckpoint(options.session.dir)
             : ({ kind: "none" } as const);
         finishing = (async () => {
@@ -399,7 +399,8 @@ export async function startHostRelay(options: RelayOptions): Promise<RelayHandle
             exitCode: msg.exitCode,
             sessionId: msg.sessionId,
             sessionCheckpoint: outcome.status,
-            finalJsx: redactSensitiveText(msg.finalJsx, extraSecrets),
+            // A run that wrote no deck leaves the stored one as it was.
+            finalJsx: msg.finalJsx ? redactSensitiveText(msg.finalJsx, extraSecrets) : undefined,
           });
           sendToBridge({ type: "complete.ack" });
         })();
@@ -411,12 +412,9 @@ export async function startHostRelay(options: RelayOptions): Promise<RelayHandle
   const server = net.createServer((socket) => {
     bridgeSocket = socket;
     for (const msg of inputsAwaitingBridge.splice(0)) sendToBridge(msg);
-    const rl = createInterface({ input: socket, crlfDelay: Infinity });
-    // readline re-emits the socket's errors: writing to a bridge that has just exited fails with
-    // EPIPE, which must not crash the relay (the socket's close clears it).
-    rl.on("error", () => {});
-    rl.on("line", (line) => {
-      if (!line.trim()) return;
+    // Writing to a bridge that has just exited fails with EPIPE, which must not crash the relay
+    // (readJsonLines listens for the socket's errors; its close clears it).
+    readJsonLines(socket, (line) => {
       try {
         const msg = JSON.parse(line) as BridgeToRelayMessage;
         handleBridgeMessage(msg);

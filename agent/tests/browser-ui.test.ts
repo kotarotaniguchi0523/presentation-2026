@@ -486,7 +486,7 @@ describe.skipIf(!fs.existsSync(CHROME_PATH) || !fs.existsSync(DIST_CLIENT))(
         const stop = page.getByRole("button", { name: "Run停止" });
         await stop.waitFor({ timeout: 15000 });
         // Nothing is attached, so there is no runner to interrupt or end
-        expect(await page.getByRole("button", { name: "中断 (SIGINT)" }).count()).toBe(0);
+        expect(await page.getByRole("button", { name: "中断" }).count()).toBe(0);
         expect(await page.getByRole("button", { name: "この Run を終える" }).count()).toBe(0);
 
         const cancelOnce = async () => {

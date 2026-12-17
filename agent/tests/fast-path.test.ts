@@ -4,8 +4,10 @@ import { formatSlideJsxContract } from "../src/slides/schema";
 import { RUN_INSTRUCTION_MAX_CHARS, withCurrentDeck } from "../src/worker/fast-path/deck-sync";
 import { buildDeckEditPrompt, buildSlideEditPrompt } from "../src/worker/fast-path/prompt";
 import {
+  DEFAULT_CLAUDE_MODEL,
   DEFAULT_GEMINI_MODEL,
   DEFAULT_WORKERS_AI_MODEL,
+  createClaudeProvider,
   createGeminiProvider,
   createWorkersAiProvider,
   loadGeminiModels,
@@ -220,6 +222,95 @@ describe("Gemini provider", () => {
     });
     expect(JSON.stringify(body.systemInstruction)).toContain("SYS");
     expect(typeof (await loadGeminiModels("k")).generateContentStream).toBe("function");
+  });
+});
+
+/** An Anthropic Messages stream with `text` in one delta, ending with `stopReason`. */
+function anthropicSse(text: string, stopReason = "end_turn"): Response {
+  const event = (type: string, data: Record<string, unknown>) =>
+    `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+  return new Response(
+    [
+      event("message_start", {
+        message: {
+          id: "msg_1",
+          type: "message",
+          role: "assistant",
+          model: "claude-sonnet-5-5",
+          content: [],
+          stop_reason: null,
+          usage: { input_tokens: 11, output_tokens: 0 },
+        },
+      }),
+      event("content_block_start", { index: 0, content_block: { type: "text", text: "" } }),
+      event("content_block_delta", { index: 0, delta: { type: "text_delta", text } }),
+      event("content_block_stop", { index: 0 }),
+      event("message_delta", {
+        delta: {
+          stop_reason: stopReason,
+          ...(stopReason === "refusal"
+            ? { stop_details: { type: "refusal", category: "cyber", explanation: null } }
+            : {}),
+        },
+        usage: { output_tokens: 7 },
+      }),
+      event("message_stop", {}),
+    ].join(""),
+    { headers: { "Content-Type": "text/event-stream" } },
+  );
+}
+
+describe("Claude provider", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("calls the Claude API only through the federated credential binding", async () => {
+    const viaBinding: Request[] = [];
+    vi.stubGlobal("fetch", () => {
+      throw new Error("the global fetch must not be used");
+    });
+    const credential = {
+      async fetch(input: RequestInfo | URL, init?: RequestInit) {
+        viaBinding.push(new Request(input, init));
+        return anthropicSse("<Slide>Claude</Slide>");
+      },
+    };
+    const usage: unknown[] = [];
+    const provider = createClaudeProvider(credential, DEFAULT_CLAUDE_MODEL);
+    expect(provider).toMatchObject({ id: "claude", model: "claude-sonnet-5-5" });
+    expect(
+      (await collect(provider.streamSlideEdit({ ...REQUEST, onUsage: (u) => usage.push(u) }))).join(
+        "",
+      ),
+    ).toBe("<Slide>Claude</Slide>");
+    expect(viaBinding).toHaveLength(1);
+    const req = viaBinding[0]!;
+    expect(req.url).toBe("https://api.anthropic.com/v1/messages");
+    // Only a placeholder, which the binding strips: no real key exists in the Worker
+    expect(req.headers.get("authorization")).toBe("Bearer binding");
+    expect(req.headers.get("x-api-key")).toBeNull();
+    expect(req.headers.get("anthropic-beta")).toContain("server-side-fallback-2026-07-01");
+    expect(await req.json()).toMatchObject({
+      model: "claude-sonnet-5-5",
+      max_tokens: 123,
+      system: "SYS",
+      messages: [{ role: "user", content: "USER" }],
+      output_config: { effort: "low" },
+      fallbacks: "default",
+      stream: true,
+    });
+    expect(usage).toEqual([{ inputTokens: 11, outputTokens: 7 }]);
+  });
+
+  it("fails the edit when Claude (and its fallback) declines it", async () => {
+    const provider = createClaudeProvider(
+      { fetch: async () => anthropicSse("", "refusal") },
+      "claude-sonnet-5-5",
+    );
+    await expect(collect(provider.streamSlideEdit(REQUEST))).rejects.toThrow(
+      "Claude declined the edit (cyber)",
+    );
   });
 });
 

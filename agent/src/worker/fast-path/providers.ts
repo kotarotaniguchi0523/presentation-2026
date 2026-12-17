@@ -1,3 +1,4 @@
+import type Anthropic from "@anthropic-ai/sdk";
 import type { Models, ThinkingLevel } from "@google/genai/web";
 
 /**
@@ -5,7 +6,7 @@ import type { Models, ThinkingLevel } from "@google/genai/web";
  * model's reply as text chunks; the caller collects them and validates the whole reply.
  */
 
-type FastPathProviderId = "workers-ai" | "gemini";
+type FastPathProviderId = "workers-ai" | "gemini" | "claude";
 
 export interface SlideEditRequest {
   system: string;
@@ -30,6 +31,8 @@ export interface FastPathProvider {
 export const DEFAULT_WORKERS_AI_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 /** Paid tier only; quick edits ask for its lowest thinking level to keep them quick. */
 export const DEFAULT_GEMINI_MODEL = "gemini-4-neon";
+/** The model the Slide Agent's runs use too; quick edits ask for low effort to keep them quick. */
+export const DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5";
 
 /** The slice of the `AI` binding a quick edit uses (also met by the evaluation script's REST shim). */
 export interface AiRunner {
@@ -169,6 +172,69 @@ export function createGeminiProvider(
           });
         }
         if (chunk.text) yield chunk.text;
+      }
+    },
+  };
+}
+
+/**
+ * A Cloudflare federated credential binding (`provider: "anthropic"`): it exchanges the Worker's
+ * OIDC token through Anthropic Workload Identity Federation and attaches a short-lived token to
+ * each request outside the Worker, so no API key is stored and none is visible here.
+ */
+export interface ClaudeCredential {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}
+
+export type ClaudeMessages = Pick<Anthropic["beta"]["messages"], "stream">;
+
+/** The official SDK, loaded on first use, sending every request through the binding. */
+async function loadClaudeMessages(credential: ClaudeCredential): Promise<ClaudeMessages> {
+  const { default: AnthropicClient } = await import("@anthropic-ai/sdk");
+  return new AnthropicClient({
+    // Required by the SDK; the binding strips it and attaches the exchanged token.
+    apiKey: "binding",
+    fetch: (url, init) => credential.fetch(url, init),
+  }).beta.messages;
+}
+
+export function createClaudeProvider(
+  credential: ClaudeCredential,
+  model: string,
+  loadMessages: (credential: ClaudeCredential) => Promise<ClaudeMessages> = loadClaudeMessages,
+): FastPathProvider {
+  return {
+    id: "claude",
+    model,
+    async *streamSlideEdit(request) {
+      const messages = await loadMessages(credential);
+      const stream = messages.stream(
+        {
+          model,
+          max_tokens: request.maxOutputTokens,
+          system: request.system,
+          messages: [{ role: "user", content: request.user }],
+          output_config: { effort: "low" },
+          // A request a safety classifier declines is retried on the model Anthropic picks.
+          betas: ["server-side-fallback-2026-07-01"],
+          fallbacks: "default",
+        },
+        { signal: request.signal },
+      );
+      for await (const event of stream) {
+        if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
+          yield event.delta.text;
+        }
+      }
+      const message = await stream.finalMessage();
+      request.onUsage?.({
+        inputTokens: message.usage.input_tokens,
+        outputTokens: message.usage.output_tokens,
+      });
+      if (message.stop_reason === "refusal") {
+        throw new Error(
+          `Claude declined the edit (${message.stop_details?.category ?? "refusal"})`,
+        );
       }
     },
   };

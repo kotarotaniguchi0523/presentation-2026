@@ -2,6 +2,7 @@ import type { ElementNode } from "@ingenui/incremental-jsx-parser/core";
 import { render } from "suraido.js";
 import type { SlideLayoutIssue } from "../protocol";
 import { renderSlideNodeToSuraido, type AdapterOptions } from "./adapter";
+import type { PostCard } from "./post";
 
 interface RgbColor {
   r: number;
@@ -24,7 +25,7 @@ const MIN_TEXT_PX = 30;
  * headers, stat labels), so they are held to a lower floor instead of the 30px body rule.
  */
 const SMALL_BY_DESIGN =
-  ".suraido-aside, .suraido-code, .suraido-stat span, .suraido-matrix thead, figcaption, cite, code, small, sub, sup, .genui-quote-cite, .genui-blocked-media";
+  ".suraido-aside, .suraido-code, .suraido-stat span, .suraido-matrix thead, figcaption, cite, code, small, sub, sup, .genui-quote-cite, .genui-post-meta, .genui-blocked-media";
 const MIN_SMALL_TEXT_PX = 18;
 
 function srgbChannel(linear: number): number {
@@ -218,15 +219,25 @@ function measureStage(stage: HTMLElement, slideIndex: number): SlideLayoutIssue[
  */
 export function createDeckMeasurer(
   onIssues: (issues: SlideLayoutIssue[]) => void,
-  opts: AdapterOptions = {},
-): { update(slides: readonly ElementNode[]): void; destroy(): void } {
+  options: AdapterOptions = {},
+): {
+  update(slides: readonly ElementNode[]): void;
+  /** The X post cards the deck now shows: every slide is drawn and measured again with them. */
+  setPosts(posts: readonly PostCard[]): void;
+  destroy(): void;
+} {
+  const opts: AdapterOptions = { ...options };
   const host = document.createElement("div");
   host.className = "genui-measure";
   host.setAttribute("aria-hidden", "true");
   document.body.appendChild(host);
 
-  /** Per slide: what is drawn, and its issues once measured (null = needs measuring). */
-  const drawn: { node: ElementNode; stage: HTMLElement; issues: SlideLayoutIssue[] | null }[] = [];
+  /** Per slide: what is drawn (null = draw again), and its issues once measured (null = measure). */
+  const drawn: {
+    node: ElementNode | null;
+    stage: HTMLElement;
+    issues: SlideLayoutIssue[] | null;
+  }[] = [];
   let pending: readonly ElementNode[] = [];
   let lastReported = "";
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -284,6 +295,11 @@ export function createDeckMeasurer(
     update(slides) {
       if (slides === pending) return;
       pending = slides;
+      schedule();
+    },
+    setPosts(posts) {
+      opts.posts = new Map(posts.map((post) => [post.id, post]));
+      for (const slot of drawn) slot.node = null;
       schedule();
     },
     destroy() {

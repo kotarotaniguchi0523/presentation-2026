@@ -4,6 +4,8 @@ import {
   SESSION_BYTES_HEADER,
   SESSION_CHECKPOINT_CHUNK_BYTES,
   SESSION_CHECKPOINT_RETENTION_MS,
+  SESSION_FORMAT,
+  SESSION_FORMAT_HEADER,
   SESSION_SHA256_HEADER,
   type RunRef,
 } from "../src/protocol";
@@ -72,7 +74,7 @@ function setup() {
     ).toBe(true);
   };
   dispatch(RUN, "m-1");
-  /** The run reports Claude's exit (it is then finalizing). */
+  /** The run reports Pi's exit (it is then finalizing). */
   const complete = (
     run: RunRef,
     {
@@ -87,7 +89,7 @@ function setup() {
       JSON.stringify({ type: "runner.complete", ...run, exitCode: 0, sessionCheckpoint, finalJsx }),
     );
   };
-  /** The run reports Claude's exit and GitHub reports how the workflow ended. */
+  /** The run reports Pi's exit and GitHub reports how the workflow ended. */
   const finish = (run: RunRef, conclusion = "success", finalJsx?: string) => {
     complete(run, { finalJsx });
     coord.reconcileCompletedRun(run.runId, run.attempt, conclusion);
@@ -150,11 +152,12 @@ function upload(
   coord: ConversationCoordinator,
   run: RunRef,
   body: ReadableStream<Uint8Array> | Uint8Array | null,
-  meta: { sha256?: string; bytes?: string },
+  meta: { sha256?: string; bytes?: string; format?: string | null },
 ) {
   return coord.handleSessionRequest(
     sessionRequest("PUT", run, {
       headers: {
+        ...(meta.format === null ? {} : { [SESSION_FORMAT_HEADER]: meta.format ?? SESSION_FORMAT }),
         ...(meta.sha256 === undefined ? {} : { [SESSION_SHA256_HEADER]: meta.sha256 }),
         ...(meta.bytes === undefined ? {} : { [SESSION_BYTES_HEADER]: meta.bytes }),
       },
@@ -208,6 +211,7 @@ describe("Session checkpoint in the conversation DO", () => {
       bytes: data.byteLength,
       sha256: sha256Hex(data),
       savedAt: NOW_SEC * 1000,
+      format: SESSION_FORMAT,
     };
     expect(coord.getState()).toMatchObject({ lastCheckpoint: null, pendingCheckpoint: checkpoint });
     expect(storage.alarms).toEqual([NOW_SEC * 1000 + SESSION_CHECKPOINT_RETENTION_MS]);
@@ -528,6 +532,36 @@ describe("Session checkpoint in the conversation DO", () => {
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({ error: "invalid_checkpoint_upload" });
     expect(coord.getState()!.pendingCheckpoint).toBeNull();
+  });
+
+  it("keeps only a session in the format the runner resumes", async () => {
+    const { coord } = setup();
+    for (const format of [null, "claude-session-v1", "pi-session-v2"]) {
+      const res = await upload(coord, RUN, bytes(3), {
+        sha256: sha256Hex(bytes(3)),
+        bytes: "3",
+        format,
+      });
+      expect(res.status, String(format)).toBe(400);
+      expect(await res.json()).toEqual({ error: "unsupported_checkpoint_format" });
+    }
+    expect(coord.getState()!.pendingCheckpoint).toBeNull();
+  });
+
+  it("never serves a Claude Code session saved before the move to Pi", async () => {
+    const { coord, storage, adopt } = setup();
+    await adopt(RUN, bytes(9), RUN2);
+    expect((await restore(coord, RUN2)).status).toBe(200);
+    // The same checkpoint as the Claude Code runner stored it: no format
+    const row = storage.sql.exec("SELECT state_json FROM session_meta WHERE id = 1").toArray()[0]!;
+    const stored = JSON.parse(String(row.state_json));
+    delete stored.lastCheckpoint.format;
+    storage.sql.exec("UPDATE session_meta SET state_json = ? WHERE id = 1", JSON.stringify(stored));
+    expect(coord.getState()!.lastCheckpoint).toMatchObject({ generation: 1 });
+    expect(coord.getState()!.lastCheckpoint).not.toHaveProperty("format");
+    expect((await restore(coord, RUN2)).status).toBe(204);
+    // The next session the run saves replaces it
+    expect((await putCheckpoint(coord, RUN2, bytes(4))).status).toBe(200);
   });
 
   it("takes a checkpoint of a single byte", async () => {

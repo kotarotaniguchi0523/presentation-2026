@@ -27,7 +27,8 @@ import {
   type DeckStateInfo,
   type PreviewBridgeHandle,
 } from "../SlidePreviewFrame";
-import { isRunStreaming } from "../../protocol";
+import { PREVIEW_CHANNEL, isRunStreaming } from "../../protocol";
+import { createPostCardFeed } from "../post-cards";
 import { describeRpcError, unstoppedRunsOf } from "../rpc-errors";
 import { warnUnstoppedRuns } from "../unstopped-runs";
 import { createConversationSocket } from "../useConversationSocket";
@@ -112,9 +113,18 @@ export function ConversationWorkspacePage() {
     },
   );
 
+  // X posts the preview's deck names: the Worker reads them, and the preview is handed the text.
+  const postFeed = createPostCardFeed(
+    (urls) => ctx().orpc.posts.resolve.call({ urls }),
+    (posts) => bridge?.post({ channel: PREVIEW_CHANNEL, type: "posts", posts }),
+  );
+  onCleanup(() => postFeed.dispose());
+
   const configQuery = useQuery(() => ctx().orpc.config.get.queryOptions());
   const [quickScope, setQuickScope] = createSignal<"slide" | "deck">("slide");
-  const [quickProvider, setQuickProvider] = createSignal<"workers-ai" | "gemini">("workers-ai");
+  const [quickProvider, setQuickProvider] = createSignal<"workers-ai" | "gemini" | "claude">(
+    "workers-ai",
+  );
 
   // A run is live once it is attached; "dispatching" without one is a dispatch still being made.
   const isRunning = createMemo(() => {
@@ -137,7 +147,7 @@ export function ConversationWorkspacePage() {
   );
 
   // A run without a connected runner may have ended on GitHub's side (crash, cancel, or the
-  // workflow's closing jobs after Claude exits), and a dispatch whose Worker died leaves a reservation
+  // workflow's closing jobs after Pi exits), and a dispatch whose Worker died leaves a reservation
   // that the DO undoes when next read. Poll reconcile until the DO settles either; the resulting
   // state arrives over the WebSocket. Finalizing ends within seconds, so it is polled faster.
   useQuery(() => {
@@ -298,7 +308,10 @@ export function ConversationWorkspacePage() {
         typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `msg-${Date.now()}`,
       viewContext,
       scope: layout ? "slide" : quickScope(),
-      provider: configQuery.data.quickEdit.geminiModel ? quickProvider() : undefined,
+      provider:
+        configQuery.data.quickEdit.geminiModel || configQuery.data.quickEdit.claudeModel
+          ? quickProvider()
+          : undefined,
     });
   };
 
@@ -372,11 +385,7 @@ export function ConversationWorkspacePage() {
                 <article class={`msg msg-${m.role}`}>
                   <div class="msg-meta">
                     <strong>
-                      {m.role === "user"
-                        ? "あなた"
-                        : m.role === "assistant"
-                          ? "Claude"
-                          : "システム"}
+                      {m.role === "user" ? "あなた" : m.role === "assistant" ? "Pi" : "システム"}
                     </strong>
                     <Show when={m.ackStage}>
                       {(stage) => (
@@ -446,16 +455,16 @@ export function ConversationWorkspacePage() {
                 <Button
                   class="btn-warn btn-sm"
                   onClick={() => live.sendInterrupt()}
-                  data-agent-confirm="実行中の Claude Code へ SIGINT 中断を送信します"
+                  data-agent-confirm="実行中の Pi へ中断（abort）を送信します"
                 >
-                  中断 (SIGINT)
+                  中断
                 </Button>
               </Show>
               <Show when={canEndRun()}>
                 <Button
                   class="btn-ghost btn-sm"
                   disabled={endRequestedRun() === live.state()?.activeRun?.runId}
-                  data-agent-confirm="実行中の Claude Code を今の応答の後で終了させ、セッションを保存します"
+                  data-agent-confirm="実行中の Pi を今の応答の後で終了させ、セッションを保存します"
                   onClick={() => {
                     if (live.sendClose()) {
                       setEndRequestedRun(live.state()?.activeRun?.runId ?? null);
@@ -533,22 +542,35 @@ export function ConversationWorkspacePage() {
                 </SegmentedControlItem>
               </SegmentedControl>
               <Loading fallback={null}>
-                <Show when={configQuery.data.quickEdit.geminiModel}>
+                <Show
+                  when={
+                    configQuery.data.quickEdit.geminiModel || configQuery.data.quickEdit.claudeModel
+                  }
+                >
                   <SegmentedControl
                     class="segmented"
                     aria-label="クイック修正のモデル"
                     value={quickProvider()}
                     onValueChange={(next) => {
-                      if (next === "workers-ai" || next === "gemini") setQuickProvider(next);
+                      if (next === "workers-ai" || next === "gemini" || next === "claude") {
+                        setQuickProvider(next);
+                      }
                     }}
                   >
                     <SegmentedControlIndicator class="segmented-indicator" />
                     <SegmentedControlItem class="segmented-item" value="workers-ai">
                       Workers AI
                     </SegmentedControlItem>
-                    <SegmentedControlItem class="segmented-item" value="gemini">
-                      Gemini
-                    </SegmentedControlItem>
+                    <Show when={configQuery.data.quickEdit.geminiModel}>
+                      <SegmentedControlItem class="segmented-item" value="gemini">
+                        Gemini
+                      </SegmentedControlItem>
+                    </Show>
+                    <Show when={configQuery.data.quickEdit.claudeModel}>
+                      <SegmentedControlItem class="segmented-item" value="claude">
+                        Claude
+                      </SegmentedControlItem>
+                    </Show>
                   </SegmentedControl>
                 </Show>
               </Loading>
@@ -576,7 +598,7 @@ export function ConversationWorkspacePage() {
                   </span>
                   <Button
                     class="btn-warn btn-sm"
-                    data-agent-confirm="実ブラウザで検出したレイアウト崩れの修正を依頼します（待機中はクイック修正、実行中は Claude Code へ）"
+                    data-agent-confirm="実ブラウザで検出したレイアウト崩れの修正を依頼します（待機中はクイック修正、実行中は Pi へ）"
                     onClick={() => {
                       const fix =
                         "検出されたレイアウト警告（はみ出し・文字サイズ・コントラスト・画像エラー）を解消するようスライドを調整してください。";
@@ -624,8 +646,10 @@ export function ConversationWorkspacePage() {
             onReady={(h) => {
               bridge = h;
               live.setPreviewBridge(h);
+              postFeed.replay();
             }}
             onDeckStateChange={(st) => setDeckState(st)}
+            onPostsWanted={(urls) => postFeed.update(urls)}
           />
 
           <div class="preview-footer">

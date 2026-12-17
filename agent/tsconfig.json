@@ -17,12 +17,21 @@
     "isolatedModules": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["@cloudflare/workers-types", "node", "vite/client"]
+    "types": ["@cloudflare/workers-types", "node", "vite/client"],
+    // The Pi guard extension lives under .github/workflows/, outside this package: its type
+    // import resolves to this package's Pi, hoisted or not.
+    "paths": {
+      "@earendil-works/pi-coding-agent": [
+        "./node_modules/@earendil-works/pi-coding-agent",
+        "../node_modules/@earendil-works/pi-coding-agent"
+      ]
+    }
   },
   "include": [
     "src/**/*.ts",
     "src/**/*.tsx",
     "runner/**/*.ts",
+    "../.github/workflows/pi-slide-agent/*.ts",
     "tools/**/*.ts",
     "tests/**/*.ts",
     "tests/**/*.tsx",

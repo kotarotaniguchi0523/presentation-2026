@@ -42,7 +42,7 @@ It prints one line per item: ✓ ok, ✗ blocks, ⚠ could not verify, … waiti
 - the values baked into the build output (`worker.config.json`) match the ones you passed;
 - no agent run is active;
 - the `OIDC_AUDIENCE` Actions variable equals the Worker's;
-- the `ANTHROPIC_API_KEY` Actions secret exists;
+- the `ANTHROPIC_API_KEY` Actions secret exists (Pi and the threat detector both use it);
 - the `GITHUB_TOKEN` Worker secret exists.
 
 Fix what you can. A stale lock means: commit the recompiled lock. A failing test means: fix it, commit and push your branch. Then run `check` again.
@@ -56,7 +56,7 @@ What only the user can do, hand to the user as a short list:
   - Optional: `AGENT_URL` (the Worker's `https://….workers.dev` or custom domain) in the same file. Without it the smoke check uses the URL `cf deploy` prints, or is skipped.
 - **Actions variable `OIDC_AUDIENCE`.** The relay and the session restore request their OIDC token with it, and the Worker rejects any other audience. `check` prints the value the build will use; the user registers exactly that under Settings → Secrets and variables → Actions → Variables. It is one variable for the repository, so staging (`…-staging.workers.dev`) and production cannot both match it — tell the user if they ask for staging.
 - **GitHub settings as code.** `infra/` declares the repository settings, the `main`/`staging` ruleset, the `github-settings` environment and the `OIDC_AUDIENCE` Actions variable with Alchemy v2. `.github/workflows/github-settings.yml` applies them on every push to `main` once the `ALCHEMY_GITHUB_TOKEN` environment secret exists; until then it skips. The very first apply is the user's, by hand, after the merge (`infra/README.md` lists the steps): `vp run @presentation-2026/infra#plan`, then `#apply`. The guard asks before `apply` / `alchemy deploy` and blocks `alchemy destroy`; ask in chat before running either yourself. Secrets stay out of it.
-- **Secrets.** `GITHUB_TOKEN` on the Worker, `ANTHROPIC_API_KEY` in Actions, and the optional `GEMINI_API_KEY`.
+- **Secrets.** `GITHUB_TOKEN` on the Worker, `ANTHROPIC_API_KEY` in Actions, and the optional `GEMINI_API_KEY` on the Worker (quick edit).
   - The user sets these in the dashboard, or by running `vp exec cf workers secrets update …` themselves.
   - Never ask for a secret in chat, and never put one on a command line.
 - **Manual items.** The script prints these at the end every time; it cannot check them. Pass them on as they are.
