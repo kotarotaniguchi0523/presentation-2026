@@ -90,6 +90,9 @@ function handleHostPayload(data: unknown): void {
       else if (msg.action === "overview") controller.toggleOverview();
       else if (msg.action === "goto" && msg.index !== undefined) controller.goTo(msg.index);
       break;
+    case "posts":
+      controller.setPosts(msg.posts);
+      break;
   }
 }
 

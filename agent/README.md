@@ -59,6 +59,9 @@ GitHub（`gh-aw` / Actions / MCP Gateway / Safe Outputs / Issue Artifacts）を�
 - **Moonshine 日本語ストリーミング音声入力（ブラウザ WASM）**: `@moonshine-ai/moonshine-wasm`（`language: "ja"`, `max_tokens_per_second: "13.0"`）を動的ロードし、確定した発話を入力ドラフトへ追記します（自動送信は行いません）。`COOP: same-origin` / `COEP: require-corp` および `/preview.html` 側の `COEP/CORP` を設定済みです。
 - **Workers AI 次回入力候補**: `cloudflare.config.ts` の `bindings.ai()` 経由で会話文脈から次回入力候補チップを提案します（`env.AI` 未接続環境では静的フォールバックに安全に降格し、クリックしてもドラフト入力のみで自動実行しません）。
 - **⚡ クイック修正（Fast-path）**: 軽い修正は GitHub Actions を起動せず、Worker が直接モデル（既定は Workers AI、任意で Gemini）を呼んで数秒で返します。詳細は下の「[⚡ クイック修正](#-クイック修正fast-path)」を参照してください。
+- **X の投稿（`<Post url>`）は文字の札として描く**: 部品一覧の `Post` は、X の投稿を本文・投稿者・日付の札にします。X の `widgets.js` は使いません（プレビューの iframe は `connect-src 'none'`、書き出した HTML は `default-src 'none'` のままです）。本文は Worker が X の公開 oEmbed（`https://publish.x.com/oembed`、鍵なし、`omit_script=1&dnt=true&hide_thread=1&hide_media=1`）から取り、返ってきた `<blockquote>` を workerd の `HTMLRewriter` で読んで文字だけにします（`blockquote > p` の本文と末尾のリンクの日付。HTML はページに入れません）。URL は `https://(x|twitter).com/<user>/status/<id>` だけを受け付け、1 デッキ 12 件まで、取れた札は isolate ごとに 1 時間覚えます。
+  - プレビュー: 会話画面が JSX から `<Post url>` を拾い、oRPC の `posts.resolve` で札を受け取って `MessagePort` の `posts` メッセージで iframe に渡します。届くまでと、削除・非公開などで取れない投稿は、`@ユーザー名` と「x.com で開く」リンクだけの札です。
+  - 書き出し（HTML ダウンロード・確定保存）: Worker が書き出しのときに読み、札をファイルの JSON に入れるので、開いても X へは通信しません。
 - **プロンプト / スライド比較（`/compare`）**: 2 つのプロンプト案と JSX を左右の隔離 `SlidePreviewFrame` で同時描画し、`ingenui` パーサーでスライド枚数・見出し・JSX エラー差分を比較します。
 
 ## ⚡ クイック修正（Fast-path）
@@ -236,4 +239,5 @@ Build command は `pnpm exec vp check && pnpm exec vp test run`、Deploy command
 ## 実機デプロイ前に確認が必要な事項
 
 - ワークフローは `gh-aw` `v1.4.8` の `gh aw compile --strict` でコンパイルしています（共有エンジン定義 `shared/pi-interactive.md` の `behaviors.harness-script`。`engine.durable` は使いません）。`agent-deploy check` はインストール済みの `gh aw` が lock の版（v1.4.8）と同じときだけ lock を比べます。Worker と `agent.lock.yml` は同じコミットからデプロイしてください（新しいワークフローは Worker の `/ws/runner/:issueNumber/session` を、新しい Worker は新しい Relay の保存を前提にします）。手順は上の「デプロイ（agent-deploy）」のとおりです。
+- X の oEmbed はサンドボックスから実際には呼んでいません（応答形式は X の公開ドキュメントと 2026-12 時点の実例に合わせ、テストは偽の応答で確認）。デプロイ後に実在の投稿 URL で札が出ることを確かめてください。`HTMLRewriter` の読み取りは Miniflare（workerd 1.20261208.1）で確認済みです。
 - 実 GitHub-hosted Runner 上での Docker AWF マウント（`/tmp/gh-aw/relay:/tmp/gh-aw/relay:rw`）の UID/GID 権限、実 Claude Sonnet 5.5（AWF api-proxy 経由）への `abort` 後の同一セッション再指示は、実 GitHub Actions 環境での統合テストで確認してください（ローカルでは偽の Anthropic API・偽の Gemini と実 Pi 1.6.1 で確認済み。詳細は [`docs/research/pi-migration.md`](./docs/research/pi-migration.md)）。

@@ -24,7 +24,7 @@ const MIN_TEXT_PX = 30;
  * headers, stat labels), so they are held to a lower floor instead of the 30px body rule.
  */
 const SMALL_BY_DESIGN =
-  ".suraido-aside, .suraido-code, .suraido-stat span, .suraido-matrix thead, figcaption, cite, code, small, sub, sup, .genui-quote-cite, .genui-blocked-media";
+  ".suraido-aside, .suraido-code, .suraido-stat span, .suraido-matrix thead, figcaption, cite, code, small, sub, sup, .genui-quote-cite, .genui-post-meta, .genui-blocked-media";
 const MIN_SMALL_TEXT_PX = 18;
 
 function srgbChannel(linear: number): number {

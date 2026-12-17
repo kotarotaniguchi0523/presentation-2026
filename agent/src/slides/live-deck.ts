@@ -13,6 +13,7 @@ import {
   renderSlideNodeToSuraido,
   type AdapterOptions,
 } from "./adapter";
+import type { PostCard } from "./post";
 import { createSlideSchemaChecks, type AllowedTheme } from "./schema";
 import { applyThemeTokensToRoot } from "./themes";
 
@@ -71,6 +72,8 @@ export interface StreamingDeckController {
   goTo(index: number, step?: number): void;
   move(dir: 1 | -1): void;
   toggleOverview(): void;
+  /** Cards for the X posts the deck names; every slide is drawn again with them. */
+  setPosts(posts: readonly PostCard[]): void;
   /** Current observable state of the single Deck. */
   getState(): LiveDeckState;
   /** The current slide AST nodes (same array until the AST changes). */
@@ -96,6 +99,10 @@ export function mountStreamingDeck(
   opts: AdapterOptions & { onStateChange?: (state: LiveDeckState) => void } = {},
 ): StreamingDeckController {
   const checks = createSlideSchemaChecks();
+  const renderOpts: AdapterOptions = {
+    allowedImageHosts: opts.allowedImageHosts,
+    posts: opts.posts,
+  };
   let revision = 0;
   let finalized = false;
   let theme: AllowedTheme = "olivia";
@@ -129,7 +136,7 @@ export function mountStreamingDeck(
         slotUpdaters.get(slotIndex)?.delete(update);
       });
 
-      return () => renderSlideNodeToSuraido(currentSlides[slotIndex], opts);
+      return () => renderSlideNodeToSuraido(currentSlides[slotIndex], renderOpts);
     });
 
     slotComponents[slotIndex] = Comp;
@@ -301,6 +308,14 @@ export function mountStreamingDeck(
     },
     toggleOverview(): void {
       deckComp.show(!deckComp.state.over);
+      emitState();
+    },
+    setPosts(posts: readonly PostCard[]): void {
+      renderOpts.posts = new Map(posts.map((post) => [post.id, post]));
+      for (const updaters of slotUpdaters.values()) {
+        for (const fn of [...updaters]) fn();
+      }
+      flushSync();
       emitState();
     },
     getState,

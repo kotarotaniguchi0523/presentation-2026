@@ -4,10 +4,12 @@ import "./deck-styles";
 import * as v from "valibot";
 import { EXPORT_DATA_ID } from "./export-html";
 import { mountStreamingDeck } from "./live-deck";
+import { PostCardListSchema } from "./post";
 
 const ExportDataSchema = v.object({
   jsx: v.string(),
   allowedImageHosts: v.optional(v.array(v.string())),
+  posts: v.optional(PostCardListSchema),
 });
 
 const root = document.getElementById("root");
@@ -20,7 +22,10 @@ if (root && data.success) {
   // The Deck reads the position from the URL before it knows the slides' paths, and then writes
   // its own; keep the one the file was opened with and go there once the slides exist.
   const opened = location.hash;
-  const deck = mountStreamingDeck(root, { allowedImageHosts: data.output.allowedImageHosts });
+  const deck = mountStreamingDeck(root, {
+    allowedImageHosts: data.output.allowedImageHosts,
+    posts: new Map((data.output.posts ?? []).map((post) => [post.id, post])),
+  });
   deck.loadSnapshot(0, data.output.jsx, true);
   if (opened && opened !== location.hash) {
     history.replaceState(null, "", opened);

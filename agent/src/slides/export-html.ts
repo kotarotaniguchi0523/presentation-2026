@@ -1,5 +1,6 @@
 import { createParser } from "@ingenui/incremental-jsx-parser/core";
-import { extractDeckFromAst, type AdapterOptions } from "./adapter";
+import { extractDeckFromAst } from "./adapter";
+import type { PostCard } from "./post";
 import { createSlideSchemaChecks, type AllowedTheme } from "./schema";
 
 /**
@@ -15,8 +16,16 @@ export interface ExportViewer {
 export const EXPORT_DATA_ID = "suraido-export-data";
 
 /** What the viewer is handed, as JSON. */
-interface ExportData extends AdapterOptions {
+interface ExportData {
   jsx: string;
+  allowedImageHosts?: readonly string[];
+  posts?: readonly PostCard[];
+}
+
+export interface StaticExportOptions {
+  allowedImageHosts?: readonly string[];
+  /** Cards for the X posts the deck names, resolved before the file is built. */
+  posts?: readonly PostCard[];
 }
 
 export interface BuiltHtmlArtifact {
@@ -75,7 +84,7 @@ async function sha256(input: string): Promise<Uint8Array> {
 export async function buildStaticSlideHtml(
   jsxSource: string,
   viewer: ExportViewer,
-  opts: AdapterOptions = {},
+  opts: StaticExportOptions = {},
 ): Promise<BuiltHtmlArtifact> {
   const errors: string[] = [];
   const parser = createParser({
@@ -93,7 +102,11 @@ export async function buildStaticSlideHtml(
   const script = inlineScript(viewer.js);
   const scriptHash = btoa(String.fromCharCode(...(await sha256(script))));
   const contentSecurityPolicy = `default-src 'none'; script-src 'sha256-${scriptHash}'; style-src 'unsafe-inline'; img-src https:; base-uri 'none'; form-action 'none'`;
-  const data: ExportData = { jsx: jsxSource, allowedImageHosts: opts.allowedImageHosts };
+  const data: ExportData = {
+    jsx: jsxSource,
+    allowedImageHosts: opts.allowedImageHosts,
+    posts: opts.posts?.length ? opts.posts : undefined,
+  };
 
   const html = `<!doctype html>
 <html lang="ja">

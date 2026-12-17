@@ -21,6 +21,7 @@ import {
 } from "suraido.js";
 import { Fragment, jsx } from "suraido.js/jsx-runtime";
 import * as v from "valibot";
+import { parsePostUrl, type PostCard } from "./post";
 import {
   ALLOWED_THEMES,
   GridRatioSchema,
@@ -32,6 +33,8 @@ import {
 export interface AdapterOptions {
   /** Optional allowlist of HTTPS hostnames permitted for <Image src> */
   allowedImageHosts?: readonly string[];
+  /** X posts the Worker has read, by post id; a <Post> without one shows its link alone. */
+  posts?: ReadonlyMap<string, PostCard>;
 }
 
 export interface ExtractedDeck {
@@ -171,6 +174,44 @@ function renderTable(node: ElementNode, opts: AdapterOptions): Child {
         ? jsx("thead", { children: headerRows.map((r) => renderRow(r, true)) })
         : null,
       jsx("tbody", { children: bodyRows.map((r) => renderRow(r, false)) }),
+    ],
+  });
+}
+
+/**
+ * An X post as a card of text: never X's widget, so nothing of X's runs in the preview or the
+ * exported file. Until (or unless) the Worker has read the post, the card says where it lives.
+ */
+function renderPost(node: ElementNode, opts: AdapterOptions, streamingClass?: string): Child {
+  const ref = parsePostUrl(node.props.url);
+  if (!ref) {
+    return jsx("div", {
+      class: "genui-blocked-media",
+      children: "Blocked post URL (not an X post)",
+    });
+  }
+  const card = opts.posts?.get(ref.id);
+  const byline = card ? `${card.authorName} @${card.authorHandle}` : `@${ref.handle}`;
+  return jsx("figure", {
+    class: `genui-post${card ? "" : " is-unresolved"}${streamingClass ? ` ${streamingClass}` : ""}`,
+    children: [
+      jsx("blockquote", {
+        class: "genui-post-text",
+        children: card ? card.text : "X の投稿",
+      }),
+      jsx("figcaption", {
+        class: "genui-post-meta",
+        children: [
+          jsx("span", { class: "genui-post-author", children: byline }),
+          card?.date ? jsx("span", { children: card.date }) : null,
+          jsx("a", {
+            href: ref.url,
+            target: "_blank",
+            rel: "noopener noreferrer",
+            children: "x.com で開く",
+          }),
+        ],
+      }),
     ],
   });
 }
@@ -319,6 +360,8 @@ function elementToSuraidoChild(node: ElementNode, opts: AdapterOptions): Child {
         children,
       });
     }
+    case "Post":
+      return renderPost(node, opts, streamingClass);
     default:
       // Any unknown or disallowed element is dropped safely (Spec §7.4).
       return null;

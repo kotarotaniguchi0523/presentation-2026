@@ -1,4 +1,5 @@
 import * as v from "valibot";
+import { PostCardListSchema } from "./slides/post";
 
 const PROTOCOL_VERSION = 1 as const;
 export const MAX_WS_MESSAGE_BYTES = 256 * 1024;
@@ -392,6 +393,11 @@ export const PreviewHostMessageSchema = v.variant("type", [
     type: v.literal("navigate"),
     action: v.picklist(["prev", "next", "goto", "overview"]),
     index: v.optional(NonNegIntSchema),
+  }),
+  v.object({
+    channel: v.literal(PREVIEW_CHANNEL),
+    type: v.literal("posts"),
+    posts: PostCardListSchema,
   }),
 ]);
 export type PreviewHostMessage = v.InferOutput<typeof PreviewHostMessageSchema>;

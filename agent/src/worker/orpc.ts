@@ -15,6 +15,7 @@ import {
 } from "../protocol";
 import type { ConversationSessionDO } from "../session/session-do";
 import { compareSlideDecks } from "../slides/compare";
+import { MAX_POSTS_PER_DECK, parsePostUrl, type PostRef } from "../slides/post";
 import type { AccessIdentity } from "./auth";
 import { buildHtmlExport } from "./export-viewer";
 import { withCurrentDeck } from "./fast-path/deck-sync";
@@ -31,6 +32,7 @@ import {
 import { runQuickEdit, type QuickEditFailure } from "./fast-path/quick-edit";
 import type { GitHubClient } from "./github";
 import { suggestNextPrompts } from "./suggestions";
+import { resolvePostCards } from "./x-posts";
 
 export interface WorkerEnv {
   CONVERSATION_SESSION: DurableObjectNamespace<ConversationSessionDO>;
@@ -115,6 +117,24 @@ const PromptCandidateSchema = v.object({
 const CompareDecksInputSchema = v.object({
   left: PromptCandidateSchema,
   right: PromptCandidateSchema,
+});
+
+const ResolvePostsInputSchema = v.object({
+  urls: v.pipe(
+    v.array(
+      v.pipe(
+        v.string(),
+        v.maxLength(300),
+        v.rawTransform(({ dataset, addIssue, NEVER }) => {
+          const ref = parsePostUrl(dataset.value);
+          if (ref) return ref;
+          addIssue({ message: "Not an X post URL" });
+          return NEVER;
+        }),
+      ),
+    ),
+    v.maxLength(MAX_POSTS_PER_DECK),
+  ),
 });
 
 function parseAllowedRepos(raw: string | undefined): Set<string> {
@@ -592,6 +612,14 @@ export const appRouter = {
   suggestions: {
     next: authed.input(NextSuggestionsInputSchema).handler(async ({ input, context }) => {
       return suggestNextPrompts(input, context.env.AI);
+    }),
+  },
+
+  posts: {
+    /** Text cards for the X posts a deck names, read from X's oEmbed (see x-posts.ts). */
+    resolve: authed.input(ResolvePostsInputSchema).handler(async ({ input }) => {
+      const refs: PostRef[] = input.urls;
+      return { posts: await resolvePostCards(refs) };
     }),
   },
 

@@ -66,6 +66,45 @@
   color: var(--suraido-muted);
 }
 
+.genui-post {
+  margin: 24px 0;
+  padding: 28px 36px;
+  max-width: 1200px;
+  border: 2px solid color-mix(in oklab, var(--suraido-fg) 14%, var(--suraido-bg));
+  border-radius: 20px;
+  background: var(--suraido-bg);
+}
+
+.genui-post-text {
+  margin: 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  font-size: var(--suraido-text);
+  line-height: 1.5;
+}
+
+.genui-post.is-unresolved .genui-post-text {
+  color: var(--suraido-muted);
+}
+
+.genui-post-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin-top: 20px;
+  font-size: 26px;
+  color: var(--suraido-muted);
+}
+
+.genui-post-author {
+  font-weight: 700;
+  color: var(--suraido-fg);
+}
+
+.genui-post-meta a {
+  color: var(--suraido-accent);
+}
+
 .genui-blocked-media {
   padding: 24px 32px;
   border: 2px dashed var(--suraido-muted);

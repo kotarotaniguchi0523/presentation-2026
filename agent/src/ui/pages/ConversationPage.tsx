@@ -27,7 +27,8 @@ import {
   type DeckStateInfo,
   type PreviewBridgeHandle,
 } from "../SlidePreviewFrame";
-import { isRunStreaming } from "../../protocol";
+import { PREVIEW_CHANNEL, isRunStreaming } from "../../protocol";
+import { createPostCardFeed } from "../post-cards";
 import { describeRpcError, unstoppedRunsOf } from "../rpc-errors";
 import { warnUnstoppedRuns } from "../unstopped-runs";
 import { createConversationSocket } from "../useConversationSocket";
@@ -110,6 +111,16 @@ export function ConversationWorkspacePage() {
         });
       }
     },
+  );
+
+  // X posts in the deck: the Worker reads them, and the preview is handed the text.
+  const postFeed = createPostCardFeed(
+    async (urls) => (await ctx().orpc.posts.resolve.call({ urls })).posts,
+    (posts) => bridge?.post({ channel: PREVIEW_CHANNEL, type: "posts", posts }),
+  );
+  createEffect(
+    () => live.jsxSnapshot(),
+    (jsx) => postFeed.update(jsx),
   );
 
   const configQuery = useQuery(() => ctx().orpc.config.get.queryOptions());
@@ -638,6 +649,7 @@ export function ConversationWorkspacePage() {
             onReady={(h) => {
               bridge = h;
               live.setPreviewBridge(h);
+              postFeed.replay();
             }}
             onDeckStateChange={(st) => setDeckState(st)}
           />

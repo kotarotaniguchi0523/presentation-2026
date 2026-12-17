@@ -4,6 +4,8 @@ import {
   type BuiltHtmlArtifact,
   type ExportViewer,
 } from "../slides/export-html";
+import { findPostRefs } from "../slides/post";
+import { resolvePostCards } from "./x-posts";
 import type { WorkerEnv } from "./orpc";
 
 /** Where the client build puts the viewer bundle (tools/export-viewer-plugin.ts). */
@@ -25,11 +27,18 @@ async function loadExportViewer(env: WorkerEnv, requestUrl: string): Promise<Exp
   return parsed.output;
 }
 
-/** The deck as one self-contained HTML file, rendered by the bundled suraido.js viewer. */
+/**
+ * The deck as one self-contained HTML file, rendered by the bundled suraido.js viewer. X posts are
+ * read now and carried as text, so the file shows them offline and never loads X.
+ */
 export async function buildHtmlExport(
   env: WorkerEnv,
   requestUrl: string,
   jsx: string,
 ): Promise<BuiltHtmlArtifact> {
-  return buildStaticSlideHtml(jsx, await loadExportViewer(env, requestUrl));
+  const [viewer, posts] = await Promise.all([
+    loadExportViewer(env, requestUrl),
+    resolvePostCards(findPostRefs(jsx)),
+  ]);
+  return buildStaticSlideHtml(jsx, viewer, { posts });
 }
