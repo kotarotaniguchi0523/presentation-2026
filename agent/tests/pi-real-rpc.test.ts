@@ -154,7 +154,7 @@ async function startFakeAnthropic(text: string): Promise<FakeGemini> {
           id: "msg_1",
           type: "message",
           role: "assistant",
-          model: "claude-sonnet-5",
+          model: "claude-sonnet-5-5",
           content: [],
           stop_reason: null,
           usage: { input_tokens: 10, output_tokens: 0 },
@@ -177,13 +177,43 @@ async function startFakeAnthropic(text: string): Promise<FakeGemini> {
   };
 }
 
-/** The model as the workflow names it, and as gh-aw's models.json describes it to Pi. */
+/**
+ * The model as the workflow names it, and as gh-aw's models.json describes it to Pi: for Claude,
+ * gh-aw (pi_models_json.cjs) copies these fields from Pi's own catalog entry.
+ */
 const MODELS = {
-  gemini: { workflow: "google/gemini-4-neon", api: "google-generative-ai", id: "gemini-4-neon" },
+  gemini: {
+    workflow: "google/gemini-4-neon",
+    api: "google-generative-ai",
+    id: "gemini-4-neon",
+    metadata: {},
+  },
   claude: {
-    workflow: "anthropic/claude-sonnet-5",
+    workflow: "anthropic/claude-sonnet-5-5",
     api: "anthropic-messages",
-    id: "claude-sonnet-5",
+    id: "claude-sonnet-5-5",
+    metadata: {
+      reasoning: true,
+      thinkingLevelMap: {
+        minimal: null,
+        low: "low",
+        medium: "medium",
+        high: "high",
+        xhigh: "xhigh",
+        max: "max",
+        off: null,
+      },
+      contextWindow: 1000000,
+      maxTokens: 128000,
+      compat: {
+        forceAdaptiveThinking: true,
+        supportsTemperature: false,
+        supportsMidConvoEffort: true,
+        supportsMidConvoSystemMessages: true,
+        supportsMidConvoToolChanges: true,
+        supportsStrictTools: true,
+      },
+    },
   },
 } as const;
 
@@ -199,7 +229,7 @@ function agentDir(baseUrl: string, model: (typeof MODELS)[keyof typeof MODELS]):
           baseUrl,
           api: model.api,
           apiKey: "awf-proxy",
-          models: [{ id: model.id }],
+          models: [{ ...model.metadata, id: model.id }],
         },
       },
     }),
@@ -316,7 +346,7 @@ describe("Pi 1.6.1 behind the bridge (real CLI, fake Gemini)", () => {
     }
   });
 
-  it("streams a deck from Claude Sonnet 5 at /v1/messages on the Anthropic proxy root", async () => {
+  it("streams a deck from Claude Sonnet 5.5 at /v1/messages on the Anthropic proxy root", async () => {
     const anthropic = await startFakeAnthropic(
       'Here it is.\n```ui+jsx\n<Deck title="Claude"><Slide /></Deck>\n```\nDone.',
     );
@@ -329,7 +359,11 @@ describe("Pi 1.6.1 behind the bridge (real CLI, fake Gemini)", () => {
       // gh-aw writes the proxy root (http://api-proxy:10001); Pi adds /v1/messages itself
       expect(anthropic.requests.map((r) => r.url.split("?")[0])).toEqual(["/v1/messages"]);
       expect(anthropic.requests[0]!.apiKey).toBe("awf-proxy");
-      expect((anthropic.requests[0]!.body as { model: string }).model).toBe("claude-sonnet-5");
+      // What Sonnet 5.5 accepts: adaptive thinking (it rejects disabled thinking and budgets) and
+      // no sampling parameters
+      const body = anthropic.requests[0]!.body as Record<string, unknown>;
+      expect(body).toMatchObject({ model: "claude-sonnet-5-5", thinking: { type: "adaptive" } });
+      expect(body).not.toHaveProperty("temperature");
       expect(JSON.stringify(anthropic.requests)).not.toContain("must-not-reach-pi");
       expect(received.at(-1)).toMatchObject({
         type: "complete",

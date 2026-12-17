@@ -33,7 +33,7 @@ Vite+（`vp` / `tsrs` / `tsdown`）モノレポ構成で、既存のプレゼン
 ├── .github/workflows/
 │   ├── lint.yml                # jactionlint + betterleaks + vp check + build + test
 │   ├── pages.yml               # slides/（/deck/）と react-tokyo/（/react-tokyo/）の GitHub Pages ビルド & デプロイ
-│   ├── shared/pi-interactive.md      # gh-aw BehaviorDefinedEngine（Pi 1.6.1 × Claude Sonnet 5）
+│   ├── shared/pi-interactive.md      # gh-aw BehaviorDefinedEngine（Pi 1.6.1 × Claude Sonnet 5.5）
 │   ├── pi-slide-agent/               # Pi のガード拡張（読み取り専用境界・/v1beta 補正）
 │   ├── agent.md / agent.lock.yml     # gh-aw 宣言的エージェント Workflow
 ├── .vite-hooks/                # Vite+ Git Hooks（pre-commit で自動 vp check --fix + jactionlint）

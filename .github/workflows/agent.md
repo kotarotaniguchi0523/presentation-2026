@@ -30,7 +30,7 @@ imports:
 
 engine:
   id: pi-interactive
-  model: anthropic/claude-sonnet-5
+  model: anthropic/claude-sonnet-5-5
   # One agent job per conversation at a time: the next run restores the session this one saves.
   # The Worker already starts a conversation's next run only once this one has finished, so this
   # is a safety net; holding just the agent job (keyed by conversation) means other
