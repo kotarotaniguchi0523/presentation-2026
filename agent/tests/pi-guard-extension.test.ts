@@ -187,7 +187,7 @@ describe("the Slide Agent's Pi guard extension", () => {
     ).toBeUndefined();
   });
 
-  it("caps the turns of one reply at the workflow's max-turns", async () => {
+  it("caps the model calls of one reply at the workflow's max-turns", async () => {
     expect(maxTurns("40")).toBe(40);
     for (const value of [undefined, "", "0", "-1", "2.5", "many"]) {
       expect(maxTurns(value), String(value)).toBeUndefined();
@@ -198,16 +198,34 @@ describe("the Slide Agent's Pi guard extension", () => {
       const { fire } = load();
       let aborts = 0;
       const ctx = { abort: () => void aborts++ };
-      await fire("agent_start");
-      await fire("turn_start", {}, ctx);
-      await fire("turn_start", {}, ctx);
+      const user = () => fire("message_start", { message: { role: "user", content: "go" } });
+      /** One model call: with tools, or an error Pi retries, another call would follow. */
+      const call = async (tools: boolean, stopReason = tools ? "toolUse" : "stop") => {
+        const message = { role: "assistant", content: [], stopReason };
+        await fire("turn_start", {}, ctx);
+        await fire("message_end", { message });
+        await fire("turn_end", { message, toolResults: tools ? [{}] : [] }, ctx);
+      };
+      await user();
+      await call(true);
       expect(aborts).toBe(0);
-      await fire("turn_start", {}, ctx);
+      // The second call is the last allowed: going on to a third is stopped
+      await call(true);
       expect(aborts).toBe(1);
-      // The next reply starts counting again
-      await fire("agent_start");
-      await fire("turn_start", {}, ctx);
+      // A reply that ends at the cap is not stopped, so a queued follow-up still runs
+      await user();
+      await call(true);
+      await call(false);
       expect(aborts).toBe(1);
+      // The follow-up (same agent loop, no agent_start) gets a fresh count from its user message
+      await user();
+      await call(true);
+      expect(aborts).toBe(1);
+      // A failed or cut-off call at the cap is not retried past it
+      await call(false, "error");
+      expect(aborts).toBe(2);
+      await call(false, "length");
+      expect(aborts).toBe(3);
     } finally {
       if (previous === undefined) delete process.env.GH_AW_MAX_TURNS;
       else process.env.GH_AW_MAX_TURNS = previous;

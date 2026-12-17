@@ -399,7 +399,8 @@ export async function startHostRelay(options: RelayOptions): Promise<RelayHandle
             exitCode: msg.exitCode,
             sessionId: msg.sessionId,
             sessionCheckpoint: outcome.status,
-            finalJsx: redactSensitiveText(msg.finalJsx, extraSecrets),
+            // A run that wrote no deck leaves the stored one as it was.
+            finalJsx: msg.finalJsx ? redactSensitiveText(msg.finalJsx, extraSecrets) : undefined,
           });
           sendToBridge({ type: "complete.ack" });
         })();

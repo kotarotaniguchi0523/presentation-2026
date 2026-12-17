@@ -28,8 +28,10 @@ const PI_CLI = path.join(
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 const GUARD = path.join(REPO_ROOT, GUARD_EXTENSION);
 
-/** One scripted Gemini reply: text, or a single function call. */
-type Step = { text: string } | { call: { name: string; args: Record<string, unknown> } };
+/** One scripted Gemini reply: text, a single function call, or text followed by a call. */
+type Step =
+  | { text: string }
+  | { call: { name: string; args: Record<string, unknown> }; text?: string };
 
 interface FakeGemini {
   baseUrl: string;
@@ -65,7 +67,7 @@ async function startFakeGemini(steps: Step[], delayMs = 0): Promise<FakeGemini> 
       res.writeHead(200, { "content-type": "text/event-stream" });
       const chunks =
         "call" in step
-          ? [[{ functionCall: step.call }]]
+          ? [[...(step.text ? [{ text: step.text }] : []), { functionCall: step.call }]]
           : (step.text.match(/[\s\S]{1,16}/g) ?? [""]).map((text) => [{ text }]);
       for (const parts of chunks) {
         if (res.destroyed) return;
@@ -251,6 +253,7 @@ async function withPi(
     idleExitMs?: number;
     tools?: string;
     model?: keyof typeof MODELS;
+    env?: NodeJS.ProcessEnv;
   } = {},
 ) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-real-"));
@@ -265,6 +268,7 @@ async function withPi(
     // Never reach Pi: the bridge strips them, and gh-aw keeps them out of the sandbox anyway
     ANTHROPIC_API_KEY: "test-anthropic-key-must-not-reach-pi",
     GEMINI_API_KEY: "test-gemini-key-must-not-reach-pi",
+    ...opts.env,
   };
   try {
     const bridge = runPiBridge({
@@ -565,6 +569,168 @@ describe("Pi 1.6.1 behind the bridge (real CLI, fake Gemini)", () => {
         { idleExitMs: 60_000 },
       );
       expect(gemini.requests.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      await gemini.close();
+    }
+  });
+
+  it("keeps a follow-up queued behind a reply when the browser interrupts that reply", async () => {
+    const long = "slow words ".repeat(200);
+    const gemini = await startFakeGemini([{ text: long }, { text: "follow-up answered" }], 20);
+    try {
+      const { received } = await withPi(gemini, async (relay) => {
+        relay.send({ type: "input", messageId: "m-1", text: "talk" });
+        await relay.waitFor((m) => m.type === "text.delta");
+        relay.send({ type: "input", messageId: "m-2", text: "then this" });
+        await relay.waitFor((m) => m.type === "input.ack" && m.messageId === "m-2");
+        relay.send({ type: "interrupt", commandId: "c-1" });
+      });
+      // The abort dropped Pi's queued follow-up; the bridge sent it again, and the run ended
+      expect(received).toContainEqual({
+        type: "input.ack",
+        messageId: "m-2",
+        stage: "model_accepted",
+      });
+      expect(received.find((m) => m.type === "interrupt.ack")).toMatchObject({ stopped: true });
+      expect(JSON.stringify(gemini.requests.at(-1)!.body)).toContain("then this");
+      expect(received.at(-1)).toMatchObject({ type: "complete", exitCode: 0 });
+    } finally {
+      await gemini.close();
+    }
+  });
+
+  it("still runs a follow-up queued behind a reply the turn cap stopped", async () => {
+    const gemini = await startFakeGemini(
+      [{ call: { name: "ls", args: { path: "agent" } } }, { text: "follow-up answered" }],
+      300,
+    );
+    try {
+      const { received } = await withPi(
+        gemini,
+        async (relay) => {
+          relay.send({ type: "input", messageId: "m-1", text: "look around" });
+          await relay.waitFor((m) => m.type === "input.ack" && m.stage === "model_accepted");
+          relay.send({ type: "input", messageId: "m-2", text: "then summarise" });
+          await relay.waitFor(
+            (m) => m.type === "input.ack" && m.messageId === "m-2" && m.stage === "model_accepted",
+          );
+        },
+        { env: { GH_AW_MAX_TURNS: "1" } },
+      );
+      // One model call for the first reply (the cap), then the follow-up's
+      expect(gemini.requests).toHaveLength(2);
+      expect(JSON.stringify(gemini.requests[1]!.body)).toContain("then summarise");
+      expect(received.filter((m) => m.type === "error").map((m) => m.code)).toEqual([
+        "pi_reply_aborted",
+      ]);
+      expect(received.at(-1)).toMatchObject({ type: "complete", exitCode: 0 });
+    } finally {
+      await gemini.close();
+    }
+  });
+
+  it("runs an instruction that arrives while an interrupt is stopping the reply", async () => {
+    const long = "slow words ".repeat(200);
+    const gemini = await startFakeGemini([{ text: long }, { text: "answered" }], 20);
+    try {
+      const { received } = await withPi(gemini, async (relay) => {
+        relay.send({ type: "input", messageId: "m-1", text: "talk" });
+        await relay.waitFor((m) => m.type === "text.delta");
+        relay.send({ type: "interrupt", commandId: "c-1" });
+        relay.send({ type: "input", messageId: "m-2", text: "instead this" });
+        await relay.waitFor(
+          (m) => m.type === "input.ack" && m.messageId === "m-2" && m.stage === "model_accepted",
+        );
+      });
+      expect(JSON.stringify(gemini.requests.at(-1)!.body)).toContain("instead this");
+      expect(received.at(-1)).toMatchObject({ type: "complete", exitCode: 0 });
+    } finally {
+      await gemini.close();
+    }
+  });
+
+  it("keeps the order of two follow-ups across an interrupt of the reply before them", async () => {
+    const long = "slow words ".repeat(200);
+    const gemini = await startFakeGemini(
+      [{ text: long }, { text: "B answered" }, { text: "C answered" }],
+      20,
+    );
+    try {
+      const { received } = await withPi(gemini, async (relay) => {
+        relay.send({ type: "input", messageId: "a", text: "A" });
+        await relay.waitFor((m) => m.type === "text.delta");
+        relay.send({ type: "input", messageId: "b", text: "B" });
+        relay.send({ type: "input", messageId: "c", text: "C" });
+        await relay.waitFor((m) => m.type === "input.ack" && m.messageId === "c");
+        relay.send({ type: "interrupt", commandId: "i" });
+        await relay.waitFor(
+          (m) => m.type === "input.ack" && m.messageId === "c" && m.stage === "model_accepted",
+        );
+      });
+      expect(
+        received
+          .filter((m) => m.type === "input.ack" && m.stage === "model_accepted")
+          .map((m) => (m as { messageId: string }).messageId),
+      ).toEqual(["a", "b", "c"]);
+      const lastUser = (i: number) => {
+        const contents = (gemini.requests[i]!.body as { contents: Array<{ role: string }> })
+          .contents;
+        return JSON.stringify(contents.filter((c) => c.role === "user").at(-1));
+      };
+      expect(lastUser(1)).toContain('"B"');
+      expect(lastUser(2)).toContain('"C"');
+      expect(received.at(-1)).toMatchObject({ type: "complete", exitCode: 0 });
+    } finally {
+      await gemini.close();
+    }
+  });
+
+  it("takes two instructions sent together, one after the other", async () => {
+    const gemini = await startFakeGemini([{ text: "first answer" }, { text: "second answer" }]);
+    try {
+      const { received } = await withPi(gemini, async (relay) => {
+        // Both arrive before Pi has even opened its session
+        relay.send({ type: "input", messageId: "m-1", text: "one" });
+        relay.send({ type: "input", messageId: "m-2", text: "two" });
+        await relay.waitFor(
+          (m) => m.type === "input.ack" && m.messageId === "m-2" && m.stage === "model_accepted",
+        );
+      });
+      expect(
+        received.filter((m) => m.type === "input.ack" && m.stage === "model_accepted"),
+      ).toEqual([
+        { type: "input.ack", messageId: "m-1", stage: "model_accepted" },
+        { type: "input.ack", messageId: "m-2", stage: "model_accepted" },
+      ]);
+      expect(gemini.requests).toHaveLength(2);
+      expect(received.filter((m) => m.type === "error")).toEqual([]);
+    } finally {
+      await gemini.close();
+    }
+  });
+
+  it("finds a deck that opens the message after a tool call", async () => {
+    const gemini = await startFakeGemini([
+      { text: "Checking the repository.", call: { name: "ls", args: { path: "agent" } } },
+      { text: '```ui+jsx\n<Deck title="After tools"></Deck>\n```' },
+    ]);
+    try {
+      const { received } = await withPi(gemini, async (relay) => {
+        relay.send({ type: "input", messageId: "m-1", text: "make it" });
+      });
+      const text = received
+        .filter(
+          (m): m is Extract<BridgeToRelayMessage, { type: "text.delta" }> =>
+            m.type === "text.delta",
+        )
+        .map((m) => m.text)
+        .join("");
+      expect(text).toContain("Checking the repository.");
+      expect(text).not.toContain("ui+jsx");
+      expect(received.at(-1)).toMatchObject({
+        type: "complete",
+        finalJsx: '<Deck title="After tools"></Deck>\n',
+      });
     } finally {
       await gemini.close();
     }

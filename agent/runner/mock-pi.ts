@@ -10,7 +10,8 @@
  *
  * MOCK_PI_COMMAND_LOG names a file each received command type is appended to, after a line
  * naming which credentials were in its environment. MOCK_PI_EXIT_CODE makes it exit at once;
- * MOCK_PI_SETTLE_ABORTED makes every reply settle as aborted (as a turn cap or extension would).
+ * MOCK_PI_SETTLE_ABORTED makes every reply settle as aborted (as a turn cap or extension would);
+ * MOCK_PI_STATE_DELAY_MS holds back the answer to `get_state`, as a slow start would.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -108,6 +109,8 @@ let streaming = false;
 let aborted = false;
 let turnCount = 0;
 const followUps: string[] = [];
+/** Abort commands answered once the run has settled, as Pi answers them. */
+const abortsAwaitingIdle: Array<() => void> = [];
 
 async function runAgent(first: string): Promise<void> {
   streaming = true;
@@ -154,13 +157,18 @@ async function runAgent(first: string): Promise<void> {
       { type: "message", message: { role: "user", content: prompt } },
       { type: "message", message: { role: "assistant", content: assistant.content } },
     ]);
-    // An abort ends the reply; messages still queued go on, as in Pi.
-    aborted = false;
+    // An abort ends the run, as in Pi: queued follow-ups stay queued and do not run.
+    if (aborted) break;
     next = followUps.shift();
   }
   emit({ type: "agent_end", messages: [], willRetry: false });
   streaming = false;
-  emit({ type: "agent_settled", aborted: process.env.MOCK_PI_SETTLE_ABORTED === "1" });
+  emit({
+    type: "agent_settled",
+    aborted: aborted || process.env.MOCK_PI_SETTLE_ABORTED === "1",
+  });
+  aborted = false;
+  for (const answer of abortsAwaitingIdle.splice(0)) answer();
 }
 
 function handle(command: {
@@ -173,9 +181,14 @@ function handle(command: {
   const respond = (data?: unknown) =>
     emit({ id: command.id, type: "response", command: command.type, success: true, data });
   switch (command.type) {
-    case "get_state":
-      respond({ sessionId, sessionFile, isStreaming: streaming, messageCount: history.length });
+    case "get_state": {
+      const answer = () =>
+        respond({ sessionId, sessionFile, isStreaming: streaming, messageCount: history.length });
+      const delay = Number(process.env.MOCK_PI_STATE_DELAY_MS ?? 0);
+      if (delay > 0) setTimeout(answer, delay);
+      else answer();
       return;
+    }
     case "prompt": {
       const message = command.message ?? "";
       if (message.startsWith("/")) {
@@ -202,8 +215,15 @@ function handle(command: {
       return;
     }
     case "abort":
+      if (!streaming) {
+        respond();
+        return;
+      }
       aborted = true;
-      respond();
+      abortsAwaitingIdle.push(() => respond());
+      return;
+    case "clear_queue":
+      respond({ steering: [], followUp: followUps.splice(0) });
       return;
     default:
       emit({

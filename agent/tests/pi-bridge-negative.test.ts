@@ -148,6 +148,46 @@ describe("Pi bridge: only its own commands reach Pi", () => {
     });
   });
 
+  it("keeps every instruction when an interrupt comes while Pi is still starting", async () => {
+    let sessionDir = "";
+    const result = await run(
+      async (send, received) => {
+        send(JSON.stringify({ type: "input", messageId: "m-1", text: "first" }));
+        send(JSON.stringify({ type: "input", messageId: "m-2", text: "second" }));
+        send(JSON.stringify({ type: "interrupt", commandId: "c-1" }));
+        while (
+          !received.some(
+            (m) => m.type === "input.ack" && m.messageId === "m-2" && m.stage === "model_accepted",
+          )
+        ) {
+          await new Promise((r) => setTimeout(r, 10));
+        }
+      },
+      {
+        env: { MOCK_PI_STATE_DELAY_MS: "300" },
+        sessionDir: (tmp) => (sessionDir = path.join(tmp, "pi-session")),
+      },
+    );
+    // Nothing was running to stop; the instructions (with the task prompt in front) all run
+    expect(result.received).toContainEqual({
+      type: "interrupt.ack",
+      commandId: "c-1",
+      stopped: false,
+      resumable: true,
+      detail: "Pi is still starting; the instruction runs once it is up, so interrupt again then",
+    });
+    expect(result.exitCode).toBe(0);
+    const sessions = path.join(sessionDir, "sessions");
+    const users = fs
+      .readFileSync(path.join(sessions, fs.readdirSync(sessions)[0]!), "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as { type: string; message?: { role: string; content: string } })
+      .filter((e) => e.message?.role === "user")
+      .map((e) => e.message!.content);
+    expect(users).toEqual(["Task\n\nfirst", "second"]);
+  });
+
   it("keeps a reply holding U+2028 in one piece across the relay socket", async () => {
     const result = await run(async (send) =>
       send(JSON.stringify({ type: "input", messageId: "m-1", text: "line separator" })),

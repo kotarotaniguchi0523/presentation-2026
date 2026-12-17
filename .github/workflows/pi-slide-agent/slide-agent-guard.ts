@@ -6,8 +6,9 @@
 // with `--tools` limited to the same tools; this blocks what gets past that, calls made from
 // codemode scripts included.
 //
-// GH_AW_MAX_TURNS (the workflow's max-turns) caps the turns of one reply: past it the reply is
-// aborted, and the bridge tells the browser.
+// GH_AW_MAX_TURNS (the workflow's max-turns) caps the model calls of one reply, counted from its
+// user message (follow-ups run in the same agent loop): at the cap a reply that would go on to
+// another turn is aborted, and the bridge tells the browser.
 //
 // The meter follows Freehand (Microsoft Research, https://github.com/microsoft/FreeHand, MIT): one
 // line after each tool result with the turn, context size, tokens, cost and elapsed time.
@@ -48,7 +49,7 @@ export default function slideAgentGuard(pi: ExtensionAPI) {
   const started = Date.now();
   const limit = maxTurns();
   let turn = 0;
-  let turnsThisReply = 0;
+  let callsThisReply = 0;
   let tokens = 0;
   let cached = 0;
   let input = 0;
@@ -82,14 +83,20 @@ export default function slideAgentGuard(pi: ExtensionAPI) {
     },
   }));
 
-  pi.on("agent_start", async () => {
-    turnsThisReply = 0;
+  pi.on("turn_start", async () => {
+    turn++;
   });
 
-  pi.on("turn_start", async (_event, ctx) => {
-    turn++;
-    turnsThisReply++;
-    if (limit !== undefined && turnsThisReply > limit) ctx.abort();
+  pi.on("message_start", async (event) => {
+    if (event.message.role === "user") callsThisReply = 0;
+  });
+
+  pi.on("turn_end", async (event, ctx) => {
+    // Tool results, or an error or cut-off reply Pi may retry, mean another model call could follow.
+    const stopReason = (event.message as { stopReason?: string }).stopReason;
+    const goesOn =
+      event.toolResults.length > 0 || stopReason === "error" || stopReason === "length";
+    if (limit !== undefined && callsThisReply >= limit && goesOn) ctx.abort();
   });
 
   pi.on("message_end", async (event) => {
@@ -97,7 +104,9 @@ export default function slideAgentGuard(pi: ExtensionAPI) {
       role: string;
       usage?: { totalTokens: number; input: number; cacheRead: number; cost: { total: number } };
     };
-    if (m.role !== "assistant" || !m.usage) return;
+    if (m.role !== "assistant") return;
+    callsThisReply++;
+    if (!m.usage) return;
     tokens += m.usage.totalTokens;
     input += m.usage.input + m.usage.cacheRead;
     cached += m.usage.cacheRead;

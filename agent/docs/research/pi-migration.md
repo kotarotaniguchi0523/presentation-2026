@@ -48,13 +48,27 @@ Relay（ホスト側、OIDC を持つ）、DO、Worker、ブラウザとのプ�
 
 - `vp check`（Oxfmt・Oxlint・tsrs）: エラー 0（警告は既存のもの）。ガード拡張は `agent/tsconfig.json` の `paths` で Pi の型を解決し、hoisted / isolated のどちらの `node_modules` でも型検査が通る。
 - `knip`: 指摘なし。`node --test tools/*.test.mjs`: 22 件成功。
-- `vp test run`（agent）: 406 件成功、6 件スキップ（実 Chrome が無い 2 ファイル）。
+- `vp test run`（agent）: 414 件成功、6 件スキップ（実 Chrome が無い 2 ファイル）。
   - `pi-real-rpc.test.ts`（実 Pi 1.6.1 + 偽 Anthropic API / 偽 Gemini、8 件）: Claude Sonnet 5.5 は gh-aw 形の `models.json`（プロキシのルート、Pi のカタログから写した設定）から `/v1/messages` に届き、Sonnet 5.5 が受け付ける形（adaptive thinking、`temperature` なし）で送られ、鍵はプレースホルダ `awf-proxy` だけ、テストの環境に置いた本物の鍵の値は送られない／Gemini では `/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse` に届き、鍵はプレースホルダだけ／`/v1beta` 付きの URL に二重に足さない／codemode から bash・write に届かず read は使える、メーターは最上位の結果だけ／`--tools` が bash・write を通してもスクリプトから実行できない／`/mcp login` がコマンドにならずモデルに届く／チェックポイントの往復後に別ランナーで同じセッションを再開／`abort` 後も同じセッションで追指示できる。
   - `pi-bridge-negative.test.ts`（7 件）: Relay から届いた `bash`・`switch_session`・生の `prompt` などは Pi に渡らない（Pi が受けたのは `get_state` と `prompt` だけ）／Pi の環境に `ANTHROPIC_API_KEY`・`GEMINI_API_KEY`・OIDC・`GITHUB_TOKEN` が無い／別セッションが開いたら指示を送らず失敗／Pi の異常終了／頼んでいない中断の通知／U+2028。
   - `pi-guard-extension.test.ts`（7 件）、`session-checkpoint-runner.test.ts`（Pi 形式・旧 Claude アーカイブ・Google API キー拒否などを含む 76 件）、DO/Worker（形式ヘッダー必須、旧チェックポイントは返さずデッキを渡す）、E2E（モック Pi、14 件）。
 - **BehaviorDefinedEngine 経由のモック実行**（/tmp、リポジトリ外）: コンパイル済み lock から harness と MCP 変換スクリプトを取り出し、gh-aw v1.4.8 の `actions/setup/js`、実 Pi 1.6.1、偽の api-proxy、偽 Relay で実行した。
   - Claude Sonnet 5.5 の lock（`api-proxy:10001` に偽 Anthropic API）: `pi_models_json.cjs` は `baseUrl: http://api-proxy:10001`（`anthropic-messages`、Pi 1.6.1 のカタログにある Sonnet 5.5 の `reasoning`・`thinkingLevelMap`・`compat`）を書き、リクエストは `POST /v1/messages?beta=true`（`model: claude-sonnet-5-5`、`thinking: {type: "adaptive", block_binding: {prefix_mismatch_behavior: "drop_block"}}`、`output_config.effort: low` と応答ごとの effort 指定、`temperature` なし、`x-api-key: awf-proxy`、`x-awf-caller: main`）、Bridge はテキストと JSX を流して終了コード 0。
   - Gemini の lock（`api-proxy:10003` に偽 Gemini）: `pi_models_json.cjs` は `baseUrl: http://api-proxy:10003` を書き、リクエストは `/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse`（鍵 `awf-proxy`、`x-awf-caller: main`）、`mcp.json` は github・safeoutputs とも `exposure: codemode`、Bridge はテキストと JSX を流して終了コード 0。ガード拡張から `/v1beta` 補正だけを外すと、同じ harness で `/models/gemini-4-neon:streamGenerateContent` → 404（CI で起きたものと同じ）になり、ブラウザには `pi_turn_error` が届いた。
+
+### クロスレビュー（GPT-6.3 Astra）で直したこと
+
+- 指示は 1 件ずつ送り、Pi が前の指示を始めてから次を送る。2 件が同時に届くと Pi の事前処理を両方が通り、2 件目が黙って捨てられていた（実 Pi で再現）。中断で Pi のキューに残った指示に、後の指示が追い越されることもなくなる。
+- 中断（ブラウザからでもターン上限でも）で Pi は待機中の follow-up を実行せずに止まる。止まった後に `clear_queue` でキューを取り戻し、未開始の指示を元の順に送り直す。
+- Pi の起動中に届いた中断は、指示を捨てずに `stopped: false` と返す。捨てるとタスク文や、Worker がクイック修正後に添えたデッキが失われるため。
+- ツール呼び出しの後の新しいメッセージが ` ```ui+jsx ` で始まるとき、前のテキストと同じ行にならないよう改行を入れる。
+- JSX を書かなかった Run は `finalJsx` を送らない。空文字で保存済みのデッキを上書きしていた（Claude Code 時代からの不具合）。
+- ターン上限は 1 応答ごとに数える。ユーザーメッセージで数え直し、上限でツール結果・エラー・`length` の後に続くときだけ止める。
+
+指摘のうち 2 件は直していない。
+
+- ストリームのチャンク境界をまたぐ秘密情報は、マスクで検出できない。チャンクごとにマスクする Relay の既存の設計の限界で、GitHub トークンなど既存のパターンにも同じく当てはまる。別途の課題とする。
+- モデル呼び出しが最終的に失敗した Run を、終了コード 0 にしている。エラーはブラウザに届き、保存されるセッションの内容も正しい。Run を失敗扱いにするとデッキとチェックポイントが捨てられるので、成功扱いのままにした。
 
 ## 5. 権限と信頼境界（lock の実測）
 

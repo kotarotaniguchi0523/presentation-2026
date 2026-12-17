@@ -949,6 +949,27 @@ describe("Host relay: saving the session checkpoint when Pi exits", () => {
     }
   });
 
+  it("keeps the deck the run streamed when the bridge reports no final JSX", async () => {
+    const h = await relayWithBridge({
+      url: "http://checkpoint.invalid/session",
+      getOidcToken: async () => "t",
+      fetchFn: async () => Response.json({ ok: true }),
+    });
+    try {
+      h.send({ type: "jsx.reset", revision: 1 });
+      h.send({ type: "jsx.delta", text: "<Deck>kept</Deck>", revision: 1 });
+      await until(() => h.coord.getSnapshot()!.jsx === "<Deck>kept</Deck>");
+      // A reply that failed before it opened a block has nothing of its own to report
+      h.send({ type: "complete", exitCode: 0, sessionId: SESSION_ID, finalJsx: "" });
+      await until(() => h.coord.getState()!.status === "finalizing");
+      expect(h.coord.getSnapshot()!.jsx).toBe("<Deck>kept</Deck>");
+      h.bridgeExits();
+      await h.relay.close();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
   it("still completes the run when the checkpoint is not saved, and says why", async () => {
     const h = await relayWithBridge({
       url: "http://checkpoint.invalid/session",

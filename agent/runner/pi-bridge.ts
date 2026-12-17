@@ -206,13 +206,26 @@ export async function runPiBridge(options: PiBridgeOptions): Promise<number> {
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let interruptTimer: ReturnType<typeof setTimeout> | null = null;
   let startTimer: ReturnType<typeof setTimeout> | null = null;
-  /** User turns sent to Pi whose user message it has not started yet, in order. */
+  /** User turns taken from the relay whose user message Pi has not started yet, in order. */
   const pendingModelAckQueue: Array<{ messageId: string; expectedText: string }> = [];
-  /** Prompts held until Pi has confirmed the session. */
-  const heldPrompts: Array<{ messageId: string; message: string }> = [];
-  /** Prompt command ids to the relay message they carry. */
-  const promptCommands = new Map<string, string>();
+  /**
+   * Prompts not sent to Pi yet. The next goes only once Pi has started the one before (its user
+   * message): two that reach Pi together can both pass its preflight before either starts the run,
+   * and the second is then dropped without an error; and with at most one waiting inside Pi, an
+   * abort that leaves it queued cannot let a later one overtake it. They also wait for Pi to
+   * confirm the session.
+   */
+  const outgoing: Array<{ messageId: string; message: string }> = [];
+  /** The prompt command awaiting Pi's response, and the relay message it carries. */
+  let promptInFlight: { id: string; messageId: string } | null = null;
   let pendingInterrupt: { commandId: string; abortId: string } | null = null;
+  /**
+   * The `clear_queue` command taking back what Pi left queued when a run ended: an abort (the
+   * browser's, or the guard's turn cap) ends Pi's run without its queued follow-ups. Nothing is
+   * sent while it is out; then everything taken from the relay and not started goes again.
+   */
+  let recovering: string | null = null;
+
   /** The browser asked for the abort Pi settles with, so it is no error. */
   let abortRequested = false;
   let resolveCompleteAck: (() => void) | null = null;
@@ -243,6 +256,13 @@ export async function runPiBridge(options: PiBridgeOptions): Promise<number> {
     });
   let splitter = newSplitter("ui_block_opened");
   let splitterUsed = false;
+  let lastWritten = "";
+
+  const writeText = (text: string) => {
+    splitterUsed = true;
+    lastWritten = text;
+    splitter.write(text);
+  };
 
   /** A user turn ended (or the next one began): a fence left open does not carry over. */
   const resetSplitter = () => {
@@ -250,6 +270,7 @@ export async function runPiBridge(options: PiBridgeOptions): Promise<number> {
     splitter.end();
     splitter = newSplitter("revision_update");
     splitterUsed = false;
+    lastWritten = "";
   };
 
   const writeToPi = (command: Record<string, unknown>): void => {
@@ -291,13 +312,34 @@ export async function runPiBridge(options: PiBridgeOptions): Promise<number> {
     }
   };
 
-  const sendPrompt = (messageId: string, message: string): void => {
+  /** Taken from the relay and sent to Pi, but not started by it yet. */
+  const sentNotStarted = () =>
+    pendingModelAckQueue.some((p) => !outgoing.some((o) => o.messageId === p.messageId));
+
+  const sendNextPrompt = (): void => {
+    if (!ready || promptInFlight || recovering || sentNotStarted()) return;
+    const next = outgoing.shift();
+    if (!next) return;
     const id = `prompt-${++commandSeq}`;
-    promptCommands.set(id, messageId);
-    pendingModelAckQueue.push({ messageId, expectedText: message });
+    promptInFlight = { id, messageId: next.messageId };
     // Always queued as a follow-up: Pi rejects a prompt without one while it is streaming, and
     // ignores it when idle. A follow-up waits for the reply in progress, as the browser expects.
-    writeToPi({ id, type: "prompt", message, streamingBehavior: "followUp" });
+    writeToPi({ id, type: "prompt", message: next.message, streamingBehavior: "followUp" });
+  };
+
+  /** Nothing is running or waiting: the run can end once it has idled. */
+  const settleIfIdle = () => {
+    if (pendingModelAckQueue.length > 0 || promptInFlight || piStreaming || recovering) return;
+    turnInProgress = false;
+    if (ready) scheduleIdleExit();
+  };
+
+  /** Pi is idle but instructions it took have not started: take its queue back to send them again. */
+  const recoverQueued = () => {
+    if (recovering || promptInFlight || piStreaming || !ready || stdinEnded) return;
+    if (!sentNotStarted()) return;
+    recovering = `clear-${++commandSeq}`;
+    writeToPi({ id: recovering, type: "clear_queue" });
   };
 
   const writeUserTurn = (messageId: string, text: string): void => {
@@ -305,8 +347,9 @@ export async function runPiBridge(options: PiBridgeOptions): Promise<number> {
     turnInProgress = true;
     sendToRelay({ type: "input.ack", messageId, stage: "runner_accepted" });
     const message = asPiPrompt(text);
-    if (ready) sendPrompt(messageId, message);
-    else heldPrompts.push({ messageId, message });
+    pendingModelAckQueue.push({ messageId, expectedText: message });
+    outgoing.push({ messageId, message });
+    sendNextPrompt();
   };
 
   /** Stop Pi for good: the run fails with `code`, and nothing more is sent to it. */
@@ -342,24 +385,36 @@ export async function runPiBridge(options: PiBridgeOptions): Promise<number> {
       }
       activeSessionId = session.id;
       ready = true;
-      for (const held of heldPrompts.splice(0)) sendPrompt(held.messageId, held.message);
+      sendNextPrompt();
+      settleIfIdle();
       return;
     }
-    if (ev.command === "prompt") {
-      const messageId = promptCommands.get(id);
-      promptCommands.delete(id);
-      if (messageId === undefined || ev.success === true) return;
-      const idx = pendingModelAckQueue.findIndex((item) => item.messageId === messageId);
-      if (idx >= 0) pendingModelAckQueue.splice(idx, 1);
-      sendToRelay({
-        type: "error",
-        code: "pi_input_rejected",
-        message: `Pi did not take the instruction: ${typeof ev.error === "string" ? ev.error : "unknown error"}`,
-      });
-      if (pendingModelAckQueue.length === 0 && !piStreaming) {
-        turnInProgress = false;
-        scheduleIdleExit();
+    if (ev.command === "prompt" && promptInFlight?.id === id) {
+      const { messageId } = promptInFlight;
+      promptInFlight = null;
+      if (ev.success !== true) {
+        const idx = pendingModelAckQueue.findIndex((item) => item.messageId === messageId);
+        if (idx >= 0) pendingModelAckQueue.splice(idx, 1);
+        sendToRelay({
+          type: "error",
+          code: "pi_input_rejected",
+          message: `Pi did not take the instruction: ${typeof ev.error === "string" ? ev.error : "unknown error"}`,
+        });
       }
+      sendNextPrompt();
+      settleIfIdle();
+      return;
+    }
+    if (ev.command === "clear_queue" && id === recovering) {
+      recovering = null;
+      // Pi's queue is empty now: whatever it took and did not start goes again, in order, ahead of
+      // instructions that arrived meanwhile.
+      const again = pendingModelAckQueue
+        .filter((p) => !outgoing.some((o) => o.messageId === p.messageId))
+        .map((p) => ({ messageId: p.messageId, message: p.expectedText }));
+      outgoing.unshift(...again);
+      sendNextPrompt();
+      settleIfIdle();
       return;
     }
     if (ev.command === "abort" && pendingInterrupt && id === pendingInterrupt.abortId) {
@@ -377,6 +432,8 @@ export async function runPiBridge(options: PiBridgeOptions): Promise<number> {
             : `Pi did not abort: ${typeof ev.error === "string" ? ev.error : "unknown error"}`,
       });
       pendingInterrupt = null;
+      recoverQueued();
+      settleIfIdle();
     }
   };
 
@@ -399,14 +456,24 @@ export async function runPiBridge(options: PiBridgeOptions): Promise<number> {
         if (message?.role === "user") {
           // The model takes this user turn: the earlier one's reply is over.
           resetSplitter();
+          // Only an instruction already sent can be the one Pi starts.
+          const sent = (item: { messageId: string }) =>
+            !outgoing.some((o) => o.messageId === item.messageId);
           const text = textOf(message.content);
-          const idx = pendingModelAckQueue.findIndex((item) => item.expectedText === text);
-          const [acked] = pendingModelAckQueue.splice(idx >= 0 ? idx : 0, 1);
+          let idx = pendingModelAckQueue.findIndex(
+            (item) => sent(item) && item.expectedText === text,
+          );
+          if (idx < 0) idx = pendingModelAckQueue.findIndex(sent);
+          const [acked] = idx >= 0 ? pendingModelAckQueue.splice(idx, 1) : [];
           if (acked) {
             sendToRelay({ type: "input.ack", messageId: acked.messageId, stage: "model_accepted" });
           }
+          sendNextPrompt();
         } else if (message?.role === "assistant") {
           sawDeltaForMessage = false;
+          // After a tool call the reply goes on in a new message: a fence it opens with starts a
+          // line of its own, not the end of the text before the call.
+          if (splitterUsed && !lastWritten.endsWith("\n")) writeText("\n");
         }
         return;
       }
@@ -419,8 +486,7 @@ export async function runPiBridge(options: PiBridgeOptions): Promise<number> {
           update.delta.length > 0
         ) {
           sawDeltaForMessage = true;
-          splitterUsed = true;
-          splitter.write(update.delta);
+          writeText(update.delta);
         }
         return;
       }
@@ -432,10 +498,7 @@ export async function runPiBridge(options: PiBridgeOptions): Promise<number> {
         // A provider that does not stream still ends with the whole message.
         if (!sawDeltaForMessage) {
           const text = textOf(message.content);
-          if (text) {
-            splitterUsed = true;
-            splitter.write(text);
-          }
+          if (text) writeText(text);
         }
         sawDeltaForMessage = false;
         if (message.stopReason === "error") {
@@ -479,9 +542,8 @@ export async function runPiBridge(options: PiBridgeOptions): Promise<number> {
           });
         }
         abortRequested = false;
-        if (pendingModelAckQueue.length > 0) return;
-        turnInProgress = false;
-        scheduleIdleExit();
+        recoverQueued();
+        settleIfIdle();
         return;
     }
   };
@@ -662,10 +724,24 @@ export async function runPiBridge(options: PiBridgeOptions): Promise<number> {
         });
         return;
       }
+      if (!ready) {
+        // Nothing is running yet to stop, and dropping the instruction would lose what comes with
+        // it (the task prompt, a deck the Worker attached): it runs once Pi is up.
+        sendToRelay({
+          type: "interrupt.ack",
+          commandId: msg.commandId,
+          stopped: false,
+          resumable: true,
+          detail:
+            "Pi is still starting; the instruction runs once it is up, so interrupt again then",
+        });
+        return;
+      }
       const abortId = `abort-${++commandSeq}`;
       pendingInterrupt = { commandId: msg.commandId, abortId };
       abortRequested = true;
       clearInterruptTimer();
+      // Pi's queued follow-ups survive the abort through recoverQueued once it has settled.
       writeToPi({ id: abortId, type: "abort" });
       const timeoutMs = options.interruptTimeoutMs ?? 5000;
       interruptTimer = setTimeout(() => {
