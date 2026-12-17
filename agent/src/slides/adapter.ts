@@ -415,7 +415,8 @@ export function collectPostRefs(slides: readonly ElementNode[]): PostRef[] {
     for (const node of nodes) {
       if (refs.size >= MAX_POSTS_PER_DECK) return;
       if (node.kind === "fragment") {
-        walk(node.children, only);
+        // A table draws only the Row (Cell) elements directly in it; a fragment there is dropped.
+        if (only === "*") walk(node.children, only);
       } else if (node.kind === "element" && (only === "*" || node.tag === only)) {
         if (node.tag === "Post") {
           const ref = parsePostUrl(node.props.url);

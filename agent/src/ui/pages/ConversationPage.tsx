@@ -27,8 +27,7 @@ import {
   type DeckStateInfo,
   type PreviewBridgeHandle,
 } from "../SlidePreviewFrame";
-import { PREVIEW_CHANNEL, isRunStreaming } from "../../protocol";
-import { createPostCardFeed } from "../post-cards";
+import { isRunStreaming } from "../../protocol";
 import { describeRpcError, unstoppedRunsOf } from "../rpc-errors";
 import { warnUnstoppedRuns } from "../unstopped-runs";
 import { createConversationSocket } from "../useConversationSocket";
@@ -112,13 +111,6 @@ export function ConversationWorkspacePage() {
       }
     },
   );
-
-  // X posts the preview's deck names: the Worker reads them, and the preview is handed the text.
-  const postFeed = createPostCardFeed(
-    (urls) => ctx().orpc.posts.resolve.call({ urls }),
-    (posts) => bridge?.post({ channel: PREVIEW_CHANNEL, type: "posts", posts }),
-  );
-  onCleanup(() => postFeed.dispose());
 
   const configQuery = useQuery(() => ctx().orpc.config.get.queryOptions());
   const [quickScope, setQuickScope] = createSignal<"slide" | "deck">("slide");
@@ -646,10 +638,9 @@ export function ConversationWorkspacePage() {
             onReady={(h) => {
               bridge = h;
               live.setPreviewBridge(h);
-              postFeed.replay();
             }}
             onDeckStateChange={(st) => setDeckState(st)}
-            onPostsWanted={(urls) => postFeed.update(urls)}
+            resolvePosts={(urls) => ctx().orpc.posts.resolve.call({ urls })}
           />
 
           <div class="preview-footer">
