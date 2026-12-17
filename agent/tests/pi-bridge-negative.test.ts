@@ -76,11 +76,12 @@ describe("Pi bridge: only its own commands reach Pi", () => {
     expect(result.commands.filter((c) => c === "prompt")).toHaveLength(1);
   });
 
-  it("keeps the Gemini key, OIDC and GitHub tokens out of Pi's environment", async () => {
+  it("keeps the model keys, OIDC and GitHub tokens out of Pi's environment", async () => {
     const result = await run(
       async (send) => send(JSON.stringify({ type: "input", messageId: "m-1", text: "go" })),
       {
         env: {
+          ANTHROPIC_API_KEY: "a",
           GEMINI_API_KEY: "k",
           ACTIONS_ID_TOKEN_REQUEST_TOKEN: "t",
           GITHUB_TOKEN: "g",

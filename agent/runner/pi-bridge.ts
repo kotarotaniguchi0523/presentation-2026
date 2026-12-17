@@ -510,6 +510,8 @@ export async function runPiBridge(options: PiBridgeOptions): Promise<number> {
       "ACTIONS_ID_TOKEN_REQUEST_URL",
       "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
       "GITHUB_TOKEN",
+      "ANTHROPIC_API_KEY",
+      "ANTHROPIC_AUTH_TOKEN",
       "GEMINI_API_KEY",
       "GOOGLE_API_KEY",
     ]) {

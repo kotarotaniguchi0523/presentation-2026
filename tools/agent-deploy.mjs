@@ -407,10 +407,10 @@ async function collect(opts) {
       );
     }
 
-    // Pi (through AWF's api-proxy) and the threat detector (Copilot BYOK) both use it.
-    const secret = ghApi(`${repoPath}/actions/secrets/GEMINI_API_KEY`);
+    // Pi (Claude Sonnet 5 through AWF's api-proxy) and the threat detector both use it.
+    const secret = ghApi(`${repoPath}/actions/secrets/ANTHROPIC_API_KEY`);
     add(
-      "Actions secret GEMINI_API_KEY",
+      "Actions secret ANTHROPIC_API_KEY",
       secret.status === 200 ? "ok" : secret.status === 404 ? "fail" : "warn",
       secret.status === 404
         ? "Settings → Secrets and variables → Actions に登録する"

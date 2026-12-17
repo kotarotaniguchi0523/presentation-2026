@@ -30,7 +30,7 @@ imports:
 
 engine:
   id: pi-interactive
-  model: google/gemini-4-neon
+  model: anthropic/claude-sonnet-5
   # One agent job per conversation at a time: the next run restores the session this one saves.
   # The Worker already starts a conversation's next run only once this one has finished, so this
   # is a safety net; holding just the agent job (keyed by conversation) means other
@@ -63,16 +63,6 @@ tools:
 safe-outputs:
   add-comment:
     max: 3
-  # Copilot BYOK on Gemini's OpenAI-compatible endpoint, with the same GEMINI_API_KEY: no
-  # Anthropic or Copilot credential is needed, and the detection job gets no OIDC token.
-  threat-detection:
-    engine:
-      id: copilot
-      env:
-        COPILOT_PROVIDER_TYPE: openai
-        COPILOT_PROVIDER_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai/
-        COPILOT_PROVIDER_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        COPILOT_MODEL: gemini-4-neon
 
 # The runner bridge is built and cached here, never in the agent job: the agent job's cache token is
 # read-only, and a cache saved there after Claude had the workspace could hand a modified relay

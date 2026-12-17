@@ -80,7 +80,7 @@ export function HomeNewConversationPage() {
       <div class="home-card">
         <h1>どんなスライドを作りますか？</h1>
         <p class="home-lead">
-          自然言語の指示と調査対象リポジトリを指定すると、GitHub Actions 上の Pi（Gemini）
+          自然言語の指示と調査対象リポジトリを指定すると、GitHub Actions 上の Pi（Claude Sonnet 5）
           がリアルタイムでスライドを生成します。
         </p>
 

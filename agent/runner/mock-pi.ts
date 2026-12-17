@@ -47,7 +47,12 @@ if (resumeFile) {
 }
 const priorMessages = history.filter((e) => e.type === "message").length;
 if (commandLog) {
-  const secrets = ["GEMINI_API_KEY", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "GITHUB_TOKEN"];
+  const secrets = [
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    "GITHUB_TOKEN",
+  ];
   fs.appendFileSync(commandLog, `env ${secrets.filter((name) => process.env[name]).join(",")}\n`);
 }
 if (process.env.MOCK_PI_EXIT_CODE) process.exit(Number(process.env.MOCK_PI_EXIT_CODE));

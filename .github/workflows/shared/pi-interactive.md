@@ -1,22 +1,21 @@
 ---
 engine:
   id: pi-interactive
+  # Threat detection only runs on built-in engines; claude keeps it on ANTHROPIC_API_KEY.
+  detection-engine: claude
   version: "1.6.1"
   display-name: Pi Interactive (Bidirectional RPC)
   description: Pi (pi --mode rpc) wrapped with a scoped Unix-socket bridge for bidirectional IPC; the session is restored from and saved to the conversation's Durable Object by host-side steps.
   runtime-id: pi-interactive
   experimental: true
-  auth:
-    - role: api-key
-      secret: GEMINI_API_KEY
   provider:
-    name: google
+    name: anthropic
   behaviors:
     # The key stays with AWF's api-proxy: gh-aw keeps it out of the sandbox (--exclude-env), and
     # Pi talks to the proxy with a placeholder key.
-    secret-strategy: gemini-api-key
+    secret-strategy: universal-llm-consumer
     supported-env-var-keys:
-      - GEMINI_API_KEY
+      - ANTHROPIC_API_KEY
     capabilities:
       tools-allowlist: true
       # Enforced by the guard extension (GH_AW_MAX_TURNS, per reply).
@@ -53,17 +52,18 @@ engine:
       model-env-var: GH_AW_PI_MODEL
       mcp-config-env-var: GH_AW_MCP_CONFIG
       write-timestamp: true
+      provider-env-mode: universal-llm-consumer
       env:
         GH_AW_PI_SESSION_DIR: /tmp/gh-aw/agent/pi-session
         GH_AW_RELAY_SOCKET: /tmp/gh-aw/relay/ipc.sock
         PI_CODING_AGENT_DIR: /tmp/gh-aw/pi-agent-dir
         # MCP tools (GitHub, safe outputs) only from codemode scripts.
         GH_AW_PI_CONFIG: '{"mcp":{"exposure":"codemode"}}'
-        # What gh-aw's built-in Pi engine sets for Gemini behind the AWF api-proxy.
-        GH_AW_PI_GATEWAY_SECRET_ENV: GEMINI_API_KEY
-        GH_AW_PI_GATEWAY_FALLBACK_PORT: "10003"
-        GH_AW_LLM_PROVIDER: google
-        GH_AW_PI_NATIVE_PROVIDER: google
+        # What gh-aw's built-in Pi engine sets for Anthropic behind the AWF api-proxy.
+        GH_AW_PI_GATEWAY_SECRET_ENV: ANTHROPIC_API_KEY
+        GH_AW_PI_GATEWAY_FALLBACK_PORT: "10001"
+        GH_AW_LLM_PROVIDER: anthropic
+        GH_AW_PI_NATIVE_PROVIDER: anthropic
         GH_AW_PI_MODEL_FILE: /tmp/gh-aw/pi-model
         # No model catalog refresh, version check or package install: the sandbox has no route for them.
         PI_OFFLINE: "1"

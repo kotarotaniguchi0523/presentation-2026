@@ -126,8 +126,69 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
+/**
+ * A fake Anthropic Messages API behind the AWF proxy root: 404 off /v1/messages. Records the
+ * model and the key Pi sent.
+ */
+async function startFakeAnthropic(text: string): Promise<FakeGemini> {
+  const requests: FakeGemini["requests"] = [];
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (chunk: Buffer) => (raw += chunk.toString("utf8")));
+    req.on("end", () => {
+      requests.push({
+        url: req.url ?? "",
+        apiKey: req.headers["x-api-key"] as string | undefined,
+        body: JSON.parse(raw) as unknown,
+      });
+      if ((req.url ?? "").split("?")[0] !== "/v1/messages") {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end('{"type":"error","error":{"type":"not_found_error","message":"Not Found"}}');
+        return;
+      }
+      const event = (type: string, data: Record<string, unknown>) =>
+        res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      event("message_start", {
+        message: {
+          id: "msg_1",
+          type: "message",
+          role: "assistant",
+          model: "claude-sonnet-5",
+          content: [],
+          stop_reason: null,
+          usage: { input_tokens: 10, output_tokens: 0 },
+        },
+      });
+      event("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
+      event("content_block_delta", { index: 0, delta: { type: "text_delta", text } });
+      event("content_block_stop", { index: 0 });
+      event("message_delta", { delta: { stop_reason: "end_turn" }, usage: { output_tokens: 5 } });
+      event("message_stop", {});
+      res.end();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as net.AddressInfo;
+  return {
+    baseUrl: `http://127.0.0.1:${port}`,
+    requests,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+/** The model as the workflow names it, and as gh-aw's models.json describes it to Pi. */
+const MODELS = {
+  gemini: { workflow: "google/gemini-4-neon", api: "google-generative-ai", id: "gemini-4-neon" },
+  claude: {
+    workflow: "anthropic/claude-sonnet-5",
+    api: "anthropic-messages",
+    id: "claude-sonnet-5",
+  },
+} as const;
+
 /** Pi's agent dir as gh-aw's pi_models_json.cjs and pi_runtime.cjs leave it. */
-function agentDir(baseUrl: string): string {
+function agentDir(baseUrl: string, model: (typeof MODELS)[keyof typeof MODELS]): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-agent-"));
   dirs.push(dir);
   fs.writeFileSync(
@@ -136,9 +197,9 @@ function agentDir(baseUrl: string): string {
       providers: {
         "aw-gateway": {
           baseUrl,
-          api: "google-generative-ai",
+          api: model.api,
           apiKey: "awf-proxy",
-          models: [{ id: "gemini-4-neon" }],
+          models: [{ id: model.id }],
         },
       },
     }),
@@ -154,7 +215,13 @@ function agentDir(baseUrl: string): string {
 async function withPi(
   gemini: FakeGemini,
   drive: (relay: FakeRelay) => Promise<void>,
-  opts: { sessionDir?: string; baseUrl?: string; idleExitMs?: number; tools?: string } = {},
+  opts: {
+    sessionDir?: string;
+    baseUrl?: string;
+    idleExitMs?: number;
+    tools?: string;
+    model?: keyof typeof MODELS;
+  } = {},
 ) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-real-"));
   dirs.push(tmp);
@@ -163,9 +230,10 @@ async function withPi(
   const relay = await startFakeRelay(socketPath);
   const env: NodeJS.ProcessEnv = {
     ...process.env,
-    PI_CODING_AGENT_DIR: agentDir(opts.baseUrl ?? gemini.baseUrl),
+    PI_CODING_AGENT_DIR: agentDir(opts.baseUrl ?? gemini.baseUrl, MODELS[opts.model ?? "gemini"]),
     PI_OFFLINE: "1",
-    // Never reaches Pi: the bridge strips it, and gh-aw keeps it out of the sandbox anyway
+    // Never reach Pi: the bridge strips them, and gh-aw keeps them out of the sandbox anyway
+    ANTHROPIC_API_KEY: "test-anthropic-key-must-not-reach-pi",
     GEMINI_API_KEY: "test-gemini-key-must-not-reach-pi",
   };
   try {
@@ -173,7 +241,10 @@ async function withPi(
       piCommand: process.execPath,
       piBaseArgs: [PI_CLI],
       piArgs: [
-        ...piArgs({ model: gatewayModel("google/gemini-4-neon"), guardExtension: GUARD }),
+        ...piArgs({
+          model: gatewayModel(MODELS[opts.model ?? "gemini"].workflow),
+          guardExtension: GUARD,
+        }),
         // A later --tools wins: how a misconfigured run would look
         ...(opts.tools ? ["--tools", opts.tools] : []),
       ],
@@ -242,6 +313,31 @@ describe("Pi 1.6.1 behind the bridge (real CLI, fake Gemini)", () => {
       expect(captured.kind).toBe("archive");
     } finally {
       await gemini.close();
+    }
+  });
+
+  it("streams a deck from Claude Sonnet 5 at /v1/messages on the Anthropic proxy root", async () => {
+    const anthropic = await startFakeAnthropic(
+      'Here it is.\n```ui+jsx\n<Deck title="Claude"><Slide /></Deck>\n```\nDone.',
+    );
+    try {
+      const { received } = await withPi(
+        anthropic,
+        async (relay) => relay.send({ type: "input", messageId: "m-1", text: "Make a deck" }),
+        { model: "claude" },
+      );
+      // gh-aw writes the proxy root (http://api-proxy:10001); Pi adds /v1/messages itself
+      expect(anthropic.requests.map((r) => r.url.split("?")[0])).toEqual(["/v1/messages"]);
+      expect(anthropic.requests[0]!.apiKey).toBe("awf-proxy");
+      expect((anthropic.requests[0]!.body as { model: string }).model).toBe("claude-sonnet-5");
+      expect(JSON.stringify(anthropic.requests)).not.toContain("must-not-reach-pi");
+      expect(received.at(-1)).toMatchObject({
+        type: "complete",
+        exitCode: 0,
+        finalJsx: '<Deck title="Claude"><Slide /></Deck>\n',
+      });
+    } finally {
+      await anthropic.close();
     }
   });
 
