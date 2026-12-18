@@ -1055,8 +1055,8 @@ describe("Worker HTTP edges", () => {
     expect((await h.client.config.get()).user).toBe("owner@example.com");
   });
 
-  it("answers unknown RPC paths with 404", async () => {
-    const h = await createWorkerHarness();
+  it("answers unknown RPC paths with 404, not the SPA page", async () => {
+    const h = await createWorkerHarness({ env: { ASSETS: exportViewerAssets().assets } });
     const res = await h.fetch(
       new Request(`${BASE}${RPC_PREFIX}/nope/missing`, {
         method: "POST",

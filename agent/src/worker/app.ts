@@ -111,7 +111,7 @@ export function createWorkerApp(deps: WorkerDependencies = {}) {
   // Official oRPC Hono Adapter mount:
   // - No prior middleware reads request body (avoids Body Already Used)
   // - Returns via c.newResponse(response.body, response) to preserve Hono headers/middleware
-  app.use("/rpc/*", async (c, next) => {
+  app.use("/rpc/*", async (c) => {
     if (!c.req.path.startsWith(`${RPC_PREFIX}/`)) {
       return c.json({ json: OUTDATED_CLIENT_ERROR }, OUTDATED_CLIENT_ERROR.status);
     }
@@ -122,7 +122,8 @@ export function createWorkerApp(deps: WorkerDependencies = {}) {
     if (matched) {
       return c.newResponse(response.body, response);
     }
-    await next();
+    // Not the SPA fallback below, which would answer an unknown procedure with index.html.
+    return c.json({ error: "not_found", message: "Unknown RPC procedure" }, 404);
   });
 
   // Binary / HTML export routes stay in Hono for direct Content-Disposition & CSP headers
