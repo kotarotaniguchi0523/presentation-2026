@@ -170,11 +170,12 @@ describe("Phase B TDD: oRPC + Hono integration, Workers AI suggestions, and prom
     });
     await expect(h.client.conversations.get({ issueNumber: 99 })).rejects.toMatchObject({
       code: "NOT_FOUND",
+      cause: { response: { status: 404 } },
     });
     await expect(h.client.conversations.reconcile({ issueNumber: 99 })).rejects.toMatchObject({
       code: "NOT_FOUND",
+      cause: { response: { status: 404 } },
     });
-    expect(h.rpcStatuses.at(-1)).toBe(404);
 
     const suggestions = await h.client.suggestions.next({
       title: "oRPC Deck",
@@ -358,8 +359,8 @@ describe("finalize and export", () => {
       code: "CONFLICT",
       message: "Wait for the run to finish before saving",
       data: { error: "run_in_progress" },
+      cause: { response: { status: 409 } },
     });
-    expect(h.rpcStatuses.at(-1)).toBe(409);
     expect(h.calls.savedArtifacts).toHaveLength(0);
 
     finish();

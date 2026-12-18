@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { QUICK_EDIT_ERROR_STATUS, type WorkerEnv } from "../src/worker/orpc";
+import { QUICK_EDIT_ERROR_CODE, type WorkerEnv } from "../src/worker/orpc";
 import { putCheckpoint } from "./helpers/fake-do";
 import { createWorkerHarness } from "./helpers/worker";
 
@@ -302,8 +302,8 @@ describe("conversations.quickEdit", () => {
     ).rejects.toMatchObject({
       code: "UNPROCESSABLE_CONTENT",
       data: { error: "invalid_output", detail: expect.stringContaining("div") },
+      cause: { response: { status: 422 } },
     });
-    expect(h.rpcStatuses.at(-1)).toBe(422);
     const after = await h.client.conversations.get({ issueNumber: 12 });
     expect(after.jsx).toBe(before.jsx);
     expect(after.chatMessages).toEqual(before.chatMessages);
@@ -369,7 +369,7 @@ describe("conversations.quickEdit", () => {
       empty.client.conversations.quickEdit({ issueNumber: 99, prompt: "p", messageId: "q-1" }),
     ).rejects.toMatchObject({ code: "CONFLICT", data: { error: "not_initialized" } });
 
-    expect(QUICK_EDIT_ERROR_STATUS).toEqual({
+    expect(QUICK_EDIT_ERROR_CODE).toEqual({
       no_deck: "BAD_REQUEST",
       slide_out_of_range: "BAD_REQUEST",
       no_slide_in_view: "BAD_REQUEST",

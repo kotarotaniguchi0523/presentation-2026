@@ -149,9 +149,6 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
       new Request("https://agent.example.workers.dev/rpc/config/get", { method: "POST" }),
     );
     expect(anonymous.status).toBe(401);
-    await expect(h.anonymousClient.config.get()).rejects.toMatchObject({
-      response: { status: 401 },
-    });
     const socket = await h.fetch(
       new Request("https://agent.example.workers.dev/ws/browser/12", {
         headers: { Upgrade: "websocket" },

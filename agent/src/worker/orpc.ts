@@ -312,7 +312,7 @@ async function dispatchRun(
 }
 
 /** How each quick-edit failure reaches the client (the code is in `data.error`). */
-export const QUICK_EDIT_ERROR_STATUS: Record<
+export const QUICK_EDIT_ERROR_CODE: Record<
   QuickEditFailure,
   "BAD_REQUEST" | "UNPROCESSABLE_CONTENT" | "BAD_GATEWAY" | "GATEWAY_TIMEOUT"
 > = {
@@ -479,7 +479,7 @@ export const appRouter = {
       if (!outcome.ok || !outcome.changed) {
         await stub.releaseDispatch(input.messageId);
         if (!outcome.ok) {
-          throw new ORPCError(QUICK_EDIT_ERROR_STATUS[outcome.error], {
+          throw new ORPCError(QUICK_EDIT_ERROR_CODE[outcome.error], {
             message: outcome.detail,
             data: { error: outcome.error, detail: outcome.detail },
           });
