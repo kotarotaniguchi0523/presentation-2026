@@ -1066,9 +1066,7 @@ describe("Worker HTTP edges", () => {
     expect(res.status).toBe(404);
   });
 
-  // A tab opened before the oRPC v2 deploy still posts v1 requests to /rpc/<procedure>. v2 could
-  // read their input, run the procedure and answer in a format v1 cannot parse, losing e.g. the
-  // warning about a run left going, so the old path is refused before anything runs.
+  // v2 would read a v1 request and run it, then answer in a format v1 cannot parse.
   it("turns away a client from before the oRPC upgrade without running anything", async () => {
     const h = await createWorkerHarness({
       github: {
@@ -1089,8 +1087,13 @@ describe("Worker HTTP edges", () => {
     expect(await json(res)).toEqual({
       status: 410,
       body: {
-        error: "client_outdated",
-        message: "Slide Agent が更新されました。ページを再読み込みしてください。",
+        json: {
+          defined: false,
+          code: "CLIENT_OUTDATED",
+          status: 410,
+          message: "Slide Agent が更新されました。ページを再読み込みしてください。",
+          data: {},
+        },
       },
     });
     expect(h.calls.dispatches).toHaveLength(1);

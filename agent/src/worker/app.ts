@@ -41,6 +41,15 @@ function buildExpectedWorkflowRef(env: WorkerEnv): string {
   return `${env.GITHUB_CENTRAL_OWNER}/${env.GITHUB_CENTRAL_REPO}/.github/workflows/${env.GITHUB_WORKFLOW_FILE}@${ref}`;
 }
 
+/** What an oRPC v1 client reads from a 410 on its old /rpc path (see RPC_PREFIX). */
+const OUTDATED_CLIENT_ERROR = {
+  defined: false,
+  code: "CLIENT_OUTDATED",
+  status: 410,
+  message: "Slide Agent が更新されました。ページを再読み込みしてください。",
+  data: {},
+};
+
 export function createWorkerApp(deps: WorkerDependencies = {}) {
   const jwksCache = deps.jwksCache ?? new JwksCache();
   // Without an injected clock the verifiers read the system clock themselves.
@@ -99,22 +108,17 @@ export function createWorkerApp(deps: WorkerDependencies = {}) {
   // - No prior middleware reads request body (avoids Body Already Used)
   // - Returns via c.newResponse(response.body, response) to preserve Hono headers/middleware
   app.use("/rpc/*", async (c, next) => {
+    if (!c.req.path.startsWith(`${RPC_PREFIX}/`)) {
+      // A tab from before the oRPC v2 deploy. Refuse before anything runs, in v1's error body
+      // ({ json: ORPCErrorJSON }) so its client shows the message.
+      return c.json({ json: OUTDATED_CLIENT_ERROR }, 410);
+    }
     const { matched, response } = await rpcHandler.handle(c.req.raw, {
       prefix: RPC_PREFIX,
       context: { env: c.env, user: c.get("user"), requestUrl: c.req.url, getGitHub },
     });
     if (matched) {
       return c.newResponse(response.body, response);
-    }
-    // A client from before the last oRPC upgrade: refuse before anything runs.
-    if (!c.req.path.startsWith(`${RPC_PREFIX}/`)) {
-      return c.json(
-        {
-          error: "client_outdated",
-          message: "Slide Agent が更新されました。ページを再読み込みしてください。",
-        },
-        410,
-      );
     }
     await next();
   });

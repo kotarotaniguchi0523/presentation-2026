@@ -122,7 +122,7 @@ function startFullStackTestServer(
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
 
-    if (url.pathname.startsWith("/rpc/")) {
+    if (url.pathname.startsWith(`${RPC_PREFIX}/`)) {
       const chunks: Buffer[] = [];
       for await (const chunk of req) {
         chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));

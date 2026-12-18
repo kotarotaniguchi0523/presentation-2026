@@ -311,7 +311,7 @@ async function dispatchRun(
   return registered.state;
 }
 
-/** How each quick-edit failure reaches the client (the code is in `data.error`). */
+/** The oRPC code each quick-edit failure is thrown with; the failure itself travels in `data.error`. */
 export const QUICK_EDIT_ERROR_CODE: Record<
   QuickEditFailure,
   "BAD_REQUEST" | "UNPROCESSABLE_CONTENT" | "BAD_GATEWAY" | "GATEWAY_TIMEOUT"
