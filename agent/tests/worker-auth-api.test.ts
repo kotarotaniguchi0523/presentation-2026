@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { JwksCache, verifyCloudflareAccessJwt, verifyGitHubOidcJwt } from "../src/worker/auth";
 import { buildAwContextPayload, createGitHubClient } from "../src/worker/github";
 import {
+  RPC_PREFIX,
   SESSION_BYTES_HEADER,
   SESSION_FORMAT,
   SESSION_FORMAT_HEADER,
@@ -146,7 +147,7 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
   it("rejects unauthenticated RPC, socket and export calls, and no longer serves the legacy REST routes", async () => {
     const h = await createWorkerHarness();
     const anonymous = await h.fetch(
-      new Request("https://agent.example.workers.dev/rpc/config/get", { method: "POST" }),
+      new Request(`https://agent.example.workers.dev${RPC_PREFIX}/config/get`, { method: "POST" }),
     );
     expect(anonymous.status).toBe(401);
     const socket = await h.fetch(
@@ -1005,13 +1006,13 @@ describe("Worker HTTP edges", () => {
   it("explains rejected browser authentication", async () => {
     const h = await createWorkerHarness();
     expect(
-      await json(await h.fetch(new Request(`${BASE}/rpc/config/get`, { method: "POST" }))),
+      await json(await h.fetch(new Request(`${BASE}${RPC_PREFIX}/config/get`, { method: "POST" }))),
     ).toEqual({
       status: 401,
       body: { error: "unauthorized", message: "Missing Cloudflare Access JWT" },
     });
     const forged = await h.fetch(
-      new Request(`${BASE}/rpc/config/get`, {
+      new Request(`${BASE}${RPC_PREFIX}/config/get`, {
         method: "POST",
         headers: { "Cf-Access-Jwt-Assertion": "not.a.jwt" },
       }),
@@ -1031,7 +1032,7 @@ describe("Worker HTTP edges", () => {
     expect(
       await json(
         await h.fetch(
-          new Request(`${BASE}/rpc/config/get`, {
+          new Request(`${BASE}${RPC_PREFIX}/config/get`, {
             method: "POST",
             headers: { "Cf-Access-Jwt-Assertion": h.accessJwt },
           }),
@@ -1057,12 +1058,45 @@ describe("Worker HTTP edges", () => {
   it("answers unknown RPC paths with 404", async () => {
     const h = await createWorkerHarness();
     const res = await h.fetch(
-      new Request(`${BASE}/rpc/nope/missing`, {
+      new Request(`${BASE}${RPC_PREFIX}/nope/missing`, {
         method: "POST",
         headers: { "Cf-Access-Jwt-Assertion": h.accessJwt },
       }),
     );
     expect(res.status).toBe(404);
+  });
+
+  // A tab opened before the oRPC v2 deploy still posts v1 requests to /rpc/<procedure>. v2 could
+  // read their input, run the procedure and answer in a format v1 cannot parse, losing e.g. the
+  // warning about a run left going, so the old path is refused before anything runs.
+  it("turns away a client from before the oRPC upgrade without running anything", async () => {
+    const h = await createWorkerHarness({
+      github: {
+        async getWorkflowRun(runId) {
+          return { runId, attempt: 1, status: "completed", conclusion: "failure", htmlUrl: "" };
+        },
+      },
+    });
+    await h.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" });
+    await h.client.conversations.reconcile({ issueNumber: 12 });
+    const res = await h.fetch(
+      new Request(`${BASE}/rpc/conversations/continue`, {
+        method: "POST",
+        headers: { "Cf-Access-Jwt-Assertion": h.accessJwt, "content-type": "application/json" },
+        body: JSON.stringify({ json: { issueNumber: 12, prompt: "again", messageId: "m-2" } }),
+      }),
+    );
+    expect(await json(res)).toEqual({
+      status: 410,
+      body: {
+        error: "client_outdated",
+        message: "Slide Agent が更新されました。ページを再読み込みしてください。",
+      },
+    });
+    expect(h.calls.dispatches).toHaveLength(1);
+    // The same continue through the current client does start a run.
+    await h.client.conversations.continue({ issueNumber: 12, prompt: "again", messageId: "m-2" });
+    expect(h.calls.dispatches).toHaveLength(2);
   });
 
   it("explains rejected exports and labels downloads by content type", async () => {

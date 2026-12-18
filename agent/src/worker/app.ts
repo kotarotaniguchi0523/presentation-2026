@@ -3,6 +3,7 @@ import { Hono, type Context } from "hono";
 import * as v from "valibot";
 import {
   PositiveNumericStringSchema,
+  RPC_PREFIX,
   SESSION_BYTES_HEADER,
   SESSION_FORMAT_HEADER,
   SESSION_SHA256_HEADER,
@@ -99,11 +100,21 @@ export function createWorkerApp(deps: WorkerDependencies = {}) {
   // - Returns via c.newResponse(response.body, response) to preserve Hono headers/middleware
   app.use("/rpc/*", async (c, next) => {
     const { matched, response } = await rpcHandler.handle(c.req.raw, {
-      prefix: "/rpc",
+      prefix: RPC_PREFIX,
       context: { env: c.env, user: c.get("user"), requestUrl: c.req.url, getGitHub },
     });
     if (matched) {
       return c.newResponse(response.body, response);
+    }
+    // A client from before the last oRPC upgrade: refuse before anything runs.
+    if (!c.req.path.startsWith(`${RPC_PREFIX}/`)) {
+      return c.json(
+        {
+          error: "client_outdated",
+          message: "Slide Agent が更新されました。ページを再読み込みしてください。",
+        },
+        410,
+      );
     }
     await next();
   });
