@@ -3,6 +3,7 @@ import { RPCLink } from "@orpc/client/fetch";
 import type { RouterClient } from "@orpc/server";
 import { createTanstackQueryUtils } from "@orpc/tanstack-query";
 import { QueryClient } from "@tanstack/solid-query";
+import { RPC_PREFIX } from "../protocol";
 import type { AppRouter } from "../worker/orpc";
 
 export function createAppQueryClient(): QueryClient {
@@ -17,18 +18,9 @@ export function createAppQueryClient(): QueryClient {
   });
 }
 
-function createBrowserOrpcClient(
-  baseUrl = `${window.location.origin}/rpc`,
-): RouterClient<AppRouter> {
-  const link = new RPCLink({
-    url: baseUrl,
-    fetch: (request, init) => fetch(request, { ...init, credentials: "same-origin" }),
-  });
-  return createORPCClient(link);
-}
-
-export function createBrowserOrpcUtils(baseUrl?: string) {
-  const client = createBrowserOrpcClient(baseUrl);
+export function createBrowserOrpcUtils() {
+  // No origin: the page's own, which is also where fetch's default `same-origin` credentials apply.
+  const client: RouterClient<AppRouter> = createORPCClient(new RPCLink({ url: RPC_PREFIX }));
   const orpc = createTanstackQueryUtils(client);
   return { client, orpc };
 }

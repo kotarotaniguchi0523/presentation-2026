@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { JwksCache, verifyCloudflareAccessJwt, verifyGitHubOidcJwt } from "../src/worker/auth";
 import { buildAwContextPayload, createGitHubClient } from "../src/worker/github";
 import {
+  RPC_PREFIX,
   SESSION_BYTES_HEADER,
   SESSION_FORMAT,
   SESSION_FORMAT_HEADER,
@@ -146,10 +147,9 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
   it("rejects unauthenticated RPC, socket and export calls, and no longer serves the legacy REST routes", async () => {
     const h = await createWorkerHarness();
     const anonymous = await h.fetch(
-      new Request("https://agent.example.workers.dev/rpc/config/get", { method: "POST" }),
+      new Request(`https://agent.example.workers.dev${RPC_PREFIX}/config/get`, { method: "POST" }),
     );
     expect(anonymous.status).toBe(401);
-    await expect(h.anonymousClient.config.get()).rejects.toMatchObject({ status: 401 });
     const socket = await h.fetch(
       new Request("https://agent.example.workers.dev/ws/browser/12", {
         headers: { Upgrade: "websocket" },
@@ -184,7 +184,7 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
         targetRepos: ["owner/repo-alpha", "owner/unauthorized-repo"],
       }),
     ).rejects.toMatchObject({
-      status: 403,
+      code: "FORBIDDEN",
       data: { error: "disallowed_target_repos", rejected: ["owner/unauthorized-repo"] },
     });
     expect(h.calls.dispatches).toHaveLength(0);
@@ -227,7 +227,7 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
 
     await expect(
       h.client.conversations.continue({ issueNumber: 12, prompt: "again", messageId: "m-2" }),
-    ).rejects.toMatchObject({ status: 409, data: { error: "run_already_active" } });
+    ).rejects.toMatchObject({ code: "CONFLICT", data: { error: "run_already_active" } });
     expect(h.calls.dispatches).toHaveLength(1);
     expect((await h.client.conversations.reconcile({ issueNumber: 12 })).state.status).toBe(
       "dispatching",
@@ -396,7 +396,7 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     });
     await expect(
       h.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" }),
-    ).rejects.toMatchObject({ status: 500 });
+    ).rejects.toMatchObject({ code: "INTERNAL_SERVER_ERROR" });
     // Released before the error went out, not some time after
     expect(h.conversation(12).getState()!.status).toBe("idle");
 
@@ -422,7 +422,7 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     });
     await expect(
       harness.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" }),
-    ).rejects.toMatchObject({ status: 409, data: { error: "dispatch_withdrawn" } });
+    ).rejects.toMatchObject({ code: "CONFLICT", data: { error: "dispatch_withdrawn" } });
     expect(harness.calls.cancelled).toEqual([4242]);
     expect((await harness.client.conversations.reconcile({ issueNumber: 12 })).state).toMatchObject(
       {
@@ -526,7 +526,7 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     await expect(
       h.client.conversations.continue({ issueNumber: 12, prompt: "p", messageId: "m-1" }),
     ).rejects.toMatchObject({
-      status: 500,
+      code: "INTERNAL_SERVER_ERROR",
       message: "Attaching the run failed",
       data: { error: "attach_failed", unstoppedRunIds: [7001] },
     });
@@ -534,7 +534,7 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     expect(h.conversation(12).getState()!.status).toBe("dispatching");
     await expect(
       h.client.conversations.continue({ issueNumber: 12, prompt: "p", messageId: "m-2" }),
-    ).rejects.toMatchObject({ status: 409 });
+    ).rejects.toMatchObject({ code: "CONFLICT" });
     // A cancel while the claim holds tries that workflow again, and says GitHub still refused
     await expect(h.client.conversations.cancel({ issueNumber: 12 })).resolves.toEqual({
       state: expect.objectContaining({ status: "cancelled", activeRun: null }),
@@ -631,7 +631,7 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
       messageId: "m-1",
     });
     await expect(h.client.conversations.cancel({ issueNumber: 12 })).rejects.toMatchObject({
-      status: 502,
+      code: "BAD_GATEWAY",
       message: "GitHub did not confirm that Run #7001 stopped. Try again.",
       data: { error: "github_cancel_failed", runId: 7001 },
     });
@@ -642,7 +642,7 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     });
     await expect(
       h.client.conversations.continue({ issueNumber: 12, prompt: "again", messageId: "m-2" }),
-    ).rejects.toMatchObject({ status: 409 });
+    ).rejects.toMatchObject({ code: "CONFLICT" });
   });
 
   it("tells the user about a withdrawn dispatch's workflow that GitHub would not stop", async () => {
@@ -661,7 +661,7 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     await expect(
       harness.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" }),
     ).rejects.toMatchObject({
-      status: 409,
+      code: "CONFLICT",
       data: { error: "dispatch_withdrawn", unstoppedRunIds: [4343] },
     });
   });
@@ -743,7 +743,7 @@ describe("Worker: Access auth, repo allowlist, dispatch lifecycle and runner soc
     });
     expect(h.calls.cancelled).toEqual([7001]);
     await expect(h.client.conversations.cancel({ issueNumber: 99 })).rejects.toMatchObject({
-      status: 404,
+      code: "NOT_FOUND",
     });
   });
 
@@ -1006,13 +1006,13 @@ describe("Worker HTTP edges", () => {
   it("explains rejected browser authentication", async () => {
     const h = await createWorkerHarness();
     expect(
-      await json(await h.fetch(new Request(`${BASE}/rpc/config/get`, { method: "POST" }))),
+      await json(await h.fetch(new Request(`${BASE}${RPC_PREFIX}/config/get`, { method: "POST" }))),
     ).toEqual({
       status: 401,
       body: { error: "unauthorized", message: "Missing Cloudflare Access JWT" },
     });
     const forged = await h.fetch(
-      new Request(`${BASE}/rpc/config/get`, {
+      new Request(`${BASE}${RPC_PREFIX}/config/get`, {
         method: "POST",
         headers: { "Cf-Access-Jwt-Assertion": "not.a.jwt" },
       }),
@@ -1032,7 +1032,7 @@ describe("Worker HTTP edges", () => {
     expect(
       await json(
         await h.fetch(
-          new Request(`${BASE}/rpc/config/get`, {
+          new Request(`${BASE}${RPC_PREFIX}/config/get`, {
             method: "POST",
             headers: { "Cf-Access-Jwt-Assertion": h.accessJwt },
           }),
@@ -1055,15 +1055,42 @@ describe("Worker HTTP edges", () => {
     expect((await h.client.config.get()).user).toBe("owner@example.com");
   });
 
-  it("answers unknown RPC paths with 404", async () => {
-    const h = await createWorkerHarness();
+  it("answers unknown RPC paths with 404, not the SPA page", async () => {
+    const h = await createWorkerHarness({ env: { ASSETS: exportViewerAssets().assets } });
     const res = await h.fetch(
-      new Request(`${BASE}/rpc/nope/missing`, {
+      new Request(`${BASE}${RPC_PREFIX}/nope/missing`, {
         method: "POST",
         headers: { "Cf-Access-Jwt-Assertion": h.accessJwt },
       }),
     );
     expect(res.status).toBe(404);
+  });
+
+  it("turns away a client from before the oRPC upgrade without running anything", async () => {
+    const h = await createWorkerHarness();
+    const res = await h.fetch(
+      new Request(`${BASE}/rpc/conversations/create`, {
+        method: "POST",
+        headers: { "Cf-Access-Jwt-Assertion": h.accessJwt, "content-type": "application/json" },
+        body: JSON.stringify({ json: { title: "T", prompt: "p", messageId: "m-1" } }),
+      }),
+    );
+    expect(await json(res)).toEqual({
+      status: 410,
+      body: {
+        json: {
+          defined: false,
+          code: "CLIENT_OUTDATED",
+          status: 410,
+          message: "Slide Agent が更新されました。ページを再読み込みしてください。",
+          data: {},
+        },
+      },
+    });
+    expect(h.calls.dispatches).toHaveLength(0);
+    // The same call through the current client does start a run.
+    await h.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" });
+    expect(h.calls.dispatches).toHaveLength(1);
   });
 
   it("explains rejected exports and labels downloads by content type", async () => {
@@ -1154,7 +1181,7 @@ describe("Worker HTTP edges", () => {
   it("says why a conversation or repo was refused", async () => {
     const h = await createWorkerHarness();
     await expect(h.client.conversations.get({ issueNumber: 5 })).rejects.toMatchObject({
-      status: 404,
+      code: "NOT_FOUND",
       message: "Conversation not found",
     });
     await expect(

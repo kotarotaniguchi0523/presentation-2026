@@ -124,7 +124,9 @@ describe("Phase B TDD: oRPC + Hono integration, Workers AI suggestions, and prom
       },
     });
 
-    await expect(h.anonymousClient.config.get()).rejects.toMatchObject({ status: 401 });
+    await expect(h.anonymousClient.config.get()).rejects.toMatchObject({
+      response: { status: 401 },
+    });
     expect(await h.client.config.get()).toEqual({
       centralRepo: "myorg/central",
       allowedTargetRepos: ["myorg/repo-a", "myorg/repo-b"],
@@ -167,10 +169,12 @@ describe("Phase B TDD: oRPC + Hono integration, Workers AI suggestions, and prom
       chatMessages: [{ id: "m-1", role: "user", text: "Create slides" }],
     });
     await expect(h.client.conversations.get({ issueNumber: 99 })).rejects.toMatchObject({
-      status: 404,
+      code: "NOT_FOUND",
+      cause: { response: { status: 404 } },
     });
     await expect(h.client.conversations.reconcile({ issueNumber: 99 })).rejects.toMatchObject({
-      status: 404,
+      code: "NOT_FOUND",
+      cause: { response: { status: 404 } },
     });
 
     const suggestions = await h.client.suggestions.next({
@@ -352,9 +356,10 @@ describe("finalize and export", () => {
   it("refuses to save while Pi is still streaming, but allows it once finalizing", async () => {
     const { h, finish } = await withFinishedRun({}, false);
     await expect(h.client.conversations.finalize({ issueNumber: 12 })).rejects.toMatchObject({
-      status: 409,
+      code: "CONFLICT",
       message: "Wait for the run to finish before saving",
       data: { error: "run_in_progress" },
+      cause: { response: { status: 409 } },
     });
     expect(h.calls.savedArtifacts).toHaveLength(0);
 
@@ -391,7 +396,7 @@ describe("finalize and export", () => {
       });
     };
     await expect(h.client.conversations.finalize({ issueNumber: 12 })).rejects.toMatchObject({
-      status: 409,
+      code: "CONFLICT",
       message: "Slides changed while saving; save again to record the latest revision",
       data: { error: "stale_persistence_rejected" },
     });
@@ -403,10 +408,10 @@ describe("finalize and export", () => {
     await h.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" });
     h.conversation(12).markRunCancelled();
     await expect(h.client.conversations.finalize({ issueNumber: 12 })).rejects.toMatchObject({
-      status: 400,
+      code: "BAD_REQUEST",
     });
     await expect(h.client.conversations.finalize({ issueNumber: 99 })).rejects.toMatchObject({
-      status: 404,
+      code: "NOT_FOUND",
     });
   });
 
@@ -470,7 +475,7 @@ describe("finalize and export", () => {
         env: { ASSETS: assets as unknown as Fetcher },
       });
       await expect(broken.client.conversations.finalize({ issueNumber: 12 })).rejects.toMatchObject(
-        { status: 500 },
+        { code: "INTERNAL_SERVER_ERROR" },
       );
       expect(broken.calls.savedArtifacts).toHaveLength(0);
       const download = await broken.fetch(

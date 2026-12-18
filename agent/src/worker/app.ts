@@ -3,6 +3,7 @@ import { Hono, type Context } from "hono";
 import * as v from "valibot";
 import {
   PositiveNumericStringSchema,
+  RPC_PREFIX,
   SESSION_BYTES_HEADER,
   SESSION_FORMAT_HEADER,
   SESSION_SHA256_HEADER,
@@ -39,6 +40,19 @@ function buildExpectedWorkflowRef(env: WorkerEnv): string {
     : `refs/heads/${env.GITHUB_WORKFLOW_REF}`;
   return `${env.GITHUB_CENTRAL_OWNER}/${env.GITHUB_CENTRAL_REPO}/.github/workflows/${env.GITHUB_WORKFLOW_FILE}@${ref}`;
 }
+
+/**
+ * The 410 a tab from before the oRPC v2 deploy gets on its old /rpc path (see RPC_PREFIX), in the
+ * error body oRPC 1.x reads ({ json: ORPCErrorJSON }) so it shows the message. Remove once no such
+ * tab can still be open, i.e. after the next deploy.
+ */
+const OUTDATED_CLIENT_ERROR = {
+  defined: false,
+  code: "CLIENT_OUTDATED",
+  status: 410,
+  message: "Slide Agent が更新されました。ページを再読み込みしてください。",
+  data: {},
+} as const;
 
 export function createWorkerApp(deps: WorkerDependencies = {}) {
   const jwksCache = deps.jwksCache ?? new JwksCache();
@@ -97,15 +111,19 @@ export function createWorkerApp(deps: WorkerDependencies = {}) {
   // Official oRPC Hono Adapter mount:
   // - No prior middleware reads request body (avoids Body Already Used)
   // - Returns via c.newResponse(response.body, response) to preserve Hono headers/middleware
-  app.use("/rpc/*", async (c, next) => {
+  app.use("/rpc/*", async (c) => {
+    if (!c.req.path.startsWith(`${RPC_PREFIX}/`)) {
+      return c.json({ json: OUTDATED_CLIENT_ERROR }, OUTDATED_CLIENT_ERROR.status);
+    }
     const { matched, response } = await rpcHandler.handle(c.req.raw, {
-      prefix: "/rpc",
+      prefix: RPC_PREFIX,
       context: { env: c.env, user: c.get("user"), requestUrl: c.req.url, getGitHub },
     });
     if (matched) {
       return c.newResponse(response.body, response);
     }
-    await next();
+    // Not the SPA fallback below, which would answer an unknown procedure with index.html.
+    return c.json({ error: "not_found", message: "Unknown RPC procedure" }, 404);
   });
 
   // Binary / HTML export routes stay in Hono for direct Content-Disposition & CSP headers

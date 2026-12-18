@@ -6,7 +6,7 @@ import { chromium } from "playwright-core";
 import { describe, expect, it } from "vite-plus/test";
 import * as v from "valibot";
 import { WebSocketServer } from "ws";
-import { ClientCommandSchema } from "../src/protocol";
+import { ClientCommandSchema, RPC_PREFIX } from "../src/protocol";
 import { appRouter, type OrpcContext, type WorkerEnv } from "../src/worker/orpc";
 
 const CHROME_PATH = process.env.CHROME_PATH ?? "/usr/bin/google-chrome";
@@ -122,7 +122,7 @@ function startFullStackTestServer(
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
 
-    if (url.pathname.startsWith("/rpc/")) {
+    if (url.pathname.startsWith(`${RPC_PREFIX}/`)) {
       const chunks: Buffer[] = [];
       for await (const chunk of req) {
         chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
@@ -176,7 +176,7 @@ function startFullStackTestServer(
       };
 
       const { matched, response } = await rpcHandler.handle(webReq, {
-        prefix: "/rpc",
+        prefix: RPC_PREFIX,
         context: ctx,
       });
       if (matched) {

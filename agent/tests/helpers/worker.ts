@@ -1,6 +1,7 @@
 import { createORPCClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import type { RouterClient } from "@orpc/server";
+import { RPC_PREFIX } from "../../src/protocol";
 import type { ConversationCoordinator } from "../../src/session/conversation-do";
 import { JwksCache } from "../../src/worker/auth";
 import { createWorkerApp } from "../../src/worker/app";
@@ -191,7 +192,12 @@ export async function createWorkerHarness(
   const fetchApp = async (request: Request) => app.fetch(request, env);
   const rpc = (headers?: Record<string, string>): RouterClient<AppRouter> =>
     createORPCClient(
-      new RPCLink({ url: "https://agent.example.workers.dev/rpc", headers, fetch: fetchApp }),
+      new RPCLink({
+        origin: "https://agent.example.workers.dev",
+        url: RPC_PREFIX,
+        headers,
+        fetch: (url, init) => fetchApp(new Request(url, init)),
+      }),
     );
   return {
     app,

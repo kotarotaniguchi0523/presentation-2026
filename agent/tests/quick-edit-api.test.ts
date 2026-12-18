@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { QUICK_EDIT_ERROR_STATUS, type WorkerEnv } from "../src/worker/orpc";
+import { QUICK_EDIT_ERROR_CODE, type WorkerEnv } from "../src/worker/orpc";
 import { putCheckpoint } from "./helpers/fake-do";
 import { createWorkerHarness } from "./helpers/worker";
 
@@ -142,7 +142,7 @@ describe("conversations.quickEdit", () => {
         provider: "gemini",
       }),
     ).rejects.toMatchObject({
-      status: 400,
+      code: "BAD_REQUEST",
       message: "Gemini is not configured on this Worker",
       data: { error: "gemini_not_configured" },
     });
@@ -206,7 +206,7 @@ describe("conversations.quickEdit", () => {
         provider: "claude",
       }),
     ).rejects.toMatchObject({
-      status: 400,
+      code: "BAD_REQUEST",
       message: "Claude is not configured on this Worker",
       data: { error: "claude_not_configured" },
     });
@@ -271,7 +271,7 @@ describe("conversations.quickEdit", () => {
     await expect(
       h.client.conversations.quickEdit({ issueNumber: 12, prompt: "p", messageId: "q-1" }),
     ).rejects.toMatchObject({
-      status: 503,
+      code: "SERVICE_UNAVAILABLE",
       message: "Workers AI is not bound to this Worker",
       data: { error: "workers_ai_unavailable" },
     });
@@ -284,7 +284,7 @@ describe("conversations.quickEdit", () => {
     await h.client.conversations.continue({ issueNumber: 12, prompt: "more", messageId: "m-2" });
     await expect(
       h.client.conversations.quickEdit({ issueNumber: 12, prompt: "p", messageId: "q-1" }),
-    ).rejects.toMatchObject({ status: 409, data: { error: "run_already_active" } });
+    ).rejects.toMatchObject({ code: "CONFLICT", data: { error: "run_already_active" } });
     expect(calls).toEqual([]);
   });
 
@@ -300,8 +300,9 @@ describe("conversations.quickEdit", () => {
         viewContext: VIEW_SLIDE_2,
       }),
     ).rejects.toMatchObject({
-      status: 422,
+      code: "UNPROCESSABLE_CONTENT",
       data: { error: "invalid_output", detail: expect.stringContaining("div") },
+      cause: { response: { status: 422 } },
     });
     const after = await h.client.conversations.get({ issueNumber: 12 });
     expect(after.jsx).toBe(before.jsx);
@@ -337,7 +338,7 @@ describe("conversations.quickEdit", () => {
         viewContext: VIEW_SLIDE_2,
       }),
     ).rejects.toMatchObject({
-      status: 502,
+      code: "BAD_GATEWAY",
       data: { error: "provider_failed", detail: "capacity" },
     });
     expect(failing.conversation(12).getState()!.status).toBe("idle");
@@ -351,11 +352,11 @@ describe("conversations.quickEdit", () => {
         messageId: "q-2",
         viewContext: { slideIndex: 5, slideCount: 6 },
       }),
-    ).rejects.toMatchObject({ status: 400, data: { error: "slide_out_of_range" } });
+    ).rejects.toMatchObject({ code: "BAD_REQUEST", data: { error: "slide_out_of_range" } });
 
     await expect(
       h.client.conversations.quickEdit({ issueNumber: 12, prompt: "p", messageId: "q-3" }),
-    ).rejects.toMatchObject({ status: 400, data: { error: "no_slide_in_view" } });
+    ).rejects.toMatchObject({ code: "BAD_REQUEST", data: { error: "no_slide_in_view" } });
     expect(h.conversation(12).getState()!.status).toBe("idle");
 
     const empty = await createWorkerHarness({ env: { AI: ai } });
@@ -363,12 +364,12 @@ describe("conversations.quickEdit", () => {
     await empty.client.conversations.cancel({ issueNumber: 12 });
     await expect(
       empty.client.conversations.quickEdit({ issueNumber: 12, prompt: "p", messageId: "q-1" }),
-    ).rejects.toMatchObject({ status: 400, data: { error: "no_deck" } });
+    ).rejects.toMatchObject({ code: "BAD_REQUEST", data: { error: "no_deck" } });
     await expect(
       empty.client.conversations.quickEdit({ issueNumber: 99, prompt: "p", messageId: "q-1" }),
-    ).rejects.toMatchObject({ status: 409, data: { error: "not_initialized" } });
+    ).rejects.toMatchObject({ code: "CONFLICT", data: { error: "not_initialized" } });
 
-    expect(QUICK_EDIT_ERROR_STATUS).toEqual({
+    expect(QUICK_EDIT_ERROR_CODE).toEqual({
       no_deck: "BAD_REQUEST",
       slide_out_of_range: "BAD_REQUEST",
       no_slide_in_view: "BAD_REQUEST",
@@ -396,7 +397,7 @@ describe("conversations.quickEdit", () => {
     expect(cancelled).toMatchObject({ cancelled: true, unstoppedRunIds: [] });
     answer(sse(FIXED_SLIDE));
     await expect(pending).rejects.toMatchObject({
-      status: 409,
+      code: "CONFLICT",
       data: { error: "dispatch_withdrawn" },
     });
     expect(h.calls.cancelled).toEqual([]);

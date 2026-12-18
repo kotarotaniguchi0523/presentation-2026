@@ -7,6 +7,12 @@ export const MAX_INPUT_CHARS = 32 * 1024;
 export const MAX_PENDING_INPUTS = 32;
 export const MAX_EVENT_BUFFER = 500;
 export const PREVIEW_CHANNEL = "suraido-preview" as const;
+/**
+ * Where the oRPC handler answers. The version is in the path because oRPC v1 and v2 do not share a
+ * wire format: a tab opened before a deploy still calls the old path and is turned away (see
+ * worker/app.ts) instead of running a procedure whose reply it cannot read.
+ */
+export const RPC_PREFIX = "/rpc/v2";
 
 /**
  * Pi's session checkpoint, as the runner uploads it: a gzipped archive the Worker and the DO never
