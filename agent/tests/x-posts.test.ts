@@ -109,10 +109,12 @@ describe("X post URLs", () => {
       `<Stat value="1"><Post url="https://x.com/c/status/32" /></Stat>`,
       `<Image src="https://x.com/i.png"><Post url="https://x.com/c/status/33" /></Image>`,
       `<Table><Post url="https://x.com/c/status/34" /><Row><Cell><Post url="https://x.com/c/status/35" /></Cell></Row></Table>`,
+      `<Table><><Row><Cell><Post url="https://x.com/c/status/36" /></Cell></Row></></Table>`,
+      `<Paragraph><><Post url="https://x.com/c/status/37" /></></Paragraph>`,
       `<Link href="https://x.com/d/status/4">not a Post</Link>`,
       `<Post url="https://x.com/e/status/5`,
     ].join("\n");
-    expect(postIdsOf(jsx)).toEqual(["507185938620219395", "2", "35"]);
+    expect(postIdsOf(jsx)).toEqual(["507185938620219395", "2", "35", "37"]);
 
     const many = Array.from(
       { length: 20 },
@@ -376,6 +378,40 @@ describe("the conversation page's post feed", () => {
       feed.update([]);
       await vi.advanceTimersByTimeAsync(60_000);
       expect(asked).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never holds a new post back behind an old one's retry", async () => {
+    vi.useFakeTimers();
+    try {
+      const asked: string[][] = [];
+      let failA!: () => void;
+      const feed = createPostCardFeed(
+        (urls) => {
+          asked.push(urls);
+          if (urls.includes(A)) {
+            return new Promise((_, reject) => {
+              failA = () => reject(new Error("offline"));
+            });
+          }
+          return Promise.resolve({ posts: [], retry: [] });
+        },
+        () => {},
+      );
+      feed.update([A]);
+      feed.update([]); // the deck is reset while A is still being asked
+      failA();
+      await vi.advanceTimersByTimeAsync(0);
+      feed.update([B]);
+      expect(asked).toEqual([[A], ["https://x.com/b/status/2"]]);
+
+      // A comes back after its own wait, not before.
+      feed.update([A, B]);
+      expect(asked).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(asked).toEqual([[A], ["https://x.com/b/status/2"], [A]]);
     } finally {
       vi.useRealTimers();
     }

@@ -6,7 +6,8 @@ import {
   type PreviewHostMessage,
   type SlideLayoutIssue,
 } from "../protocol";
-import { parsePostUrl } from "../slides/post";
+import { parsePostUrl, type PostCard } from "../slides/post";
+import { createPostCardFeed } from "./post-cards";
 
 export interface DeckStateInfo {
   revision: number;
@@ -29,8 +30,11 @@ interface SlidePreviewFrameProps {
   title?: string;
   onReady?: (bridge: PreviewBridgeHandle) => void;
   onDeckStateChange?: (state: DeckStateInfo) => void;
-  /** The X posts the drawn deck names (post URLs, at most 12); answer with a "posts" message. */
-  onPostsWanted?: (urls: string[]) => void;
+  /**
+   * Reads the X posts the drawn deck names (the Worker's `posts.resolve`). Without it the
+   * preview's posts show their link alone.
+   */
+  resolvePosts?: (urls: string[]) => Promise<{ posts: PostCard[]; retry: string[] }>;
 }
 
 /**
@@ -59,6 +63,14 @@ export function SlidePreviewFrame(props: SlidePreviewFrameProps) {
     },
   };
 
+  // The frame cannot reach the network (connect-src 'none'): it names its posts, this page reads
+  // them through the Worker and hands the text back.
+  const postFeed = createPostCardFeed(
+    (urls) => props.resolvePosts?.(urls) ?? Promise.resolve({ posts: [], retry: [] }),
+    (posts) => bridge.post({ channel: PREVIEW_CHANNEL, type: "posts", posts }),
+  );
+  onCleanup(() => postFeed.dispose());
+
   const establishChannel = () => {
     const win = iframeEl?.contentWindow;
     if (!win) return;
@@ -74,8 +86,9 @@ export function SlidePreviewFrame(props: SlidePreviewFrameProps) {
       if (msg.type === "ready") {
         setFrameReady(true);
         props.onReady?.(bridge);
+        postFeed.replay();
       } else if (msg.type === "posts.wanted") {
-        props.onPostsWanted?.(msg.urls);
+        postFeed.update(msg.urls);
       } else if (msg.type === "post.open") {
         // The click's user activation reaches this (ancestor) page. Only a post on x.com opens,
         // rebuilt from its parts rather than taken as the frame wrote it.

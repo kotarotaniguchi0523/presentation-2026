@@ -106,8 +106,10 @@
   color: var(--suraido-fg);
 }
 
+/* Body color, underlined: the accent is under 4.5:1 at this size on the light themes. */
 .genui-post-meta a {
-  color: var(--suraido-accent);
+  color: var(--suraido-fg);
+  text-decoration: underline;
 }
 
 .genui-blocked-media {

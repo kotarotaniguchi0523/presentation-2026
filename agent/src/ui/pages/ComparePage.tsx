@@ -149,6 +149,7 @@ export function ComparePromptsPage() {
           </Field>
           <div class="compare-preview-box">
             <SlidePreviewFrame
+              resolvePosts={(urls) => ctx().orpc.posts.resolve.call({ urls })}
               title="Compare Preview A"
               onReady={(h) => {
                 leftBridge = h;
@@ -176,6 +177,7 @@ export function ComparePromptsPage() {
           </Field>
           <div class="compare-preview-box">
             <SlidePreviewFrame
+              resolvePosts={(urls) => ctx().orpc.posts.resolve.call({ urls })}
               title="Compare Preview B"
               onReady={(h) => {
                 rightBridge = h;
