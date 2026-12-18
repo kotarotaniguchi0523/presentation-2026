@@ -189,9 +189,19 @@ export async function createWorkerHarness(
   });
   const accessJwt = await access.sign(accessClaims("owner@example.com", now));
   const fetchApp = async (request: Request) => app.fetch(request, env);
+  const rpcStatuses: number[] = [];
   const rpc = (headers?: Record<string, string>): RouterClient<AppRouter> =>
     createORPCClient(
-      new RPCLink({ url: "https://agent.example.workers.dev/rpc", headers, fetch: fetchApp }),
+      new RPCLink({
+        origin: "https://agent.example.workers.dev",
+        url: "/rpc",
+        headers,
+        fetch: async (url, init) => {
+          const response = await fetchApp(new Request(url, init));
+          rpcStatuses.push(response.status);
+          return response;
+        },
+      }),
     );
   return {
     app,
@@ -203,6 +213,8 @@ export async function createWorkerHarness(
     oidc,
     accessJwt,
     fetch: fetchApp,
+    /** HTTP status of every RPC response, oldest first (oRPC v2 errors carry a code, not a status). */
+    rpcStatuses,
     client: rpc({ "Cf-Access-Jwt-Assertion": accessJwt }),
     anonymousClient: rpc(),
     /** The coordinator behind `issueNumber`, called directly (synchronously). */

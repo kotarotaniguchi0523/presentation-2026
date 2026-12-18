@@ -17,18 +17,9 @@ export function createAppQueryClient(): QueryClient {
   });
 }
 
-function createBrowserOrpcClient(
-  baseUrl = `${window.location.origin}/rpc`,
-): RouterClient<AppRouter> {
-  const link = new RPCLink({
-    url: baseUrl,
-    fetch: (request, init) => fetch(request, { ...init, credentials: "same-origin" }),
-  });
-  return createORPCClient(link);
-}
-
-export function createBrowserOrpcUtils(baseUrl?: string) {
-  const client = createBrowserOrpcClient(baseUrl);
+export function createBrowserOrpcUtils() {
+  // No origin: the page's own, which is also where fetch's default `same-origin` credentials apply.
+  const client: RouterClient<AppRouter> = createORPCClient(new RPCLink({ url: "/rpc" }));
   const orpc = createTanstackQueryUtils(client);
   return { client, orpc };
 }

@@ -18,7 +18,7 @@
 | ingenui                      | `ingenui`                                                                        | `0.0.3`                                      | `ingenui/schema`, `ingenui/server`, `ingenui/react`, `ingenui`                                                                                               |
 | ingenui Parser Core          | `@ingenui/incremental-jsx-parser`                                                | `0.0.3`                                      | `@ingenui/incremental-jsx-parser/core`（React 非依存）                                                                                                       |
 | suraido.js                   | `suraido.js` (`L4Ph/suraido`)                                                    | `0.5.0`                                      | `Deck`, `deck`, `slide`, `Step`, `Pad`, `Center`, `Cols`, `blocks`                                                                                           |
-| Worker / RPC Framework       | `hono` / `@orpc/server` / `@orpc/client` / `@orpc/tanstack-query`                | `4.13.23` / `1.16.7`                         | Cloudflare Workers 向け Hono + oRPC (`RPCHandler`, `c.newResponse`, `enable_request_signal`)                                                                 |
+| Worker / RPC Framework       | `hono` / `@orpc/server` / `@orpc/client` / `@orpc/tanstack-query`                | `4.13.23` / `2.0.0-beta.55`                  | Cloudflare Workers 向け Hono + oRPC (`RPCHandler`, `c.newResponse`, `enable_request_signal`)                                                                 |
 | JWT / JWKS 検証              | `jose`                                                                           | `6.2.18`                                     | Cloudflare Access JWT・GitHub Actions OIDC JWT の RS256 署名・Claims・JWKS 検証                                                                              |
 | Cloudflare CLI / Vite Plugin | `cf` / `@cloudflare/vite-plugin` / `@cloudflare/workers-types`                   | `1.0.0-rc.6` / `2.0.0-rc.6` / `5.20261128.1` | `cloudflare.config.ts`（`staging`/`production` 分離 + Workers AI `bindings.ai()`）・Wrangler 非依存・SQLite-backed DO Hibernation                            |
 | ホスト UI                    | `solid-js` / `@solidjs/web` / `@tanstack/solid-router` / `@tanstack/solid-query` | `2.0.4` / `2.0.0-rc.12` / `6.0.0-rc.6`       | Solid 2.0 + ルートプリロード・URL Search Params 検証・oRPC キャッシュ連携（suraido.js は iframe 内でネイティブ描画）                                         |
@@ -29,6 +29,8 @@
 | ミューテーションテスト       | `@mizchi/mutator`                                                                | `0.5.5`                                      | Vite+ / Vitest 5 対応・oxc 計装・差分駆動ミューテーションテスト                                                                                              |
 | ブラウザ検証                 | `playwright-core`                                                                | `1.65.1`                                     | §10・§16 の実 Chrome 描画・レスポンシブ・キーボード・`agent.snapshot()`/`agent.act()` 検証                                                                   |
 | 音声認識                     | `@moonshine-ai/moonshine-wasm`                                                   | `0.1.6`                                      | `language: "ja"`, `max_tokens_per_second: "13.0"`（ドラフト追記のみ・自動送信なし・COOP/COEP 対応）                                                          |
+
+oRPC v2 はまだベータ（`2.0.0-beta.55`）。v1 とは通信形式が違うので、Worker と UI は同じデプロイで替える。デプロイ前から開いていたタブは、再読み込みするまで RPC が失敗する。
 
 ---
 
