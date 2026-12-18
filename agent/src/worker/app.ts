@@ -41,14 +41,18 @@ function buildExpectedWorkflowRef(env: WorkerEnv): string {
   return `${env.GITHUB_CENTRAL_OWNER}/${env.GITHUB_CENTRAL_REPO}/.github/workflows/${env.GITHUB_WORKFLOW_FILE}@${ref}`;
 }
 
-/** What an oRPC v1 client reads from a 410 on its old /rpc path (see RPC_PREFIX). */
+/**
+ * The 410 a tab from before the oRPC v2 deploy gets on its old /rpc path (see RPC_PREFIX), in the
+ * error body oRPC 1.x reads ({ json: ORPCErrorJSON }) so it shows the message. Remove once no such
+ * tab can still be open, i.e. after the next deploy.
+ */
 const OUTDATED_CLIENT_ERROR = {
   defined: false,
   code: "CLIENT_OUTDATED",
   status: 410,
   message: "Slide Agent が更新されました。ページを再読み込みしてください。",
   data: {},
-};
+} as const;
 
 export function createWorkerApp(deps: WorkerDependencies = {}) {
   const jwksCache = deps.jwksCache ?? new JwksCache();
@@ -109,9 +113,7 @@ export function createWorkerApp(deps: WorkerDependencies = {}) {
   // - Returns via c.newResponse(response.body, response) to preserve Hono headers/middleware
   app.use("/rpc/*", async (c, next) => {
     if (!c.req.path.startsWith(`${RPC_PREFIX}/`)) {
-      // A tab from before the oRPC v2 deploy. Refuse before anything runs, in v1's error body
-      // ({ json: ORPCErrorJSON }) so its client shows the message.
-      return c.json({ json: OUTDATED_CLIENT_ERROR }, 410);
+      return c.json({ json: OUTDATED_CLIENT_ERROR }, OUTDATED_CLIENT_ERROR.status);
     }
     const { matched, response } = await rpcHandler.handle(c.req.raw, {
       prefix: RPC_PREFIX,

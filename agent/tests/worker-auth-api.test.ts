@@ -1066,22 +1066,13 @@ describe("Worker HTTP edges", () => {
     expect(res.status).toBe(404);
   });
 
-  // v2 would read a v1 request and run it, then answer in a format v1 cannot parse.
   it("turns away a client from before the oRPC upgrade without running anything", async () => {
-    const h = await createWorkerHarness({
-      github: {
-        async getWorkflowRun(runId) {
-          return { runId, attempt: 1, status: "completed", conclusion: "failure", htmlUrl: "" };
-        },
-      },
-    });
-    await h.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" });
-    await h.client.conversations.reconcile({ issueNumber: 12 });
+    const h = await createWorkerHarness();
     const res = await h.fetch(
-      new Request(`${BASE}/rpc/conversations/continue`, {
+      new Request(`${BASE}/rpc/conversations/create`, {
         method: "POST",
         headers: { "Cf-Access-Jwt-Assertion": h.accessJwt, "content-type": "application/json" },
-        body: JSON.stringify({ json: { issueNumber: 12, prompt: "again", messageId: "m-2" } }),
+        body: JSON.stringify({ json: { title: "T", prompt: "p", messageId: "m-1" } }),
       }),
     );
     expect(await json(res)).toEqual({
@@ -1096,10 +1087,10 @@ describe("Worker HTTP edges", () => {
         },
       },
     });
+    expect(h.calls.dispatches).toHaveLength(0);
+    // The same call through the current client does start a run.
+    await h.client.conversations.create({ title: "T", prompt: "p", messageId: "m-1" });
     expect(h.calls.dispatches).toHaveLength(1);
-    // The same continue through the current client does start a run.
-    await h.client.conversations.continue({ issueNumber: 12, prompt: "again", messageId: "m-2" });
-    expect(h.calls.dispatches).toHaveLength(2);
   });
 
   it("explains rejected exports and labels downloads by content type", async () => {
